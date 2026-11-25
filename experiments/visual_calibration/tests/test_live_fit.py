@@ -28,7 +28,7 @@ def fit(tmp_path_factory):
     from visual_calibration.live_fit import LiveHandFit
     from visual_calibration.rig_config import RigConfig, get_rig_path
     path = tmp_path_factory.mktemp("rig") / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference.yaml"))
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     (path / "calibration.yaml").write_text("calibrated_at: null\nhistory: []\n")
     return LiveHandFit(RigConfig.load(path=str(path)))
 
@@ -83,7 +83,7 @@ def fit2(tmp_path_factory):
     from visual_calibration.rig_calibration import _lens_dict, plain, rpy_deg
     from visual_calibration.rig_config import RigConfig, get_rig_path
     path = tmp_path_factory.mktemp("rig2") / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml"))
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     cfg = yaml.safe_load((path / "config.yaml").read_text())
     cfg["cameras"]["b"]["enabled"] = True
     (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))

@@ -17,6 +17,7 @@ import numpy as np
 REOPEN_AFTER = 30          # failed reads in a row before the device is reopened
 REOPEN_BACKOFF_S = 2.0
 WRONG_SIZE_S = 2.0         # another client (a browser at 1080p) switched the device mode: reopen at ours
+WARMUP_S = 1.0             # frames this soon after opening are soft and dark (a BRIO: 2/3 of the corners)
 
 
 class SharedCamera:
@@ -56,6 +57,7 @@ class SharedCamera:
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.opens += 1
+        self._opened_at = time.monotonic()
 
     def _release(self) -> None:
         cap, self.cap = self.cap, None
@@ -88,8 +90,10 @@ class SharedCamera:
                 time.sleep(0.01)
 
     def still(self, after: float | None = None, timeout: float = 10.0) -> np.ndarray:
-        """The newest frame captured after `after` (time.monotonic(); default: now)."""
+        """The newest frame captured after `after` (time.monotonic(); default: now), and never
+        one from the first WARMUP_S after the device opened."""
         after = time.monotonic() if after is None else after
+        after = max(after, self._opened_at + WARMUP_S)
         end = time.monotonic() + timeout
         first_wrong = None
         while True:

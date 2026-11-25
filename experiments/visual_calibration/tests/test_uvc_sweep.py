@@ -102,7 +102,7 @@ def test_frame_check_catches_blur_brightness_and_focus_breathing():
 @pytest.fixture
 def rig(tmp_path):
     path = tmp_path / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference.yaml"))
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     return RigConfig.load(path=str(path))
 
 
@@ -137,12 +137,12 @@ def test_sweep_checks_the_camera_then_takes_every_stop(rig, tmp_path):
     fake = FakeUvcc(camera_as_found())
     t, log, saved = _sweep(rig, tmp_path, page, fake, save_ref=True)
     assert saved == ["stop_0000.00.png", "stop_0045.00.png", "stop_0090.00.png", "repeat_0000.00.png"]
-    assert log["camera"]["uvc"]["set"]["absolute_focus"] == uvc_cfg()["absolute_focus"] and log["camera"]["changed"] == {}
+    assert log["camera"]["uvc"]["set"]["absolute_focus"] == rig.raw["camera"]["uvc"]["absolute_focus"] and log["camera"]["changed"] == {}
     assert all(s["motion_px"] == 0 for s in log["stops"].values())
     assert yaml.safe_load((tmp_path / "out" / "sweep.yaml").read_text())["stops"]["stop_0045.00"]["angle"] == pytest.approx(45, abs=0.1)
     ref = yaml.safe_load(open(f"{rig.path}/camera_reference.yaml"))
-    assert ref["stop"] == 90.0 and ref["uvc"]["absolute_focus"] == uvc_cfg()["absolute_focus"]
-    assert t.held and all(t.held[1:]) and t.released          # held at every stop's photos, off at the end
+    assert ref["stop"] == 90.0 and ref["uvc"]["absolute_focus"] == rig.raw["camera"]["uvc"]["absolute_focus"]
+    assert t.held and not any(t.held[1:]) and t.released      # torque off for every photo (no holding jitter)
 
 
 def test_a_blurred_camera_stops_the_sweep_before_the_motor_moves(rig, tmp_path):

@@ -1,0 +1,825 @@
+lens:
+  image_size:
+  - 3840
+  - 2160
+  fx: 2273.795
+  fy: 2273.433
+  cx: 1918.83
+  cy: 1051.443
+  distortion:
+  - 0.225323
+  - -0.687798
+  - 0.000553
+  - 0.001568
+  - 0.658378
+  reprojection_px: 0.95
+  source: calibration_object
+cameras:
+  b:
+    lens:
+      image_size:
+      - 3840
+      - 2160
+      fx: 2275.59
+      fy: 2275.571
+      cx: 1922.347
+      cy: 1102.713
+      distortion:
+      - 0.233871
+      - -0.939288
+      - 0.000952
+      - 0.000908
+      - 1.961137
+      reprojection_px: 1.052
+      source: calibration_object
+    fit:
+      reprojection_px: 1.052
+      points: 1585
+    camera:
+      translation:
+      - -2.338
+      - 227.972
+      - 470.619
+      rotation:
+      - -179.983
+      - -45.234
+      - -92.107
+tile_poses:
+  tile_r0_s0:
+    corner:
+    - -45.981
+    - 39.009
+    - 198.058
+    rpy:
+    - -127.652
+    - 0.196
+    - -89.819
+  tile_r0_s1:
+    corner:
+    - -38.808
+    - -45.947
+    - 197.88
+    rpy:
+    - -127.721
+    - -0.104
+    - 0.275
+  tile_r0_s2:
+    corner:
+    - 46.273
+    - -38.545
+    - 198.172
+    rpy:
+    - -127.583
+    - 0.164
+    - 90.082
+  tile_r0_s3:
+    corner:
+    - 38.928
+    - 46.267
+    - 198.094
+    rpy:
+    - -127.813
+    - 0.188
+    - -179.721
+  tile_r1_s0:
+    corner:
+    - -46.0
+    - 39.0
+    - 278.0
+    rpy:
+    - -90.0
+    - 0.0
+    - -90.0
+  tile_r1_s1:
+    corner:
+    - -39.109
+    - -45.854
+    - 277.738
+    rpy:
+    - -90.007
+    - -0.264
+    - -0.082
+  tile_r1_s2:
+    corner:
+    - 45.968
+    - -38.824
+    - 278.093
+    rpy:
+    - -90.435
+    - -0.023
+    - 89.938
+  tile_r1_s3:
+    corner:
+    - 38.902
+    - 46.128
+    - 278.219
+    rpy:
+    - -90.11
+    - 0.169
+    - 179.98
+  tile_r2_s0:
+    corner:
+    - -81.687
+    - 39.296
+    - 354.856
+    rpy:
+    - -64.882
+    - -0.382
+    - -89.928
+  tile_r2_s1:
+    corner:
+    - -39.139
+    - -3.8
+    - 351.347
+    rpy:
+    - -135.026
+    - -0.117
+    - -0.151
+  tile_r2_s2:
+    corner:
+    - 81.592
+    - -38.951
+    - 355.251
+    rpy:
+    - -65.196
+    - -0.258
+    - 90.226
+  tile_r2_s3:
+    corner:
+    - 39.189
+    - 3.977
+    - 351.318
+    rpy:
+    - -135.145
+    - -0.167
+    - 179.907
+camera_fit:
+  reprojection_px: 0.891
+  points: 3055
+  photos: 44
+mounting:
+  yaw: 0.0
+  measured: 359.74
+  side0_stop: 180.0
+  direction: 1
+  direction_known: true
+  consistency: 1.0
+  snapped: true
+  source: camera
+calibrated_at: '2026-11-24T22:50:12'
+camera_session: 20261124-224546-camera
+camera:
+  translation:
+  - 275.781
+  - -0.0
+  - 260.684
+  rotation:
+  - 178.115
+  - 83.137
+  - -0.75
+axis:
+  tilt:
+  - -0.012
+  - 0.259
+  offset:
+  - -0.172
+  - -0.583
+tower:
+  tilt:
+  - -0.012
+  - 0.259
+  offset:
+  - -0.172
+  - -0.583
+  yaw: 359.429
+  yaw_from_mounting: -0.571
+  height: held at the CAD (trades with the camera height)
+stop_angle_corrections:
+  0.088: 0.0
+  15.117: 0.018
+  30.146: -0.0282
+  45.0: 0.1614
+  60.117: 0.4171
+  75.059: 0.66
+  90.0: 0.8568
+  105.117: 0.8861
+  119.883: 0.8784
+  134.912: 0.7829
+  150.117: 0.6664
+  165.059: 0.6113
+  179.912: 0.4655
+  195.117: 0.3996
+  210.059: 0.2907
+  224.912: 0.2119
+  240.205: 0.113
+  255.146: -0.0626
+  270.0: -0.1314
+  284.941: -0.2423
+  300.146: -0.4072
+  315.088: -0.4956
+fit:
+  reprojection_px: 0.95
+  axis_wobble: null
+  stops_used: 22
+  points: 3069
+rotation_session: 20261124-224732-rotation
+history:
+- calibrated_at: '2026-11-24T22:36:54'
+  lens:
+    image_size:
+    - 3840
+    - 2160
+    fx: 2273.195
+    fy: 2273.389
+    cx: 1922.234
+    cy: 1052.778
+    distortion:
+    - 0.224951
+    - -0.683804
+    - 0.000758
+    - 0.002105
+    - 0.65596
+    reprojection_px: 0.852
+    source: calibration_object
+  camera: null
+  axis: null
+  tower: null
+  mounting:
+    yaw: 318.08
+    measured: 318.08
+    side0_stop: 221.92
+    direction: 1
+    direction_known: true
+    consistency: 0.54
+    snapped: false
+    source: tiles
+  stop_angle_corrections: null
+  tile_poses:
+    tile_r0_s0:
+      corner:
+      - -45.999
+      - 39.015
+      - 198.067
+      rpy:
+      - -127.653
+      - 0.218
+      - -89.823
+    tile_r0_s1:
+      corner:
+      - -38.826
+      - -45.97
+      - 197.846
+      rpy:
+      - -127.705
+      - -0.119
+      - 0.268
+    tile_r0_s2:
+      corner:
+      - 46.226
+      - -38.568
+      - 198.173
+      rpy:
+      - -127.583
+      - 0.159
+      - 90.084
+    tile_r0_s3:
+      corner:
+      - 38.853
+      - 46.277
+      - 198.073
+      rpy:
+      - -127.798
+      - 0.152
+      - -179.738
+    tile_r1_s0:
+      corner:
+      - -46.0
+      - 39.0
+      - 278.0
+      rpy:
+      - -90.0
+      - 0.0
+      - -90.0
+    tile_r1_s1:
+      corner:
+      - -39.12
+      - -45.879
+      - 277.734
+      rpy:
+      - -89.999
+      - -0.267
+      - -0.105
+    tile_r1_s2:
+      corner:
+      - 45.898
+      - -38.864
+      - 278.096
+      rpy:
+      - -90.458
+      - -0.03
+      - 89.953
+    tile_r1_s3:
+      corner:
+      - 38.837
+      - 46.146
+      - 278.223
+      rpy:
+      - -90.102
+      - 0.152
+      - 179.972
+    tile_r2_s0:
+      corner:
+      - -81.625
+      - 39.295
+      - 354.881
+      rpy:
+      - -64.927
+      - -0.379
+      - -89.935
+    tile_r2_s1:
+      corner:
+      - -39.132
+      - -3.902
+      - 351.391
+      rpy:
+      - -135.016
+      - -0.093
+      - -0.133
+    tile_r2_s2:
+      corner:
+      - 81.473
+      - -39.025
+      - 355.269
+      rpy:
+      - -65.236
+      - -0.274
+      - 90.226
+    tile_r2_s3:
+      corner:
+      - 39.113
+      - 3.977
+      - 351.341
+      rpy:
+      - -135.132
+      - -0.181
+      - 179.896
+  fit: null
+  cameras:
+    b:
+      lens:
+        image_size:
+        - 3840
+        - 2160
+        fx: 2276.703
+        fy: 2276.089
+        cx: 1923.251
+        cy: 1102.23
+        distortion:
+        - 0.22477
+        - -0.833116
+        - 0.000905
+        - 0.001152
+        - 1.605543
+        reprojection_px: 0.902
+        source: calibration_object
+      fit:
+        reprojection_px: 0.902
+        points: 1531
+- calibrated_at: '2026-11-24T22:39:40'
+  lens:
+    image_size:
+    - 3840
+    - 2160
+    fx: 2273.337
+    fy: 2273.179
+    cx: 1919.569
+    cy: 1051.698
+    distortion:
+    - 0.229538
+    - -0.715044
+    - 0.00058
+    - 0.001684
+    - 0.707283
+    reprojection_px: 1.048
+    source: calibration_object
+  camera:
+    translation:
+    - 275.769
+    - -0.0
+    - 260.685
+    rotation:
+    - 178.081
+    - 83.123
+    - -0.765
+  axis:
+    tilt:
+    - -0.014
+    - 0.265
+    offset:
+    - -0.201
+    - -0.61
+  tower:
+    tilt:
+    - -0.014
+    - 0.265
+    offset:
+    - -0.201
+    - -0.61
+    yaw: 359.454
+    yaw_from_mounting: -0.546
+    height: held at the CAD (trades with the camera height)
+  mounting:
+    yaw: 0.0
+    measured: 359.75
+    side0_stop: 180.0
+    direction: 1
+    direction_known: true
+    consistency: 1.0
+    snapped: true
+    source: camera
+  stop_angle_corrections:
+    0.088: 0.0
+    15.117: 0.0017
+    29.971: -0.0047
+    45.088: 0.2719
+    60.205: 0.3693
+    75.059: 0.6489
+    89.912: 0.8606
+    105.117: 0.7318
+    120.059: 0.8581
+    135.264: 0.6301
+    150.117: 0.7273
+    165.146: 0.498
+    180.0: 0.4941
+    195.117: 0.4184
+    210.234: 0.0665
+    225.0: 0.1266
+    240.029: 0.1255
+    255.059: 0.0343
+    270.176: -0.2242
+    284.941: -0.2457
+    299.883: -0.271
+    315.088: -0.4636
+  tile_poses:
+    tile_r0_s0:
+      corner:
+      - -45.981
+      - 39.003
+      - 198.05
+      rpy:
+      - -127.63
+      - 0.182
+      - -89.825
+    tile_r0_s1:
+      corner:
+      - -38.813
+      - -45.942
+      - 197.884
+      rpy:
+      - -127.721
+      - -0.111
+      - 0.28
+    tile_r0_s2:
+      corner:
+      - 46.271
+      - -38.544
+      - 198.178
+      rpy:
+      - -127.581
+      - 0.161
+      - 90.064
+    tile_r0_s3:
+      corner:
+      - 38.958
+      - 46.275
+      - 198.095
+      rpy:
+      - -127.819
+      - 0.195
+      - -179.734
+    tile_r1_s0:
+      corner:
+      - -46.0
+      - 39.0
+      - 278.0
+      rpy:
+      - -90.0
+      - 0.0
+      - -90.0
+    tile_r1_s1:
+      corner:
+      - -39.115
+      - -45.849
+      - 277.735
+      rpy:
+      - -89.99
+      - -0.277
+      - -0.095
+    tile_r1_s2:
+      corner:
+      - 45.945
+      - -38.822
+      - 278.114
+      rpy:
+      - -90.453
+      - -0.011
+      - 89.919
+    tile_r1_s3:
+      corner:
+      - 38.921
+      - 46.148
+      - 278.231
+      rpy:
+      - -90.109
+      - 0.175
+      - 179.986
+    tile_r2_s0:
+      corner:
+      - -81.692
+      - 39.277
+      - 354.856
+      rpy:
+      - -64.903
+      - -0.391
+      - -89.924
+    tile_r2_s1:
+      corner:
+      - -39.148
+      - -3.779
+      - 351.346
+      rpy:
+      - -135.04
+      - -0.122
+      - -0.162
+    tile_r2_s2:
+      corner:
+      - 81.552
+      - -38.997
+      - 355.272
+      rpy:
+      - -65.212
+      - -0.261
+      - 90.19
+    tile_r2_s3:
+      corner:
+      - 39.176
+      - 3.967
+      - 351.322
+      rpy:
+      - -135.151
+      - -0.167
+      - 179.878
+  fit:
+    reprojection_px: 1.048
+    axis_wobble: null
+    stops_used: 22
+    points: 3035
+  cameras:
+    b:
+      lens:
+        image_size:
+        - 3840
+        - 2160
+        fx: 2273.506
+        fy: 2273.833
+        cx: 1923.826
+        cy: 1101.123
+        distortion:
+        - 0.23561
+        - -0.92686
+        - 0.000615
+        - 0.001293
+        - 1.884478
+        reprojection_px: 1.131
+        source: calibration_object
+      fit:
+        reprojection_px: 1.131
+        points: 1575
+      camera:
+        translation:
+        - -2.302
+        - 227.773
+        - 470.445
+        rotation:
+        - -179.949
+        - -45.266
+        - -92.131
+- calibrated_at: '2026-11-24T22:47:32'
+  lens:
+    image_size:
+    - 3840
+    - 2160
+    fx: 2273.376
+    fy: 2273.562
+    cx: 1918.948
+    cy: 1052.474
+    distortion:
+    - 0.21981
+    - -0.647893
+    - 0.00077
+    - 0.001601
+    - 0.588216
+    reprojection_px: 0.891
+    source: calibration_object
+  camera:
+    translation:
+    - 275.769
+    - -0.0
+    - 260.685
+    rotation:
+    - 178.081
+    - 83.123
+    - -0.765
+  axis:
+    tilt:
+    - -0.014
+    - 0.265
+    offset:
+    - -0.201
+    - -0.61
+  tower:
+    tilt:
+    - -0.014
+    - 0.265
+    offset:
+    - -0.201
+    - -0.61
+    yaw: 359.454
+    yaw_from_mounting: -0.546
+    height: held at the CAD (trades with the camera height)
+  mounting:
+    yaw: 315.85
+    measured: 315.85
+    side0_stop: 224.15
+    direction: 1
+    direction_known: true
+    consistency: 0.54
+    snapped: false
+    source: tiles
+  stop_angle_corrections:
+    0.088: 0.0
+    15.117: 0.0017
+    29.971: -0.0047
+    45.088: 0.2719
+    60.205: 0.3693
+    75.059: 0.6489
+    89.912: 0.8606
+    105.117: 0.7318
+    120.059: 0.8581
+    135.264: 0.6301
+    150.117: 0.7273
+    165.146: 0.498
+    180.0: 0.4941
+    195.117: 0.4184
+    210.234: 0.0665
+    225.0: 0.1266
+    240.029: 0.1255
+    255.059: 0.0343
+    270.176: -0.2242
+    284.941: -0.2457
+    299.883: -0.271
+    315.088: -0.4636
+  tile_poses:
+    tile_r0_s0:
+      corner:
+      - -46.005
+      - 39.02
+      - 198.065
+      rpy:
+      - -127.664
+      - 0.214
+      - -89.813
+    tile_r0_s1:
+      corner:
+      - -38.83
+      - -45.976
+      - 197.848
+      rpy:
+      - -127.691
+      - -0.107
+      - 0.27
+    tile_r0_s2:
+      corner:
+      - 46.226
+      - -38.559
+      - 198.147
+      rpy:
+      - -127.572
+      - 0.155
+      - 90.099
+    tile_r0_s3:
+      corner:
+      - 38.849
+      - 46.28
+      - 198.058
+      rpy:
+      - -127.82
+      - 0.152
+      - -179.732
+    tile_r1_s0:
+      corner:
+      - -46.0
+      - 39.0
+      - 278.0
+      rpy:
+      - -90.0
+      - 0.0
+      - -90.0
+    tile_r1_s1:
+      corner:
+      - -39.116
+      - -45.909
+      - 277.736
+      rpy:
+      - -89.99
+      - -0.262
+      - -0.087
+    tile_r1_s2:
+      corner:
+      - 45.901
+      - -38.849
+      - 278.08
+      rpy:
+      - -90.449
+      - -0.031
+      - 89.96
+    tile_r1_s3:
+      corner:
+      - 38.831
+      - 46.166
+      - 278.217
+      rpy:
+      - -90.094
+      - 0.156
+      - 179.964
+    tile_r2_s0:
+      corner:
+      - -81.646
+      - 39.259
+      - 354.898
+      rpy:
+      - -64.918
+      - -0.37
+      - -89.924
+    tile_r2_s1:
+      corner:
+      - -39.121
+      - -3.931
+      - 351.404
+      rpy:
+      - -135.003
+      - -0.081
+      - -0.123
+    tile_r2_s2:
+      corner:
+      - 81.506
+      - -39.015
+      - 355.243
+      rpy:
+      - -65.206
+      - -0.293
+      - 90.22
+    tile_r2_s3:
+      corner:
+      - 39.113
+      - 4.013
+      - 351.34
+      rpy:
+      - -135.139
+      - -0.171
+      - 179.91
+  fit:
+    reprojection_px: 1.048
+    axis_wobble: null
+    stops_used: 22
+    points: 3035
+  cameras:
+    b:
+      lens:
+        image_size:
+        - 3840
+        - 2160
+        fx: 2280.34
+        fy: 2279.502
+        cx: 1922.02
+        cy: 1102.208
+        distortion:
+        - 0.215443
+        - -0.746681
+        - 0.00073
+        - 0.000927
+        - 1.348083
+        reprojection_px: 0.972
+        source: calibration_object
+      fit:
+        reprojection_px: 0.972
+        points: 1594
+      camera:
+        translation:
+        - -2.302
+        - 227.773
+        - 470.445
+        rotation:
+        - -179.949
+        - -45.266
+        - -92.131

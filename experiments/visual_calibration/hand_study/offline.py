@@ -83,7 +83,7 @@ class Tips:
 
     def __init__(self):
         from visual_calibration.hand_model import HandModel
-        self.model = HandModel.load("right")
+        self.model = HandModel.load()
         self.tips = {f: self.model.fingertip(f) for f in FINGERS}
         self.cache: dict = {}
 

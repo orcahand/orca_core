@@ -57,6 +57,44 @@ class TurntableError(RuntimeError):
     pass
 
 
+class PortLock:
+    """Advisory exclusive locks (flock) on every port of the rig's board while the turntable holds
+    it. A hand probe opens ports exclusively (orca_core serial_discovery): it then finds the board
+    busy and sends nothing, instead of writing ORCA_ID? into the turntable's motor bus mid-move."""
+
+    def __init__(self, ports):
+        import fcntl
+        import os
+        self.fds = []
+        for p in ports:
+            try:
+                fd = os.open(p, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.fds.append(fd)
+            except OSError:
+                os.close(fd)
+
+    def release(self) -> None:
+        import os
+        fds, self.fds = self.fds, []
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def board_ports(port: str) -> list[str]:
+    """`port` and the other ports of the same USB board (its second CDC)."""
+    import serial.tools.list_ports
+    listed = list(serial.tools.list_ports.comports())
+    serial_no = next((p.serial_number for p in listed if p.device == port), None)
+    return sorted({port, *(p.device for p in listed if serial_no and p.serial_number == serial_no)})
+
+
 @dataclass
 class TurntableState:
     connected: bool
@@ -201,6 +239,7 @@ class Turntable:
                     bus=bus, calibration=cal)
         t.calibration_path = calibration_path
         t.client.connect()
+        t.port_lock = None if mock else PortLock(board_ports(t.bus.port))
         try:
             t.client.set_torque_enabled([t.motor_id], False)
             t.client.set_operating_mode([t.motor_id], int(motor["operating_mode"]))
@@ -252,6 +291,9 @@ class Turntable:
         try:
             self.release()
         finally:
+            lock = getattr(self, "port_lock", None)
+            if lock is not None:
+                lock.release()
             self.client.disconnect()
 
     def state(self) -> TurntableState:

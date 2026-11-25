@@ -1,0 +1,74 @@
+cameras:
+  a:
+    uvc:
+      device:
+        serial: 1D026354
+      absolute_focus: 46
+      absolute_exposure_time: 200
+    mount:
+      height: 260.0
+      distance: 270.0
+      tilt: 6.4
+  b:
+    uvc:
+      device:
+        serial: 81EF970C
+      absolute_focus: 22
+      absolute_exposure_time: 300
+    mount:
+      height: 465.0
+      distance: 225.0
+    enabled: true
+setup:
+  turntable:
+    status: ok
+    calibrated: true
+    board:
+      port: /dev/cu.usbmodem1301
+      usb_serial: 7F08DF9450304C43552E3120FF031C207F08DF9450304C43552E3120FF031C20
+      motor_id: 1
+      model: XC330-T288-T
+      baudrate: 57600
+    codes: []
+    at: '2026-11-24T21:56:42'
+  usb:
+    status: error
+    cameras:
+    - serial: 1D026354
+      camera: a
+      link_mbps: 480
+      opencv_index: 0
+    - serial: 81EF970C
+      camera: b
+      link_mbps: 5000
+      opencv_index: 1
+    at: '2026-11-24T21:56:40'
+  exposure:
+    a:
+      status: ok
+      exposure: 200
+      brightness: 61.9
+    at: '2026-11-24T22:02:30'
+  focus:
+    a:
+      status: ok
+      focus: 46
+      worst: 0.891
+      mean: 0.966
+    at: '2026-11-24T22:02:30'
+  align:
+    a:
+      status: ok
+      locked: true
+      found:
+        distance: 269.1
+        height: 259.8
+        tilt: 6.5
+    at: '2026-11-24T22:25:43'
+    b:
+      status: ok
+      locked: true
+      found:
+        distance: 225.3
+        height: 465.0
+        tilt: 44.7

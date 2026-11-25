@@ -287,3 +287,10 @@ def _orca_home_is_never_the_real_one(tmp_path_factory, monkeypatch):
 
     monkeypatch.setenv(hand_store.ORCA_HOME_ENV, str(tmp_path_factory.mktemp("orca_home")))
     monkeypatch.setattr(hand_store, "_mock_root", tmp_path_factory.mktemp("mock_hands"))
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_rig_local_yaml(monkeypatch):
+    """The camera rig as committed, never a machine's own local.yaml."""
+    from orca_core import rig_config
+    monkeypatch.setattr(rig_config, "LOCAL_FILE", "local.test.yaml")

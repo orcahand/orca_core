@@ -37,7 +37,7 @@ import numpy as np
 from orca_core.kinematics.transforms import Transform
 
 from visual_calibration.camera import Lens
-from visual_calibration.hand_model import HandModel
+from visual_calibration.hand_model import HandModel, rig_side
 from visual_calibration.overlay import camera_model, hand_in_plate, plate_in_rig
 from visual_calibration.rig_calibration import _rot
 from visual_calibration.rig_config import DEFAULT_CAMERA
@@ -94,6 +94,11 @@ def group_of(link: str) -> int:
     return GROUPS.index(link.split("_", 1)[0])
 
 
+def surface_of(visual, spacing: float, seed: int = 0) -> np.ndarray:
+    """Surface points of every mesh of a link (hand_model.Visual.parts)."""
+    return np.vstack([surface(p, o, s, spacing, seed) for p, o, s in visual.parts])
+
+
 def surface(path, origin: Transform, scale, spacing: float, seed: int = 0) -> np.ndarray:
     """Points over a binary STL's surface, about one per `spacing` cube (small triangles too), mm, in the link frame."""
     data = path.read_bytes()
@@ -146,8 +151,8 @@ class View:
 
 
 class LiveHandFit:
-    def __init__(self, rig, model: HandModel | None = None, side: str = "right", spacing: float = SPACING_MM):
-        self.rig, self.model = rig, model or HandModel.load(side)
+    def __init__(self, rig, model: HandModel | None = None, side: str | None = None, spacing: float = SPACING_MM):
+        self.rig, self.model = rig, model or HandModel.load(side or rig_side(rig))
         self.lens, self.cam, self.source = camera_model(rig, 270)
         self.cameras = {DEFAULT_CAMERA: (self.lens, self.cam)}
         for c in rig.cameras:
@@ -159,7 +164,7 @@ class LiveHandFit:
         self.joints = list(self.model.movable)
         lim = [self.model.joints[j].limits_deg or (-180.0, 180.0) for j in self.joints]
         self.lo, self.hi = np.array([l for l, _ in lim]), np.array([h for _, h in lim])
-        self.cloud = {l: surface(v.path, v.origin, v.scale, spacing) for l, v in self.model.visuals.items()}
+        self.cloud = {l: surface_of(v, spacing) for l, v in self.model.visuals.items()}
         self.ids = {l: i + 1 for i, l in enumerate(self.cloud)}
         self.below = {j: self._subtree(self.model.joints[j].child) for j in self.joints}
         rng = np.random.default_rng(0)

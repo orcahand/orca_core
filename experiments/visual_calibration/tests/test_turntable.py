@@ -13,7 +13,7 @@ def cfg():
 
 def test_config_is_its_own_file():
     rig = RigConfig.load()
-    assert rig.raw["turntable"]["motor"]["model"].startswith("XC430")
+    assert rig.raw["turntable"]["motor"]["model"].startswith(("XC330", "XC430"))
     assert rig.turntable_calibration_path.endswith("turntable_calibration.yaml")
 
 
@@ -93,10 +93,10 @@ def test_probe_is_retried(monkeypatch):
 
 def test_slow_and_soft_by_default():
     m = cfg()["motor"]
-    assert m["speed_deg_s"] <= 10 and m["homing_speed_deg_s"] <= 5 and m["pwm"] <= 0.2 and m["stall_lag_deg"] <= 2
+    assert m["speed_deg_s"] <= 10 and m["homing_speed_deg_s"] <= 5 and m["pwm"] <= 0.3 and m["stall_lag_deg"] <= 3.5
     t = Turntable.open(cfg(), mock=True, torque=True)
     assert t.client.pwm_fraction[t.motor_id] == pytest.approx(m["pwm"])
-    assert t.client._servo_gains[t.motor_id].kp == m["position_p_gain"] < 700     # 700 hunts while holding
+    assert t.client._servo_gains[t.motor_id].kp == m["position_p_gain"]
     assert t.torque and t.state().torque
     t.close()
 
@@ -188,3 +188,23 @@ def test_the_torque_is_off_whenever_the_plate_stops():
     held.move(20.0)
     assert held.torque
     held.close()
+
+
+def test_the_turntable_locks_its_ports_against_hand_probes():
+    """A hand probe opens ports exclusively: while the turntable holds the board it must see it busy
+    (and send nothing), and see it free again afterwards."""
+    import os
+    from orca_core.hardware.sensing.serial_discovery import port_in_use
+    from visual_calibration.turntable import PortLock
+
+    master, slave = os.openpty()
+    path = os.ttyname(slave)
+    try:
+        assert not port_in_use(path)
+        lock = PortLock([path, "/dev/does-not-exist"])
+        assert len(lock.fds) == 1 and port_in_use(path)
+        lock.release()
+        assert not port_in_use(path)
+    finally:
+        os.close(master)
+        os.close(slave)

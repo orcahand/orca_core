@@ -213,11 +213,11 @@ block it on an event rather than sleeping and hoping.
 ### Visual calibration branch
 
 `visual-calibration` (from `feature/improve-calibration`, 2026-11-06): measure the
-17 joint angles from photos of one fixed camera while the hand turns on a motor,
+17 joint angles from photos of two fixed cameras while the hand turns on a motor,
 using the tower as the reference and letting the solver fit small rig errors.
 Plan, decisions and their reasons: `VISUAL_CALIBRATION.md`. The rig's config
-(hard stop, travel, stops, solver search bounds) and the solver's results:
-`orca_core/rigs/v1/camera-rig/`, loaded by `rig_config.py`. Read it before
+(cameras a/b, tower seats, solver search bounds), its turntable (`turntable.yaml`) and the
+solver's results: `orca_core/rigs/v1/camera-rig/`, loaded by `rig_config.py`. Read it before
 working on cameras, the rig or the pose solver, and keep it current.
 
 ### Downstream consumers

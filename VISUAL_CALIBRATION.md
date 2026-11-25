@@ -11,7 +11,10 @@ travel, stops, solver search bounds and priors per direction) +
 
 ## Setup (decided)
 
-- **One camera**, fixed to the rig frame. It never moves with the hand.
+- **Fixed cameras**: camera a level on the main rail, camera b on a side rail 45° down
+  (azimuth 90°), both fixed to the rig frame; neither moves with the hand. Config:
+  `orca_core/rigs/v1/camera-rig/config.yaml` `cameras:` (camera a holds the azimuth gauge),
+  the turntable in `turntable.yaml`, the 12-tile tower as `towers.v2`.
 - **The hand turns** on a motor around a vertical axis (z up, so gravity pulls
   the same way in every photo). A mechanical hardstop sets 0°; the motor angle
   is known well.
