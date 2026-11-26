@@ -238,11 +238,13 @@ class Turntable:
         """On: the PWM cap first, then torque, holding where the plate is. Off: a write the motor did
         not take (its id among the failed ones, or the write raising) leaves `torque` true, so whoever
         drops a held plate (the console's watchdog, every second) tries again; logged once until it
-        succeeds."""
-        if on and not self.torque:
+        succeeds. On after an off that did not take: the motor's state is unknown (a brown-out
+        resets its PWM limit and drops its torque), so the cap and the enable are sent again."""
+        if on and (not self.torque or self._off_failed):
             self.client.write_pwm_fraction([self.motor_id], float(self.cfg["pwm"]))
             self.client.set_torque_enabled([self.motor_id], True)
             self._hold()
+            self._off_failed = False
         elif not on:
             try:
                 failed = self.client.set_torque_enabled([self.motor_id], False)

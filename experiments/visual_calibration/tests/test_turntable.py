@@ -313,3 +313,21 @@ def test_a_poll_reads_the_motor_s_health_at_most_every_few_seconds(monkeypatch):
     t._health_at -= tt.HEALTH_EVERY_S                                  # 5 s later
     t.state()
     assert len(reads) <= 2 and reads
+
+
+def test_torque_on_after_an_off_that_did_not_take_sends_the_cap_and_enable_again(monkeypatch):
+    """A failed torque-off leaves the flag on; the next move then skipped the PWM cap and the
+    enable as if the torque were known to be on. The motor may have reset (brown-out: PWM limit
+    back to full, torque off), so they are sent again."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    set_torque, fail = t.client.set_torque_enabled, [1]
+    monkeypatch.setattr(t.client, "set_torque_enabled",
+                        lambda ids, on, *a, **k: list(ids) if not on and fail and fail.pop() else set_torque(ids, on, *a, **k))
+    t.move(30.0)
+    assert t.torque and t._off_failed
+    t.client._torque_enabled[t.motor_id] = False                       # the motor reset meanwhile
+    t.client.pwm_fraction[t.motor_id] = 1.0
+    t.move(40.0, hold=True)
+    assert t.client._torque_enabled[t.motor_id] and t.client.pwm_fraction[t.motor_id] == float(t.cfg["pwm"])
+    assert abs(t.angle() - 40.0) < 0.5
