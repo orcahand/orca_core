@@ -501,6 +501,71 @@ class TestTheTouchZero:
         assert connect(None).units_info["touch"]["computer"]["chosen_at"] == first["chosen_at"], \
             "its date no longer moves with the file's"
 
+    def _previous_kept(self, connect, at, folder):
+        at("2026-11-15T00:00:00Z")
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[0.0, 0.0, 0.0]]}})
+        at("2026-11-16T00:00:00Z")
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}})
+
+    def test_settling_twice_never_loses_the_previous_zero(self, connect, config, at, monkeypatch):
+        """A failure between the two writes of a move, then a retry: the zero it replaced stays."""
+        from orca_core import hand_units
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        self._previous_kept(connect, at, folder)
+        self._zeroed_by_0_14(folder)
+        real = hand_units._accounted_for
+        monkeypatch.setattr(hand_units, "_accounted_for", lambda p: (_ for _ in ()).throw(OSError("disk full")))
+        assert connect(None).touch_zero_in_force()["zero"] == {"sensor_offsets": self.OLD14}, \
+            "the connect survives, the keys win by the file's date"
+        monkeypatch.setattr(hand_units, "_accounted_for", real)
+        connect(None)
+        assert read_yaml(folder / "touch_zero.yaml")["sensor_offsets"] == self.OLD14
+        assert read_yaml(folder / "touch_zero.previous.yaml")["sensor_offsets"] == {"thumb": [[1.0, 1.0, 1.0]]}
+
+    def test_nothing_is_settled_in_a_newer_orca_core_s_file(self, connect, config, at):
+        from orca_core.utils.utils import write_yaml_atomic
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        self._previous_kept(connect, at, folder)
+        path = folder / "calibration.yaml"
+        write_yaml_atomic(str(path), {**read_yaml(path), "sensor_offsets": self.OLD14, "schema": 99})
+        for _ in range(2):
+            connect(None)
+        assert read_yaml(folder / "touch_zero.yaml")["sensor_offsets"] == {"thumb": [[1.0, 1.0, 1.0]]}
+        assert read_yaml(folder / "touch_zero.previous.yaml")["sensor_offsets"] == {"thumb": [[0.0, 0.0, 0.0]]}
+
+    def test_a_reset_zero_equal_to_a_cleared_one_keeps_the_previous(self, connect, config, at):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        at("2026-11-15T00:00:00Z")
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}})
+        hand.keep_touch_zero(None)
+        blob = board_blob(config, zero=ZERO, units=self.BOARD_TOUCH)
+        connect(blob).set_rom_frame("centered", persist=True)
+        self._zeroed_by_0_14(folder, None)
+        assert connect(blob).touch_zero_in_force()["zero"] == {}
+        assert read_yaml(folder / "touch_zero.previous.yaml")["sensor_offsets"] == {"thumb": [[1.0, 1.0, 1.0]]}
+
+    def test_a_connect_survives_a_zero_that_cannot_be_moved_out(self, connect, config, at, monkeypatch):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        self._previous_kept(connect, at, folder)
+        self._zeroed_by_0_14(folder)
+        real = hand_store.write_doc
+
+        def read_only(path, doc):
+            if "touch_zero" in str(path):
+                raise PermissionError("read-only")
+            return real(path, doc)
+        monkeypatch.setattr(hand_store, "write_doc", read_only)
+        assert connect(None).touch_zero_in_force()["zero"] == {"sensor_offsets": self.OLD14}
+
+    def test_numpy_values_mirror_like_plain_ones(self):
+        import numpy as np
+        from orca_core import hand_units
+        assert hand_units.digest({"t": [np.float64(1.5), np.float32(2.0)]}) == hand_units.digest({"t": [1.5, 2.0]})
+
     def test_a_cleared_zero_travels_through_the_board(self, connect, config, at):
         folder = hand_store.open_hand_folder("ser-0000")[0]
         at("2026-11-15T00:00:00Z")

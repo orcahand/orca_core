@@ -380,7 +380,12 @@ class OrcaHand(BaseHand):
             # A zero orca_core 0.14 wrote into calibration.yaml becomes a version of its own now,
             # dated by that file as first read (the file's date moves with any later write); the
             # mirror is renewed below. A local move: nothing is copied from the board.
-            hand_units.settle_touch(path)
+            try:
+                hand_units.settle_touch(path)
+            except (OSError, calibration_store.NewerCalibrationError) as exc:
+                migrate = False
+                logger.warning("could not move the touch zero orca_core 0.14 wrote into %s out of it (%s); "
+                               "it is used, dated by that file, this session", path, exc)
         zero, computer, _ = hand_units.read_touch_zero(path or None)
         board = self._board_versions()[TOUCH] if path else None
         in_force = hand_units.winner(computer, board)
@@ -389,7 +394,10 @@ class OrcaHand(BaseHand):
         self._touch_zero = zero if in_force else {}
         self._units = {**self._units, TOUCH: {"in_force": in_force, "computer": computer, "board": board}}
         if migrate and in_force is not None:
-            hand_units.mirror_touch(path, self._touch_zero)
+            try:
+                hand_units.mirror_touch(path, self._touch_zero)
+            except (OSError, calibration_store.NewerCalibrationError) as exc:
+                logger.warning("could not renew the copy of the touch zero in %s (%s)", path, exc)
 
     def _mirror_touch_zero(self) -> None:
         """calibration.yaml's touch keys mirror the zero in force (for orca_core 0.14)."""

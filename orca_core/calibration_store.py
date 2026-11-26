@@ -349,7 +349,12 @@ def restore_previous(path: str) -> Dict[str, Any]:
         raise FileNotFoundError(f"no previous calibration kept beside {path}")
     kept = _kept_here(path)
     if os.path.exists(path):
-        hand_units.settle_touch(path)       # a zero an older orca_core wrote here is kept, not swapped away
+        # A zero kept in the file being swapped away stays the one in force: settled, or, from a
+        # newer orca_core's file (never settled), taken once when this computer holds none.
+        if hand_units._newer_schema(path):
+            hand_units.keep_zero_of(path)
+        else:
+            hand_units.settle_touch(path)
     # Three renames, each atomic: every state in between is whole, and
     # recover_swap puts an interrupted one right on the next read.
     if os.path.exists(path):
