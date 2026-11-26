@@ -51,17 +51,18 @@ def tower_in_rig(yaw: float, shift=(0.0, 0.0), tilt=(0.0, 0.0)) -> Transform:
                                                np.array([*shift, 0.0]))
 
 
-def stills(rig, tower: Transform, poses=POSES, noise_px=0.0, rng=None) -> dict:
-    """Each camera's tile detections of the tower at `tower` (the tiles at their CAD seats, as the
-    calibration has no tile poses), the cameras at `poses`."""
+def stills(rig, tower: Transform, poses=POSES, noise_px=0.0, rng=None, tiles=None) -> dict:
+    """Each camera's tile detections of the tower at `tower`, the cameras at `poses`, the tiles at
+    `tiles` (default their CAD seats, as the calibration has no tile poses)."""
     obj = CalibrationObject.from_config(rig.raw["calibration_object"])
+    seats = tiles or {n: t.pose for n, t in obj.tiles.items()}
     out = {}
     for c, pose in poses.items():
         dets = []
         to_cam = pose.inverse() @ tower
-        for n, tile in obj.tiles.items():
-            p = to_cam.apply_to_points(tile.pose.apply_to_points(obj.spec.corners))
-            normal = to_cam.rotation @ -tile.pose.rotation[:, 2]
+        for n, seat in seats.items():
+            p = to_cam.apply_to_points(seat.apply_to_points(obj.spec.corners))
+            normal = to_cam.rotation @ -seat.rotation[:, 2]
             if (p[:, 2] < 1).any() or normal @ -p.mean(0) / np.linalg.norm(p.mean(0)) < np.cos(np.deg2rad(65)):
                 continue
             uv = LENSES[c].project(p)
@@ -83,7 +84,8 @@ def test_a_rig_as_calibrated_comes_out_zero_wherever_the_tower_stands(rig):
         r = rig_check.check(rig, stills(rig, tower))
         assert r["rotation_deg"] < 1e-3 and r["translation_mm"] < 1e-3
         assert all(px < 1e-3 for px in r["reprojection_px"].values()) and set(r["reprojection_px"]) == {"a", "b"}
-        assert all(v["corners"] >= rig_check.MIN_CORNERS and v["pnp_px"] < 1e-3 for v in r["cameras"].values())
+        assert all(v["corners"] >= rig_check.MIN_CORNERS and v["pnp_px"] < 1e-3 and v["faces"] >= 2 and v["dropped"] == 0
+               for v in r["cameras"].values())
     assert r["target"] == "tower" and r["pair"] == ["a", "b"] and r["calibrated_at"] == "2026-11-24T09:00:00"
     assert r["rotation_session"] == "20261124-085000"
 
@@ -137,6 +139,9 @@ def test_the_thresholds_are_placeholders_and_off(rig, monkeypatch):
     assert rig_check.warnings(numbers) == []
     monkeypatch.setattr(rig_check, "THRESHOLDS_ON", True)       # once the owner sets them
     assert len(rig_check.warnings(numbers)) == 4
+    numbers["cameras"] = {"a": {"pnp_px": 0.4}, "b": {"pnp_px": 2.5}}
+    assert [w for w in rig_check.warnings(numbers) if "own fit" in w] == [
+        "camera b's own fit of the tower is 2.5 px: a tile not flat or blurred, or the lens off"]
 
 
 def test_checks_are_kept_in_the_rigs_folder_and_the_status_line_reads_them(rig):
@@ -210,3 +215,50 @@ def test_apply_dates_each_step(tmp_path, monkeypatch):
     monkeypatch.setattr(Session, "rig", property(lambda self: RigConfig.load(path=str(get_rig_path()))))
     s.apply()
     assert saved["camera_calibrated_at"] == "2026-11-26T10:00:00" and "rotation_calibrated_at" not in saved
+
+
+def test_each_camera_must_see_two_faces(rig):
+    """One tile (one plane) leaves a camera's tower pose ambiguous: refused, saying what to do."""
+    seen = stills(rig, tower_in_rig(90.0))
+    one = sorted(seen["a"], key=lambda d: -len(d.ids))[0]
+    with pytest.raises(rig_check.RigCheckError, match=f"camera a sees 1 face of the tower \\({one.tile}\\): turn the "
+                       "tower so each camera sees two faces"):
+        rig_check.check(rig, {**seen, "a": [one]})
+
+
+def test_a_misread_corner_is_dropped(rig):
+    seen = stills(rig, tower_in_rig(37.0, (4.0, -3.0)))
+    d = seen["a"][0]
+    uv = d.uv.copy()
+    uv[:3] += 30.0                                                  # three corners read 30 px off
+    seen["a"] = [TileDetection(d.tile, d.ids, uv, d.markers), *seen["a"][1:]]
+    r = rig_check.check(rig, seen)
+    assert r["cameras"]["a"]["dropped"] == 3 and r["cameras"]["b"]["dropped"] == 0
+    assert r["rotation_deg"] < 1e-3 and r["translation_mm"] < 1e-3 and max(r["reprojection_px"].values()) < 1e-3
+
+
+def test_the_solved_tile_poses_are_the_ones_used(rig):
+    """calibration.yaml's tile_poses (1a) differ from the CAD seats: stills of the tower as built
+    come out zero against them, and off against the CAD seats."""
+    obj = CalibrationObject.from_config(rig.raw["calibration_object"])
+    rng = np.random.default_rng(11)
+    built = {n: t.pose if n == obj.reference else
+             t.pose @ Transform.from_rotation_translation(_rot(rng.normal(0, 0.5, 3)), rng.normal(0, 0.5, 3))
+             for n, t in obj.tiles.items()}
+    seen = stills(rig, tower_in_rig(140.0, (3.0, 1.0)), tiles=built)
+    cad = rig_check.check(rig, seen)
+    cal = _calibration(rig)
+    cal["tile_poses"] = {n: {"corner": p.translation.tolist(), "rpy": rpy_deg(p.rotation).tolist()} for n, p in built.items()}
+    _write(rig, cal)
+    r = rig_check.check(rig, seen)
+    assert r["rotation_deg"] < 1e-3 and r["translation_mm"] < 1e-3 and max(r["reprojection_px"].values()) < 1e-2
+    assert max(cad["reprojection_px"].values()) > 10 * max(r["reprojection_px"].values())
+
+
+def test_frames_of_another_size_than_the_lens_are_refused(rig):
+    class Detector:
+        def detect(self, img):
+            raise AssertionError("not reached")
+    frames = {"a": np.zeros((2160, 3840), np.uint8), "b": np.zeros((1080, 1920), np.uint8)}
+    with pytest.raises(rig_check.RigCheckError, match="camera b sends 1920x1080 frames, its lens was calibrated at 3840x2160"):
+        rig_check.check_frames(rig, frames, Detector())

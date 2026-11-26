@@ -10,7 +10,9 @@ pose from those (A -> B) is compared with the saved calibration's (calibration.y
 - translation_mm: the distance between the observed and the saved B-in-A position;
 - reprojection_px: per camera, the RMS (px) between its tiles as found and where the saved
   extrinsics put them when the tower's pose comes from the other camera;
-- per camera, its own PnP RMS (px) and the corners it used.
+- per camera, its own PnP RMS (px), the corners it used (a misread corner far off the fit is
+  dropped) and the tower's faces it saw: each camera must see two (tiles whose normals
+  differ by over FACE_DEG), one plane alone leaves its pose ambiguous.
 
 `compare_cameras` is the comparison for any known target seen by both cameras (its points in
 the target's own frame and where each camera finds them); the tower is the first target
@@ -48,6 +50,7 @@ THRESHOLDS = {
     "check_rotation_deg": 0.3,          # rig check: B-in-A rotation vs the calibration's
     "check_translation_mm": 1.0,        # rig check: B-in-A position vs the calibration's
     "check_reprojection_px": 3.0,       # rig check: a camera's tiles from the other camera's tower pose
+    "check_pnp_px": 1.5,                # rig check: a camera's own fit of the tower (PnP RMS)
     "drift_factor": 1.5,                # hand run: the rolling median over this times the baseline ...
     "drift_px": 10.0,                   # ... and over this (px; a good pose fits at ~8-9.5 px)
 }
@@ -55,6 +58,10 @@ DRIFT_POSES = 8                         # hand run: poses in the baseline and in
 
 CHECKS_FILE = "rig_checks.yaml"
 MIN_CORNERS = 12                        # tile corners a camera must see for its own PnP
+MIN_TILE_CORNERS = 4                    # a tile seen with fewer does not count as a face
+MIN_FACES = 2                           # tiles with different normals a camera must see: one plane is ambiguous
+FACE_DEG = 20.0                         # normals further apart than this are different faces
+OUTLIER_PX = 3.0                        # a corner this far off the fit (and 4x the median) is dropped, twice at most
 TARGET_TOWER = "tower"
 
 
@@ -84,7 +91,13 @@ def tower_sightings(rig: RigConfig, detections: Mapping[str, Sequence[TileDetect
         X = np.vstack([tiles.get(d.tile, obj.tiles[d.tile].pose).apply_to_points(obj.spec.corners[d.ids])
                        for d in dets]) if dets else np.zeros((0, 3))
         uv = np.vstack([d.uv for d in dets]) if dets else np.zeros((0, 2))
-        out[cam] = Sighting(X, uv, {"tiles": sorted(d.tile for d in dets)})
+        normals = [tiles.get(d.tile, obj.tiles[d.tile].pose).rotation[:, 2] for d in dets
+                   if len(d.ids) >= MIN_TILE_CORNERS]
+        faces: list[np.ndarray] = []
+        for n in normals:
+            if all(np.degrees(np.arccos(np.clip(n @ f, -1, 1))) > FACE_DEG for f in faces):
+                faces.append(n)
+        out[cam] = Sighting(X, uv, {"tiles": sorted(d.tile for d in dets), "faces": len(faces)})
     return out
 
 
@@ -96,33 +109,77 @@ def _rms(d: np.ndarray) -> float:
     return float(np.sqrt((d ** 2).sum(1).mean()))
 
 
+def solve_pose(lens: Lens, X: np.ndarray, uv: np.ndarray) -> tuple[Transform, float, np.ndarray]:
+    """The camera's pose in the target's frame (camera -> target), its RMS (px) and the corners
+    kept: PnP, then a refit without the corners far off it (a misread corner), at most twice.
+    RigCheckError when OpenCV finds no pose."""
+    from visual_calibration.detect import _cv2
+    cv2 = _cv2()
+    K = np.array([[lens.fx, 0, lens.cx], [0, lens.fy, lens.cy], [0, 0, 1.0]])
+    dist = np.array(lens.distortion, float)
+
+    def solve(keep, guess=None):
+        if guess is None:
+            ok, rv, tv = cv2.solvePnP(X[keep], uv[keep], K, dist, flags=cv2.SOLVEPNP_SQPNP)
+        else:
+            ok, rv, tv = cv2.solvePnP(X[keep], uv[keep], K, dist, guess[0].copy(), guess[1].copy(), True,
+                                      flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok or not (np.isfinite(rv).all() and np.isfinite(tv).all()):
+            raise RigCheckError("no pose of the target fits the corners found: the tower in view, the lens calibrated?")
+        return rv, tv
+
+    def errors(rv, tv):
+        return np.linalg.norm(cv2.projectPoints(X, rv, tv, K, dist)[0].reshape(-1, 2) - uv, axis=1)
+
+    keep = np.ones(len(X), bool)
+    rv, tv = solve(keep)
+    rv, tv = solve(keep, (rv, tv))
+    err = errors(rv, tv)
+    for _ in range(2):                          # drop the corners far off, refit; once more from that fit
+        near = err <= max(OUTLIER_PX, 4.0 * float(np.median(err)))
+        if near.sum() < MIN_CORNERS or (near == keep).all():
+            break
+        keep = near
+        rv, tv = solve(keep, (rv, tv))
+        err = errors(rv, tv)
+    R = cv2.Rodrigues(rv)[0]
+    pose = Transform.from_rotation_translation(R.T, (-R.T @ tv).ravel())
+    return pose, float(np.sqrt((err[keep] ** 2).mean())), keep
+
+
 def compare_cameras(sightings: Mapping[str, Sighting], lenses: Mapping[str, Lens],
                     poses: Mapping[str, Transform], cams: tuple[str, str]) -> dict:
     """A known target seen by both cameras against the saved calibration (`lenses`, `poses`:
     camera -> rig frame): the numbers of the module docstring. The target's pose is solved in
     each camera alone, so it may sit anywhere."""
-    from visual_calibration.rig_calibration import _pnp
     a, b = cams
     for c in cams:
         n = len(sightings[c].points)
         if n < MIN_CORNERS:
             raise RigCheckError(f"camera {c} sees {n} target corners (needs {MIN_CORNERS}): the tower on the "
                                 f"plate, in view of both cameras?")
-    seen = {c: _pnp(lenses[c], sightings[c].points, sightings[c].uv) for c in cams}   # camera -> target
+        faces = sightings[c].detail.get("faces", MIN_FACES)
+        if faces < MIN_FACES:
+            raise RigCheckError(f"camera {c} sees {faces} face{'' if faces == 1 else 's'} of the tower "
+                                f"({', '.join(sightings[c].detail.get('tiles', []))}): turn the tower so each camera "
+                                f"sees two faces")
+    seen = {c: solve_pose(lenses[c], sightings[c].points, sightings[c].uv) for c in cams}   # camera -> target
     observed = seen[a][0].inverse() @ seen[b][0]          # B in A, from the target
     saved = poses[a].inverse() @ poses[b]                 # B in A, from the calibration
 
     def reprojected(src: str, dst: str) -> float:
         """dst's points where the target's pose from src, through the saved extrinsics, puts them."""
         target_in_dst = poses[dst].inverse() @ poses[src] @ seen[src][0].inverse()
-        return _rms(lenses[dst].project(target_in_dst.apply_to_points(sightings[dst].points)) - sightings[dst].uv)
+        keep = seen[dst][2]
+        return _rms(lenses[dst].project(target_in_dst.apply_to_points(sightings[dst].points[keep]))
+                    - sightings[dst].uv[keep])
 
     return {"pair": [a, b],
             "rotation_deg": round(_deg(saved.rotation.T @ observed.rotation), 4),
             "translation_mm": round(float(np.linalg.norm(observed.translation - saved.translation)), 3),
             "reprojection_px": {b: round(reprojected(a, b), 3), a: round(reprojected(b, a), 3)},
-            "cameras": {c: {"corners": int(len(sightings[c].points)), "pnp_px": round(seen[c][1], 3),
-                            **dict(sightings[c].detail)} for c in cams}}
+            "cameras": {c: {"corners": int(seen[c][2].sum()), "dropped": int((~seen[c][2]).sum()),
+                            "pnp_px": round(seen[c][1], 3), **dict(sightings[c].detail)} for c in cams}}
 
 
 def warnings(numbers: Mapping) -> list[str]:
@@ -136,6 +193,8 @@ def warnings(numbers: Mapping) -> list[str]:
         out.append(f"camera B moved {numbers['translation_mm']:.1f} mm from camera A since the calibration")
     out += [f"camera {c}'s tiles land {px:.1f} px off" for c, px in numbers["reprojection_px"].items()
             if px > t["check_reprojection_px"]]
+    out += [f"camera {c}'s own fit of the tower is {v['pnp_px']:.1f} px: a tile not flat or blurred, or the lens off"
+            for c, v in (numbers.get("cameras") or {}).items() if v["pnp_px"] > t["check_pnp_px"]]
     return out
 
 
@@ -201,7 +260,14 @@ def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now
 
 
 def check_frames(rig: RigConfig, frames: Mapping[str, np.ndarray], detector, now: datetime | None = None) -> dict:
-    """`check` on one still per camera (detect.TileDetector finds the tiles)."""
+    """`check` on one still per camera (detect.TileDetector finds the tiles); RigCheckError when a
+    camera's frames are not the size its lens was calibrated at (another camera mode)."""
+    _, lenses, _ = saved_cameras(rig)
+    for c, img in frames.items():
+        if c in lenses and (img.shape[1], img.shape[0]) != tuple(lenses[c].size):
+            raise RigCheckError(f"camera {c} sends {img.shape[1]}x{img.shape[0]} frames, its lens was calibrated "
+                                f"at {lenses[c].size[0]}x{lenses[c].size[1]}: set the camera's mode back "
+                                "(cameras.<c>.resolution), or calibrate the rig again")
     return check(rig, {c: detector.detect(img) for c, img in frames.items()}, now)
 
 
