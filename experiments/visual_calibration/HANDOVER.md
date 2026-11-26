@@ -61,7 +61,10 @@ console hides "Write to board", and everything else works.
 - **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline, its night
   exited 0) and at least one joint passed the fit's coverage check (`MIN_SPAN`). `run_hand.finish`
   decides it once, at the run's end, and records it in the run's `run.yaml` (`successful`, `why`);
-  everything else (the command line, the console, Write to board, the check) reads that. Every joint
+  everything else (the command line, the console, Write to board, the check) reads that. A run without
+  a verdict is still running while its `run_hand` process (`runner_pid`) lives, killed before its verdict
+  once it is gone, or, naming no process, "measured before verdicts were recorded: measure again" (its
+  files are never taken for a verdict). Every joint
   that passed is recorded and written; the window names the joints that did not and says to set the
   hand aside. No re-run of missing joints. `run_hand` exits 0 only for a successful run.
 - **Write to board** writes only ranges a successful run of this hand recorded (`joint_ranges.yaml`'s

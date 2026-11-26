@@ -46,7 +46,28 @@ def test_a_run_succeeds_only_when_it_finished_and_recorded_a_joint():
     o = run_hand.outcome(measured(recorded=()))
     assert not o["successful"] and "no joint passed" in o["why"] and len(o["missing"]) == 3
     o = run_hand.outcome(measured(returncode=None))
-    assert (o["successful"], o["why"]) == (False, "the run has not ended: it is still running, or was stopped or killed")
+    assert (o["successful"], o["why"]) == (False, "measured before verdicts were recorded: measure again")
+
+
+def test_a_run_without_a_verdict_is_running_killed_or_from_before_verdicts_and_never_successful(monkeypatch):
+    """No verdict in run.yaml: still running while its run_hand process lives, killed before its verdict
+    once that is gone, and a run from before verdicts (no process named) is never taken for successful."""
+    import os
+    import subprocess
+    import sys
+    old = measured(returncode=None)
+    why = "measured before verdicts were recorded: measure again"
+    assert run_hand.outcome(old)["why"] == why and run_hand.results(old)["outcome"]["why"] == why
+    assert run_hand.results(old)["joint_ranges"] is None and run_hand.latest_successful(HAND) is None
+    assert run_hand.ranges_run(HAND, ranges_file(old))[1].endswith(f"{old.name}, did not succeed: {why}")
+    info = paths.run_info(old)
+    paths.write_yaml_atomic(old / paths.RUN_FILE, {**info, run_hand.RUNNER_KEY: os.getpid()})
+    assert run_hand.outcome(old)["why"] == "the run has not ended: it is still running"
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    paths.write_yaml_atomic(old / paths.RUN_FILE, {**info, run_hand.RUNNER_KEY: gone.pid})
+    assert run_hand.outcome(old)["why"] == "the run was stopped or killed before it recorded its verdict: measure again"
+    assert run_hand.latest_successful(HAND) is None
 
 
 def test_a_night_that_says_done_but_exits_non_zero_is_not_successful_anywhere():
@@ -67,7 +88,7 @@ def test_a_night_that_says_done_but_exits_non_zero_is_not_successful_anywhere():
     (check / "night" / "c.state.json").write_text(json.dumps({"state": "done", "done": {}}))
     (check / "proposed").mkdir()
     (check / "proposed" / "check.json").write_text(json.dumps({"n": 6, "poses": 6, "min_solved": 6, "ok": True}))
-    assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
+    assert run_hand.check_outcome(check)["why"] == "checked before verdicts were recorded: check again"
     assert run_hand.finish(check, 2) == {"successful": False, "why": "the night exited with 2"}
 
 
@@ -269,7 +290,7 @@ def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_
     res = {"n": 6, "n_all": 6, "poses": 6, "min_solved": 6, "ok": True, "unsolved": [], "accuracy": {},
            "measured_after": None, "differs": [], "of": str(of)}
     (check / "proposed" / "check.json").write_text(json.dumps(res))
-    assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
+    assert run_hand.check_outcome(check)["why"] == "checked before verdicts were recorded: check again"
     assert run_hand.finish(check, 0) == {"successful": True, "why": None}
     assert run_hand.check_outcome(check) == {"successful": True, "why": None}
     assert run_hand.check_results(check)["of"] == str(of) and run_hand.check_results(check)["check"] == str(check)

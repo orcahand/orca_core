@@ -181,8 +181,8 @@ def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, mot
 def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, bool]:
     """Run (or resume) the run's night with its solve workers; then say what came of it (`finish`).
     True when the run succeeded: a measurement's `outcome`, a check's `check_outcome`."""
-    info = {k: v for k, v in paths.run_info(run).items() if k not in END_KEYS}
-    write_yaml_atomic(run / paths.RUN_FILE, info)     # a resumed run has not ended yet
+    info = {**{k: v for k, v in paths.run_info(run).items() if k not in END_KEYS}, RUNNER_KEY: os.getpid()}
+    write_yaml_atomic(run / paths.RUN_FILE, info)     # a resumed run has not ended yet; this process runs it
     tag = info["tag"]
     env = {**run_env(run, run / "bench" / info["model"] / "config.yaml"), "STUDY_SEGMENTER": segmenter}
     spec = json.loads((run / "night" / f"{tag}.json").read_text())
@@ -237,6 +237,7 @@ def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, boo
 
 read_json = paths.read_json
 END_KEYS = ("successful", "why", "ended")      # run.yaml: how the run ended (`finish`)
+RUNNER_KEY = "runner_pid"                       # run.yaml: the run_hand process running it (`go`)
 
 
 def record_end(run: Path, why: str | None) -> None:
@@ -326,12 +327,31 @@ def _finished(state: dict) -> str | None:
     return None
 
 
+def _alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except PermissionError:                     # alive, someone else's
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
 def _ended(run: Path) -> str | None:
-    """Why the run's own end (`finish`, in its run.yaml) does not say it succeeded, None when it does."""
+    """Why the run's own end (`finish`, in its run.yaml) does not say it succeeded, None when it does.
+    Without a verdict: still running while the run_hand process that runs it (`go`) is alive; killed
+    before its verdict when that process is gone; a run without one was measured before runs
+    recorded their verdicts (their files are never taken for one: measure again)."""
     info = paths.run_info(run)
-    if "successful" not in info:
-        return "the run has not ended: it is still running, or was stopped or killed"
-    return None if info["successful"] else (info.get("why") or "the run did not succeed")
+    if "successful" in info:
+        return None if info["successful"] else (info.get("why") or "the run did not succeed")
+    again = "check again" if info.get("protocol") == CHECK else "measure again"
+    pid = info.get(RUNNER_KEY)
+    if pid is None:
+        return f"{'checked' if info.get('protocol') == CHECK else 'measured'} before verdicts were recorded: {again}"
+    if _alive(pid):
+        return "the run has not ended: it is still running"
+    return f"the run was stopped or killed before it recorded its verdict: {again}"
 
 
 def _measurement_files(run: Path) -> dict:
