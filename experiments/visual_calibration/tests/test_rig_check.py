@@ -262,3 +262,16 @@ def test_frames_of_another_size_than_the_lens_are_refused(rig):
     frames = {"a": np.zeros((2160, 3840), np.uint8), "b": np.zeros((1080, 1920), np.uint8)}
     with pytest.raises(rig_check.RigCheckError, match="camera b sends 1920x1080 frames, its lens was calibrated at 3840x2160"):
         rig_check.check_frames(rig, frames, Detector())
+
+
+def test_a_calibration_date_with_a_zone_is_read_as_local_time(rig):
+    from datetime import timezone
+    cal = _calibration(rig)
+    _write(rig, {**cal, "rotation_calibrated_at": "2026-11-24T09:00:00+00:00"})
+    local = datetime(2026, 11, 24, 9, 0, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    s = rig_check.status_line(rig)
+    assert s["calibrated_at"] == local.isoformat(timespec="seconds")
+    _write(rig, {**cal, "rotation_calibrated_at": datetime(2026, 11, 24, 9, 0, tzinfo=timezone.utc)})   # YAML's own
+    assert rig_check.status_line(rig)["calibrated_at"] == local.isoformat(timespec="seconds")
+    _write(rig, {**cal, "rotation_calibrated_at": "not a date"})
+    assert rig_check.status_line(rig)["calibrated_at"] is None

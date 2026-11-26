@@ -290,12 +290,16 @@ def last(rig: RigConfig) -> dict | None:
 
 
 def _when(value) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value)) if value else None
-    except ValueError:
-        return None
+    """A date from calibration.yaml or a check as this computer's local time, naive (the rig's
+    solves write naive local times; one with a zone is turned into local time); None if unreadable."""
+    if not isinstance(value, datetime):
+        try:
+            value = datetime.fromisoformat(str(value)) if value else None
+        except ValueError:
+            return None
+    if value is not None and value.tzinfo is not None:
+        value = value.astimezone().replace(tzinfo=None)
+    return value
 
 
 def status_line(rig: RigConfig, now: datetime | None = None) -> dict:
