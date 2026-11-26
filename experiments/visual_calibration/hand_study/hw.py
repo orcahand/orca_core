@@ -571,10 +571,17 @@ class Turntable:
     (max 1.0°), same pose time, motor 34-35 °C. The console's hold lease drops the torque once the
     moves stop coming (orca-ui's HOLD_LEASE_S, the run gone or hung); off() drops it at once (the
     run's end, its abort), as do the console's Stop and E-STOP. turntable.yaml's hold_after_move
-    stays false: a manual move releases."""
+    stays false: a manual move releases. A hot plate motor (orca-ui refuses a held move above 60 °C)
+    waits like the hand's motors: torque off until it is at COOL_TO_C, then the same step again;
+    still hot after COOL_WAIT_S, the run stops (Abort)."""
+
+    COOL_TO_C = 55.0
+    COOL_WAIT_S = 600.0
+    COOL_POLL_S = 10.0
 
     def __init__(self, hold: bool = True):
         self.hold = hold
+        self.log = print
 
     def state(self) -> dict:
         return call(TT)
@@ -590,18 +597,48 @@ class Turntable:
             wait = HAND_SETTLE_S - (time.time() - HAND_MOVED[0])
             if wait > 0:                       # the hand's last target is fresh: let it settle first
                 time.sleep(wait)
-            PLATE_MOVING[0] = time.time() + 30.0
-            try:
-                call(TT + "/move", {"angle": round(cur + (angle - cur) * k / n, 3), "hold": self.hold})
-            finally:
-                PLATE_MOVING[0] = 0.0
+            self._step(round(cur + (angle - cur) * k / n, 3))
         got = float(self.state()["angle"])
         if abs(got - angle) > self.MISS_DEG:
             raise ApiError(f"turntable missed the stop: at {got:.2f}, wanted {angle:.2f}")
 
+    def _step(self, to: float) -> None:
+        """One move; refused because the motor is hot: cool, then the same move again."""
+        while True:
+            PLATE_MOVING[0] = time.time() + 30.0
+            try:
+                call(TT + "/move", {"angle": to, "hold": self.hold})
+                return
+            except ApiError as e:
+                if "let it cool" not in str(e):
+                    raise
+                self.cool(str(e))
+            finally:
+                PLATE_MOVING[0] = 0.0
+
+    def cool(self, why: str) -> None:
+        """Torque off until the plate motor is at COOL_TO_C (its temperature from orca-ui); Abort
+        after COOL_WAIT_S."""
+        self.off()
+        self.log(f"plate motor hot ({why}): torque off, waiting for {self.COOL_TO_C:.0f} °C")
+        t0 = time.time()
+        while True:
+            temp = self.state().get("temperature_c")
+            if temp is not None and temp <= self.COOL_TO_C:
+                self.log(f"plate motor cooled to {temp:.0f} °C after {time.time() - t0:.0f} s")
+                return
+            if time.time() - t0 > self.COOL_WAIT_S:
+                raise Abort(f"the turntable motor is still at {temp} °C after {self.COOL_WAIT_S / 60:.0f} min "
+                            f"of cooling (a held move needs {self.COOL_TO_C:.0f} °C or less): check the plate "
+                            "turns freely and the motor's PWM cap")
+            beat("plate cooling")
+            time.sleep(self.COOL_POLL_S)
+
     def move(self, angle: float, log=print) -> dict:
         """In <= STEP_DEG moves (the heavier hand's plate stalled on a long one); a stall, lag or
-        missed stop: torque off, then again in smaller steps; still failing there: an error."""
+        missed stop: torque off, then again in smaller steps; still failing there: an error. A hot
+        motor: cooled first (cool), never counted as a failure."""
+        self.log = log
         beat(f"plate {angle:.0f}")
         for step in (self.STEP_DEG, *self.RETRY_STEPS):
             try:

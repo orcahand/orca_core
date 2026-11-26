@@ -434,3 +434,33 @@ def test_photos_the_plate_moved_through_are_taken_again_once(tmp_path, monkeypat
     plate.move(30.0)
     views = collect.photograph_still(Camera(), plate, tmp_path, 30.0, said.append)
     assert (tmp_path / "v030.jpg").read_bytes() == b"set1" and "keeping the set the plate moved 2.5°" in said[-1]
+
+
+def test_a_hot_plate_motor_is_waited_for_not_a_failed_run(monkeypatch):
+    """orca-ui refuses a held move above 60 °C: the run's plate took that as a failed move, retried
+    it in smaller steps (each refused again) and failed the run. It waits like the hand's motors:
+    torque off until 55 °C, then the same step; still hot after COOL_WAIT_S, a clear stop."""
+    from hand_study import hw
+    console = PlateConsole()
+    temps = [64.0, 58.0, 55.0]
+    hot = [True]
+
+    def call(path, body=None, timeout=120.0):
+        if path == console.tt + "/move" and hot[0]:
+            hot[0] = False
+            raise hw.ApiError(f'{path}: 409 {{"detail":"turntable motor at 64 °C: let it cool"}}')
+        out = console(path, body)
+        return {**out, "temperature_c": temps.pop(0) if temps and path == console.tt else 40.0}
+    monkeypatch.setattr(hw, "call", call)
+    monkeypatch.setattr(hw.time, "sleep", lambda s: None)
+    said = []
+    plate = hw.Turntable()
+    assert plate.move(10.0, log=said.append)["torque"] and console.angle == 10.0
+    assert [m["angle"] for m in console.moves()] == [10.0]                # the same step, once cool
+    assert (console.tt + "/torque-off", {}) in console.calls and not any("retrying" in s for s in said)
+    assert "cooled to 55 °C" in said[-1]
+    hot[0], clock = True, [0.0]                                         # never cools (40 °C > 30 °C)
+    plate.COOL_TO_C = 30.0
+    monkeypatch.setattr(hw.time, "time", lambda: clock.__setitem__(0, clock[0] + 60.0) or clock[0])
+    with pytest.raises(hw.Abort, match="still at 40.0 °C after 10 min"):
+        plate.move(20.0, log=said.append)

@@ -13,8 +13,9 @@ The XC430-T240BB-T has no current control, so the defaults are slow and soft,
 and any error (or Ctrl-C) releases the torque. Whenever the plate stops, the
 torque goes off (motor.hold_after_move: false): only a sweep and a hand run hold
 it at their stops (hold=True) through the photos, and release it at their end.
-A held move waits for a motor above MAX_HOLD_TEMP_C, and a latched hardware error
-is said by name before any move (state() reports both).
+A held move is refused above MAX_HOLD_TEMP_C (a hand run's plate then cools and
+tries again: hand_study.hw.Turntable), and a latched hardware error is said by
+name before any move (state() reports both).
 
 The motor cannot tell the two sides of the arm apart: with the direction
 (gear_ratio's sign) wrong, homing ends on the other side and the travel still
@@ -312,7 +313,8 @@ class Turntable:
     def _check_health(self, held: bool) -> None:
         """Before the torque goes on: a latched hardware error is said by name (the motor keeps its
         torque off until it is power-cycled, so a move would read as a blocked plate); a move that
-        holds the plate (the torque on through the photos, minutes on end) waits for a hot motor."""
+        holds the plate (the torque on through the photos, minutes on end) is refused while the
+        motor is hot (the caller cools it: hand_study.hw.Turntable.cool)."""
         self._read_health()
         if self.hardware_error:
             raise TurntableError(f"turntable motor hardware error: {', '.join(self.hardware_error)} "
