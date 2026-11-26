@@ -115,7 +115,7 @@ def main() -> dict:
             eye, d = top(c["height"], c["offset"])
         else:
             eye, d = eye_dir(c["distance"], c["height"], c["tilt"])
-        cam = _roll(eye, eye + 300.0 * d, f.lens, 270.0)
+        cam = _roll(eye, eye + 300.0 * d, f.lens)
         S = sensitivity(f, cam, poses, shape)
         out.append({**c, **score(S)})
         print(f"{time.time() - t0:5.0f}s {c} geo {out[-1]['geo_mean_sil']:.1f} in frame {out[-1]['in_frame']:.2f} weakest {out[-1]['weakest']}", flush=True)

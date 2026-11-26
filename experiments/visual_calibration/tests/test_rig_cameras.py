@@ -298,3 +298,100 @@ def test_avfoundation_index_sorts_by_unique_id():
     av = [{"unique_id": FACETIME}, {"unique_id": w.uid("SB")}, {"unique_id": w.uid("SA")}]
     assert avfoundation_index(dev, av) == 1 and avfoundation_index({**dev, "location": w.location["SA"]}, av) == 0
     assert avfoundation_index({**dev, "location": 1}, av) is None
+
+
+class LiveStream(FakeStream):
+    """A capture whose frames can stop (unplugged: the old capture idles on its dead device)."""
+    idle = 0.0
+
+    def idle_s(self):
+        return self.idle
+
+    def latest(self, since=0):
+        return None if self._stopped or self.idle else (since + 1, self.still())
+
+
+def test_a_camera_re_plugged_elsewhere_is_found_again_without_a_restart(rig, monkeypatch):
+    """26 Nov: camera A was replugged; its capture stayed "open" on frames 538 s old until a restart.
+    A capture with no frame for STALE_S has the cameras resolved again by serial: while the camera
+    is off USB its capture is closed (its old index may be the other camera's now) and it is lost;
+    back on another port, it is opened at its new index. The preflight is needed again, and says so."""
+    monkeypatch.setattr(rc, "HEAL_S", 0.0)
+    world = World(rig)
+    world.open = lambda index, size: LiveStream(world, index)
+    cams = service(rig, world)
+    cams.preflight()
+    a, b = cams.cams["a"], cams.cams["b"]
+    assert cams.frame("a") is not None and cams.status()["cameras"][0]["stale"] is None
+
+    world.plugged.discard("SA")                                       # unplugged: A's frames stop
+    world.streams = ["SB", "FACETIME"]
+    a.idle = rc.STALE_S + 1
+    assert cams.status()["cameras"][0]["stale"] == f"no frame for {rc.STALE_S + 1:.0f} s"    # said, nothing opened
+    with pytest.raises(CameraIdentityError, match="camera a .*not plugged in"):
+        cams.frame("a")                                               # the preview says why
+    st = {c["name"]: c for c in cams.status()["cameras"]}
+    assert a._stopped and "a" not in cams.cams and st["a"]["lost"]["why"].startswith("camera a (serial SA")
+    assert cams.cams["b"] is b and not b._stopped and cams.frame("b") is not None     # B goes on
+    with pytest.raises(CameraIdentityError, match="run the camera preflight.*camera a: lost at"):
+        cams.stills()
+
+    world.plugged.add("SA")                                           # back, on another port: a new index
+    world.location["SA"] = 0x14300000
+    world.streams = ["SB", "SA", "FACETIME"]
+    assert cams.frame("a") is not None
+    assert cams.indices == {"a": 1, "b": 0} and cams.cams["a"].index == 1 and b._stopped    # B's index moved too
+    st = {c["name"]: c for c in cams.status()["cameras"]}
+    assert st["a"]["lost"] is None and "found again at index 1" in st["a"]["note"] and not cams.status()["checked"]
+    with pytest.raises(CameraIdentityError, match="preflight"):
+        cams.stills()                                                 # the hand run takes a new preflight on this
+    r = cams.preflight()
+    assert r["indices"] == {"a": 1, "b": 0} and set(cams.stills()) == {"a", "b"}
+    assert all(c["note"] is None for c in cams.status()["cameras"])
+
+
+def test_a_capture_that_reopened_itself_at_a_taken_index_is_replaced(rig, monkeypatch):
+    """A capture reopens its own index after failed reads; after a replug that index may be the other
+    camera's. Resolved again by serial, each camera gets the index that is its own."""
+    monkeypatch.setattr(rc, "HEAL_S", 0.0)
+    world = World(rig)
+    world.open = lambda index, size: LiveStream(world, index)
+    cams = service(rig, world)
+    cams.preflight()
+    a, b = cams.cams["a"], cams.cams["b"]
+    world.location["SA"] = 0x14300000                                 # A re-plugged: now sorted after B
+    world.streams = ["SB", "SA", "FACETIME"]
+    a.opens += 1                                                      # ... and its capture reopened index 0: B's
+    assert cams.heal() == {"a": "its capture reopened itself"}
+    assert cams.indices == {"a": 1, "b": 0} and a._stopped and b._stopped
+    assert [cams.cams[c].index for c in "ab"] == [1, 0] and cams.verified is None
+
+
+def test_the_mock_cameras_never_heal(tmp_path):
+    cams = RigCameras(RigConfig.load(), mock=True)
+    cams.open()
+    assert cams.heal() == {} and cams.lost == {}
+
+
+def test_a_capture_that_reopened_itself_is_never_trusted(rig, monkeypatch):
+    """A (index 0) unplugged: B renumbers to 0 and A's capture, reopening its own index, reads B's
+    camera, frames and all. It is closed and A lost (B, plugged in, is not); back on the same port,
+    A gets a capture of its own, not that one."""
+    monkeypatch.setattr(rc, "HEAL_S", 0.0)
+    world = World(rig)
+    world.open = lambda index, size: LiveStream(world, index)
+    cams = service(rig, world)
+    cams.preflight()
+    a, b = cams.cams["a"], cams.cams["b"]
+    world.plugged.discard("SA")
+    world.streams = ["SB", "FACETIME"]
+    a.opens += 1                                                      # now on index 0: B's camera
+    b.idle = rc.STALE_S + 1                                           # and B's old capture went quiet
+    assert cams.heal() == {"a": rc.REOPENED, "b": f"no frame for {rc.STALE_S + 1:.0f} s"}
+    assert a._stopped and b._stopped and set(cams.lost) == {"a", "b"}
+    assert cams.lost["a"]["why"].startswith("camera a (serial SA") and cams.lost["b"]["why"].startswith("on USB")
+    world.plugged.add("SA")                                           # back on the same port
+    world.streams = ["SA", "SB", "FACETIME"]
+    cams.heal()
+    assert cams.lost == {} and cams.cams["a"] is not a and cams.cams["a"].index == 0 and cams.cams["b"].index == 1
+    assert cams.preflight()["indices"] == {"a": 0, "b": 1}

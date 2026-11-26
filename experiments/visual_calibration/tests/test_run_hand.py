@@ -226,3 +226,56 @@ def test_a_resumed_night_is_no_longer_cut_short(tmp_path, monkeypatch):
     (tmp_path / "t.json").write_text(json.dumps({"steps": [], "bench": str(tmp_path)}))
     (tmp_path / "t.state.json").write_text(json.dumps({"state": "done", "done": {}, "started": 0, "cut_short": "N08-V"}))
     assert "cut_short" not in night.Night("t", 1.0).state
+
+
+QUALITY = [{"angle": 10.0, "mask_only": 0.16, "model_only": 0.05, "finger_missed": 0.02},     # 26 Nov: aborted a fine fit
+           {"angle": 40.0, "mask_only": 0.04, "model_only": 0.05, "finger_missed": 0.02}]
+
+
+def test_the_mask_check_comes_from_the_rig_config(tmp_path):
+    from hand_study import estimate
+    from visual_calibration.rig_config import RigConfigError
+    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}     # today's behaviour
+    assert estimate.suspect(QUALITY) == ["10°: 16% of the mask not hand (rods, cables, shadow?)"]
+    assert estimate.suspect(QUALITY, 0.2) == []
+    import shutil
+    from visual_calibration.rig_config import get_rig_path
+    path = tmp_path / "rig"
+    shutil.copytree(get_rig_path(), path)
+    cfg = yaml.safe_load((path / "config.yaml").read_text())
+    cfg["hand_study"]["mask_only"] = "ignore"
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg))
+    with pytest.raises(RigConfigError, match="hand_study.mask_only 'ignore'"):
+        RigConfig.load(path=str(path))
+
+
+@pytest.mark.parametrize("mode", ["abort", "warn"])
+def test_a_baseline_view_mostly_not_hand_aborts_or_warns(tmp_path, monkeypatch, mode):
+    from hand_study import estimate, night
+    from visual_calibration import rig_config
+    monkeypatch.setattr(rig_config.RigConfig, "hand_study", property(lambda self: {"mask_only_max": 0.15, "mask_only": mode}))
+    monkeypatch.setattr(night, "STUDY", tmp_path)
+    monkeypatch.setattr(estimate, "FULL_ONLY", False)
+    zero = tmp_path / "base" / "configs" / "zero"
+    zero.mkdir(parents=True)
+    est = {"mount": [0.0] * 6, "rms_px": 6.35, "quality": QUALITY, "suspect": estimate.suspect(QUALITY)}
+    (zero / "est.json").write_text(json.dumps(est))
+    n = night.Night.__new__(night.Night)
+    n.tag, n.spec, lines = "t", {"steps": []}, []
+    n.log = lines.append
+    if mode == "abort":
+        with pytest.raises(night.Abort, match="16% of the mask not hand"):
+            n.mount({"from": str(tmp_path / "base")})
+        return
+    n.mount({"from": str(tmp_path / "base")})
+    assert any(x.startswith("mount check: masks flagged, the run goes on") and "16%" in x for x in lines)
+    assert json.loads((tmp_path / "mount_t.json").read_text())["mask_warnings"] == est["suspect"]
+    est["quality"][1]["finger_missed"] = 0.4                      # fingers missed: still the end of the run
+    est["suspect"] = estimate.suspect(est["quality"])
+    (zero / "est.json").write_text(json.dumps(est))
+    with pytest.raises(night.Abort, match="misses 40% of the fingers"):
+        n.mount({"from": str(tmp_path / "base")})
+    est.update(quality=QUALITY[:1], suspect=estimate.suspect(QUALITY[:1]), rms_px=12.5)     # nor the fit's limit
+    (zero / "est.json").write_text(json.dumps(est))
+    with pytest.raises(night.Abort, match="rms 12.5"):
+        n.mount({"from": str(tmp_path / "base")})

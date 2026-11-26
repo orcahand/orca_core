@@ -137,3 +137,14 @@ def test_only_a_frame_of_another_size_counts_as_a_mode_switch(monkeypatch):
     assert cam.latest() is None and cam.wrong == 1 and cam.last_shape == (32, 24)
     assert cam.still(timeout=3.0).shape == (48, 64, 3) and cam.opens == 2   # reopened at ours
     cam.close()
+
+
+def test_idle_counts_from_the_last_frame_not_from_its_own_reopens(monkeypatch):
+    """A camera gone (unplugged) sends no frame; its capture reopening itself does not hide that."""
+    monkeypatch.setattr(capture, "REOPEN_BACKOFF_S", 0.0)
+    monkeypatch.setattr(capture, "REOPEN_AFTER", 2)
+    monkeypatch.setattr(cv2, "VideoCapture", lambda i, b=None: FakeCap(i, b, fail_after=0 if FakeCap.opened else 3))
+    cam = capture.SharedCamera.get(3, (64, 48))
+    cam.still()
+    time.sleep(0.3)
+    assert cam.opens > 2 and cam.idle_s() >= 0.25                   # reopened again and again, still idle

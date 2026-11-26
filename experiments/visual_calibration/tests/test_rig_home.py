@@ -52,3 +52,105 @@ def test_the_motor_calibration_is_saved_to_the_rig_s_folder(tmp_path):
         t.close()
     assert yaml.safe_load(own.read_text())["zero_motor_deg"] == cal["zero_motor_deg"]
     assert left.read_text() == "zero_in_turn_deg: 10.0\n"
+
+
+RIG_SERIAL = "7F08DF9450304C43552E3120FF031C207F08DF9450304C43552E3120FF031C20"
+LOCAL = {"cameras": {"a": {"mount": {"distance": 270.0, "height": 260.0, "tilt": 7.0},
+                           "uvc": {"device": {"serial": "1D026354"}}},
+                     "b": {"uvc": {"device": {"serial": "81EF970C"}, "absolute_focus": 21}}},
+         "turntable": {"board": {"usb_serial": RIG_SERIAL}}}
+
+
+def test_a_rig_s_own_values_lie_over_the_checkout_s_config(orca_home):
+    """26 Nov: the rig's serials, mount and board edited into the tracked config.yaml. They belong in
+    the rig's rig.yaml; the checkout stays the design's, and the rig is found from that file."""
+    tracked = RigConfig.load()
+    folder = rig_home.rig_dir(RIG_SERIAL)
+    folder.mkdir(parents=True)
+    (folder / "rig.yaml").write_text(yaml.safe_dump(LOCAL))
+    rig = RigConfig.load()                                       # no id given: the one rig with a rig.yaml here
+    assert rig.home == str(folder) and rig.local == LOCAL and rig.local_path == str(folder / "rig.yaml")
+    a, b = rig.cameras["a"], rig.cameras["b"]
+    assert (a["mount"]["distance"], a["mount"]["height"], a["mount"]["tilt"]) == (270.0, 260.0, 7.0)
+    assert a["mount"]["options"] == tracked.cameras["a"]["mount"]["options"]          # the rest as in config.yaml
+    assert a["uvc"]["device"] == {"vendor": 1133, "product": 2142, "serial": "1D026354"}
+    assert b["uvc"]["absolute_focus"] == 21 and b["uvc"]["auto_focus"] == tracked.cameras["b"]["uvc"]["auto_focus"]
+    assert rig.raw["camera"] is rig.cameras["a"] or rig.raw["camera"] == a              # camera "a"'s single-camera alias
+    assert rig.raw["turntable"]["board"]["usb_serial"] == RIG_SERIAL
+    assert rig.nominal_of("a")["position"][0] == 270.0 + a["mount"]["lens_offset"][0]
+    assert rig_home.rig_id(RIG_SERIAL) == RIG_SERIAL and rig.tracked["cameras"]["a"]["mount"]["distance"] != 270.0
+    assert RigConfig.load(rig_id="rig-2").local == {}                                   # another rig: its own (none)
+    rig_home.rig_dir("rig-2").mkdir(parents=True)
+    (rig_home.rig_dir("rig-2") / "rig.yaml").write_text(yaml.safe_dump({"id": "rig-2", "usb_serial": "X"}))
+    assert rig_home.local_rig_id() is None                                              # two rigs: named, or pinned
+    assert RigConfig.load(rig_id=RIG_SERIAL).cameras["a"]["mount"]["distance"] == 270.0
+
+
+@pytest.mark.parametrize("local, match", [
+    ({"camras": {"a": {}}}, "camras is not in the rig's config.yaml"),
+    ({"cameras": {"c": {"enabled": True}}}, "cameras.c is not in"),
+    ({"cameras": {"a": {"mount": {"distance": "270"}}}}, r"cameras.a.mount.distance is text \('270'\); config.yaml has number"),
+    ({"cameras": {"a": {"mount": {"distance": 275.0}}}}, r"cameras.a.mount.distance 275 is not a hole.*\(with .*rig.yaml\)"),
+    ({"cameras": {"a": {"uvc": {"device": {"serial": ["x"]}}}}}, "must be a plain value"),
+    ({"turntable": {"board": {"usb_serial": {"a": 1}}}}, "usb_serial is mapping"),
+])
+def test_a_rig_s_own_values_are_checked(orca_home, local, match):
+    from visual_calibration.rig_config import RigConfigError
+    folder = rig_home.rig_dir("rig-1")
+    folder.mkdir(parents=True)
+    (folder / "rig.yaml").write_text(yaml.safe_dump({"id": "rig-1", **local}))
+    with pytest.raises(RigConfigError, match=match):
+        RigConfig.load(rig_id="rig-1")
+
+
+def test_saved_values_merge_into_the_rig_s_file(orca_home):
+    from visual_calibration.rig_config import RigConfigError
+    rig_home.remember("USB1", "rig-1")                          # a board with a rig ID: rig.yaml {id, usb_serial}
+    rig = RigConfig.load(rig_id="rig-1")
+    path = rig.save_local({"cameras": {"b": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 300}}}})
+    rig.save_local({"cameras": {"b": {"uvc": {"absolute_focus": 25}}, "a": {"mount": {"distance": 270.0}}}})
+    doc = yaml.safe_load(open(path))
+    assert doc["id"] == "rig-1" and doc["usb_serial"] == "USB1"                 # kept
+    assert {k: v for k, v in doc.items() if k not in ("id", "usb_serial")} == {"cameras": {"b": {"uvc": {"absolute_focus": 25, "absolute_exposure_time": 300}},
+                                            "a": {"mount": {"distance": 270.0}}}}
+    with pytest.raises(RigConfigError, match="not a hole.*nothing written"):
+        rig.save_local({"cameras": {"a": {"mount": {"height": 255.0}}}})
+    assert yaml.safe_load(open(path)) == doc
+    rig_home.remember("USB2", "rig-1")                           # the board's USB serial changes: values kept
+    assert yaml.safe_load(open(path))["cameras"] == doc["cameras"]
+    assert RigConfig.load(rig_id="rig-1").cameras["a"]["mount"]["distance"] == 270.0
+    assert rig_home.rig_id(RIG_SERIAL) == RIG_SERIAL
+    RigConfig.load(rig_id="rig-1").save_local({"turntable": {"board": {"usb_serial": RIG_SERIAL}}})
+    assert rig_home.rig_id(RIG_SERIAL) == "rig-1"                # found by the board serial its values name
+
+
+def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
+    """The 26 Nov edits of config.yaml and turntable.yaml, against git HEAD, become the rig's rig.yaml."""
+    import subprocess
+    from visual_calibration import rig_local
+    path = tmp_path / "v1" / "camera-rig"
+    shutil.copytree(get_rig_path(), path)
+    head = {n: (path / n).read_text() for n in ("config.yaml", "turntable.yaml")}
+    cfg, table = yaml.safe_load(head["config.yaml"]), yaml.safe_load(head["turntable.yaml"])
+    cfg["cameras"]["a"]["mount"].update(distance=270.0, height=260.0, tilt=7.0)
+    cfg["cameras"]["a"]["uvc"]["device"]["serial"] = "1D026354"
+    cfg["cameras"]["b"]["uvc"].update(absolute_focus=21, absolute_exposure_time=300)
+    table["board"]["usb_serial"] = RIG_SERIAL
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    (path / "turntable.yaml").write_text(yaml.safe_dump(table, sort_keys=False))
+
+    def git(cmd, **kw):
+        assert cmd[:4] == ["git", "-C", str(path), "show"]
+        return subprocess.CompletedProcess(cmd, 0, head[cmd[4].split("./")[1]], "")
+    edits = rig_local.checkout_edits(str(path), run=git)
+    assert edits == {"cameras": {"a": {"mount": {"distance": 270.0, "height": 260.0, "tilt": 7.0},
+                                       "uvc": {"device": {"serial": "1D026354"}}},
+                                 "b": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 300}}},
+                     "turntable": {"board": {"usb_serial": RIG_SERIAL}}}
+    rig = RigConfig.load(path=str(path))
+    rig.save_local(edits)
+    for n, text in head.items():                                  # the checkout put back: the same rig
+        (path / n).write_text(text)
+    back = RigConfig.load(path=str(path))
+    assert back.cameras["a"]["mount"]["distance"] == 270.0 and back.raw["turntable"]["board"]["usb_serial"] == RIG_SERIAL
+    assert back.cameras["b"]["uvc"]["absolute_focus"] == 21

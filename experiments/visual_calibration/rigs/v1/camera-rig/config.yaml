@@ -229,6 +229,14 @@ solver:
 # calibration is older (visual_calibration/rig_check.py). 3.5: twice a week.
 recalibrate_every_days: 3.5
 
+# The hand run (hand_study). Its baseline pose's fit fixes the hand's mount for the run; a view whose
+# mask is more than mask_only_max not hand (the fitted model does not explain it: rods, cables, a
+# shadow?) flags the pose. mask_only: abort (that ends the run before the blocks) | warn (logged and
+# shown, the run goes on; the fit's limit and masks missing fingers still end it).
+hand_study:
+  mask_only_max: 0.15
+  mask_only: abort
+
 checks:                      # what the solves flag (visual_calibration/checks.py)
   max_fit_px: 1.0            # 1b overall fit (RMS over all corners)
   max_photo_median_px: 1.0   # 1b median of the per-photo RMS

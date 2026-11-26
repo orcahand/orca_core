@@ -23,6 +23,13 @@ blink, or a camera at the other's height: CameraIdentityError, and no still is h
 preflight passes. A capture reopened since (a replug) needs a new preflight, also when it
 happens while the stills are taken.
 
+A camera unplugged and plugged in again (another port: another location, so another index) is
+found again without a restart (`heal`, from the preview, the stills and the preflight): a capture
+with no frame for STALE_S, or one that reopened itself (its index may be another camera's now), has
+every camera resolved again by serial, at most every HEAL_S. A camera not on USB has its capture
+closed and is `lost`; once it is back it is opened at its new index; captures whose index moved are
+reopened. Either way the preflight is needed again, and `status` says what happened (`note`).
+
 The page's live view is each camera's `stream` (visual_calibration.preview): the newest frame
 scaled down and encoded once in a thread of its own, the stills untouched. It needs no preflight
 (the operator aims by it) and opens the cameras when none is open; it slows down while a preflight
@@ -58,6 +65,9 @@ BLINK_MAX_OTHER = 0.15      # ... and every other stream at most this share
 HEIGHT_TOL_MM = 60.0        # PnP height (nominal lens) vs the mount's
 MIN_CORNERS = 12            # tile corners a camera must see for the tile check
 LISTING_TTL_S = 5.0         # a preview reuses the device listing this long (ioreg + system_profiler are slow)
+STALE_S = 10.0              # no frame from a camera this long: unplugged or re-plugged, found again by serial
+HEAL_S = 5.0                # the cameras are resolved again for that at most this often
+REOPENED = "its capture reopened itself"
 ASSIGN = "python -m visual_calibration.sweep --assign-cameras"
 
 
@@ -148,6 +158,9 @@ class MockCamera:
         self.frames += 1
         return seq, self._frame
 
+    def idle_s(self) -> float:
+        return 0.0
+
     def stats(self) -> dict:
         return {"index": self.index, "size": list(self.size), "opens": self.opens, "frames": self.frames, "open": True}
 
@@ -168,11 +181,7 @@ class RigCameras:
     def __init__(self, rig, open_camera: Callable | None = None, uvcc: Callable | None = None,
                  devices: Callable[[], list[dict]] | None = None, av_devices: Callable[[], list[dict]] | None = None,
                  mock: bool = False):
-        if callable(rig):
-            self._load = rig
-        else:
-            from visual_calibration.rig_config import RigConfig
-            self._load = lambda path=rig.path: RigConfig.load(path=path)
+        self._load = rig if callable(rig) else rig.reload
         self.rig = None
         self.mock = mock
         self._open_camera = open_camera or (MockCamera if mock else _shared)
@@ -189,6 +198,12 @@ class RigCameras:
         self._streams_lock = threading.Lock()
         self.checking = threading.Event()        # set while a preflight runs: the previews slow down
         self.closed = False                      # close(): nothing opens a camera again
+        self._opens: dict = {}                   # camera -> its capture's reopen count when it was taken
+        self._locations: dict = {}               # camera -> its USB location, from the last resolve
+        self._at: dict = {}                      # id(capture) -> the USB location its index had when opened
+        self.lost: dict = {}                     # camera -> {since, why}: not on USB, its capture closed
+        self.notes: dict = {}                    # camera -> what heal() last did (until a preflight passes)
+        self._next_heal = 0.0
 
     # ---- config
     @property
@@ -242,6 +257,7 @@ class RigCameras:
                 f"cameras.<c>.uvc.device.serial in config.yaml ({ASSIGN})")
         usb, av = self._devices_now(fresh)
         found = match_cameras(devices, usb)
+        self._locations = {c: dev.get("location") for c, dev in found.items()}
         out = {}
         for c in names:
             d, dev = devices[c], found[c]
@@ -257,29 +273,104 @@ class RigCameras:
     def _alive(self, cam) -> bool:
         return not getattr(cam, "_stopped", False)
 
-    def _open(self, fresh: bool) -> None:
-        """(Re)open to the resolved indices: a camera keeps its capture while its index holds; one
-        at a new index is opened there, and a capture no camera uses any more is closed."""
+    def _open(self, fresh: bool, drop=()) -> None:
+        """(Re)open to the resolved indices: a camera keeps its capture while its index holds (and
+        still means the device it meant when the capture was opened: a replug renumbers them); one
+        at a new index is opened there, and a capture no camera uses any more is closed, before
+        anything is opened (a closed index is free for a new capture). `drop`: cameras whose capture
+        is not to be kept (unwell); when the cameras cannot be resolved (one not on USB) those are
+        closed all the same and `lost`."""
         if self.closed:
             raise CameraIdentityError("the cameras are closed (the console is shutting down)")
-        indices = self.resolve(fresh)
+        try:
+            indices = self.resolve(fresh)
+        except CameraIdentityError as e:
+            usb = self._listing[1] if self._listing else None
+            for c in drop:                             # closed all the same: each said for itself
+                try:
+                    if usb is None:
+                        raise CameraIdentityError(str(e))
+                    match_cameras({c: self.device(c)}, usb)
+                    why = f"on USB, but the cameras do not resolve: {e}"
+                except (CameraIdentityError, CameraSettingsError) as own:
+                    why = str(own)
+                self._lose(c, why)
+            raise
         old = self.cams
-        cams = {}
+        where = {i: self._locations.get(c) for c, i in indices.items()}
+        pool = {getattr(x, "index", None): x for c, x in old.items() if c not in drop and self._alive(x)
+                and self._at.get(id(x)) == where.get(getattr(x, "index", None))}
+        keep = {}
         for c, i in indices.items():
-            cam = next((x for x in old.values() if getattr(x, "index", None) == i and self._alive(x)
-                        and tuple(getattr(x, "size", self.size(c))) == self.size(c)), None)
-            cams[c] = cam if cam is not None else self._open_camera(i, self.size(c))
+            x = pool.pop(i, None)
+            if x is not None and tuple(getattr(x, "size", self.size(c))) == self.size(c):
+                keep[c] = x
         for x in old.values():
-            if all(x is not y for y in cams.values()):
+            if all(x is not y for y in keep.values()):
                 x.close()
+        cams = {c: keep.get(c) or self._open_camera(i, self.size(c)) for c, i in indices.items()}
+        self._at = {id(x): where.get(getattr(x, "index", None)) for x in cams.values()}
+        for c, x in cams.items():
+            if x is not old.get(c) or c in drop:
+                self._opens[c] = getattr(x, "opens", 0)
+            if c in self.lost:
+                gone = self.lost.pop(c)
+                self.notes[c] = (f"lost at {gone['since']} ({gone['why']}); found again at index {indices[c]} at "
+                                 f"{time.strftime('%H:%M:%S')}: run Check cameras")
         if cams != old or indices != self.indices:
             self.verified = None
         self.cams, self.indices = cams, indices
 
+    def _lose(self, c: str, why: str) -> None:
+        x = self.cams.get(c)
+        self.cams = {k: v for k, v in self.cams.items() if k != c}     # replaced: status() may be reading it
+        if x is not None:
+            x.close()
+        self.verified = None
+        self.lost.setdefault(c, {"since": time.strftime("%H:%M:%S"), "why": why})
+        self.notes[c] = f"lost at {self.lost[c]['since']}: {why}"
+
+    def _unwell(self) -> dict[str, str]:
+        """The cameras whose capture has gone wrong: no frame for STALE_S, closed, or reopened by
+        itself (at its old index, which a replug may have given another camera: never trusted)."""
+        out = {}
+        for c, x in list(self.cams.items()):
+            idle = x.idle_s() if hasattr(x, "idle_s") else 0.0
+            if not self._alive(x):
+                out[c] = "its capture closed"
+            elif idle > STALE_S:
+                out[c] = f"no frame for {idle:.0f} s"
+            elif getattr(x, "opens", 0) != self._opens.get(c, getattr(x, "opens", 0)):
+                out[c] = REOPENED
+        return out
+
+    def heal(self) -> dict[str, str]:
+        """Find again a camera unplugged or re-plugged (the module's docstring), at most every
+        HEAL_S, never while a preflight or a still holds the cameras. What was unwell."""
+        if self.mock or self.closed:
+            return {}
+        bad = self._unwell()
+        if not (bad or self.lost) or time.monotonic() < self._next_heal or not self.lock.acquire(blocking=False):
+            return bad
+        try:
+            self._next_heal = time.monotonic() + HEAL_S
+            bad = self._unwell()
+            for c, why in bad.items():
+                self.notes[c] = f"{why} at {time.strftime('%H:%M:%S')}: looking for it by its serial"
+            try:
+                self._open(fresh=True, drop=list(bad))
+                for c in bad:
+                    self._opens[c] = getattr(self.cams[c], "opens", 0)
+            except (CameraIdentityError, CameraSettingsError):
+                pass                                    # said in lost / notes; asked again after HEAL_S
+            return bad
+        finally:
+            self.lock.release()
+
     def open(self) -> dict:
         """Every camera open (the preview's path: the device listing may be a few seconds old)."""
         with self.lock:
-            if not self.cams or not all(self._alive(x) for x in self.cams.values()):
+            if set(self.cams) != set(self.names) or not all(self._alive(x) for x in self.cams.values()):
                 self._open(fresh=False)
             return self.indices
 
@@ -293,8 +384,11 @@ class RigCameras:
                 and self._seen == self._fingerprint())
 
     def _require(self) -> None:
+        self.heal()
         if not self.ok:
-            raise CameraIdentityError("the cameras are not checked (or one was reopened): run the camera preflight")
+            said = "; ".join(f"camera {c}: {n}" for c, n in self.notes.items())
+            raise CameraIdentityError("the cameras are not checked (or one was reopened): run the camera preflight"
+                                      + (f" ({said})" if said else ""))
 
     # ---- the checks
     def lock_controls(self, write: bool = True) -> dict:
@@ -400,7 +494,7 @@ class RigCameras:
         if len(names) < MIN_CAMERAS:
             raise CameraIdentityError(f"{len(names)} camera(s) enabled ({', '.join(names)}): the rig calibration "
                                       f"and the hand run need {MIN_CAMERAS} (cameras.<c>.enabled in config.yaml)")
-        self._open(fresh=True)
+        self._open(fresh=True, drop=list(self._unwell()))
         report: dict = {"indices": dict(self.indices)}
         if self.mock:
             report["identified_by"] = "mock"
@@ -418,6 +512,8 @@ class RigCameras:
                 report["tiles"] = self.tile_check(detector)
         report["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         self.verified, self._seen = report, self._fingerprint()
+        self._opens = {c: getattr(x, "opens", 0) for c, x in self.cams.items()}
+        self.notes = {}
         return report
 
     # ---- stills
@@ -446,9 +542,12 @@ class RigCameras:
         this returned): (token, frame) or None. Opens the cameras when one is not open; no
         preflight needed (the operator aims by it)."""
         self._known(cam)
-        if not self.cams or not all(self._alive(x) for x in self.cams.values()):
+        self.heal()
+        cams = self.cams                               # one look: a heal may replace it meanwhile
+        if cam not in cams or not self._alive(cams[cam]):
             self.open()
-        c = self.cams[cam]
+            cams = self.cams
+        c = cams[cam]
         got = c.latest(since[1] if since is not None and since[0] is c else 0)
         return None if got is None else ((c, got[0]), got[1])
 
@@ -475,12 +574,16 @@ class RigCameras:
             return s
 
     def status(self) -> dict:
-        names = self.names
+        """Opens nothing: `stale` is a capture's trouble not yet healed (heal: the preview, a still,
+        the preflight), `lost` a camera whose capture was closed until it resolves again (its `why`:
+        not on USB, or why not), `note` what was last done about it."""
+        names, unwell, cams = self.names, self._unwell(), self.cams
         return {"cameras": [{"name": c, "index": self.indices.get(c), "serial": self.serial(c),
                              "location": self.device(c).get("location"),
                              "resolution": list(self.size(c)),
-                             "stats": self.cams[c].stats() if c in self.cams and hasattr(self.cams[c], "stats") else None,
-                             "preview": self.streams[c].stats() if c in self.streams else None}
+                             "stats": cams[c].stats() if c in cams and hasattr(cams[c], "stats") else None,
+                             "preview": self.streams[c].stats() if c in self.streams else None,
+                             "stale": unwell.get(c), "lost": self.lost.get(c), "note": self.notes.get(c)}
                             for c in names],
                 "checked": self.ok, "checking": self.checking.is_set(), "preflight": self.verified, "mock": self.mock}
 

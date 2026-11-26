@@ -148,7 +148,7 @@ class Session:
             result = calibrate_camera(self.object, self.photos(), size, search=rig.search, loss_scale_px=loss)
             out = result.to_calibration()
             out["camera_fit"] = out.pop("fit")
-            out["mounting"] = mounting_from_tiles(self.object, self.photos(), mountings=mountings).as_dict()
+            out["mounting"] = self.mounting(mountings).as_dict()
         elif step == "rotation":
             hold = bool(self.meta.get("hold"))
             cam = None if hold else self.camera_session()
@@ -184,6 +184,15 @@ class Session:
         out["warnings"] = solve_warnings(rig, step, out, photos)
         (self.root / "result.yaml").write_text(yaml.safe_dump(plain(out), sort_keys=False))
         return result
+
+    def mounting(self, mountings):
+        """The tower's turn on the plate from the tiles each stop shows (mounting_from_tiles), seen
+        from the reference camera (camera_order: "a", which holds the gauge) at its CAD azimuth, as
+        step 1b finds it; another camera's photos, taken from elsewhere, would pull it off."""
+        photos = self.photos()
+        ref = camera_order(photos)[0]
+        return mounting_from_tiles(self.object, [p for p in photos if p.camera == ref],
+                                   camera_azimuth=self.rig.camera_azimuth(ref), mountings=mountings)
 
     def camera_session(self) -> Session | None:
         """The newest solved camera session next to this one."""

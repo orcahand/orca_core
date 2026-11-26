@@ -48,6 +48,7 @@ class SharedCamera:
         self._reopen = False
         self.wrong, self.last_shape = 0, None
         self._wrong_since: float | None = None     # wrong-sized frames since then (_sized)
+        self._started = time.monotonic()
         self._open()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"camera-{index}")
         self._thread.start()
@@ -153,6 +154,11 @@ class SharedCamera:
         with SharedCamera._lock:
             if SharedCamera._cams.get((self.index, self.size)) is self:
                 del SharedCamera._cams[(self.index, self.size)]
+
+    def idle_s(self) -> float:
+        """Seconds since the newest frame arrived (since the start, before the first): a camera
+        unplugged, or re-plugged as another device, sends none (its own reopen does not count)."""
+        return time.monotonic() - (self._t or self._started)
 
     def stats(self) -> dict:
         return {"index": self.index, "size": list(self.size), "opens": self.opens, "frames": self.frames,

@@ -17,7 +17,7 @@ from hand_study import segment
 from visual_calibration import live_fit as lf
 from visual_calibration.live_fit import LiveHandFit, scaled
 from visual_calibration import overlay as _overlay
-from visual_calibration.rig_config import DEFAULT_CAMERA, RigConfig
+from visual_calibration.rig_config import DEFAULT_CAMERA, HAND_STUDY_DEFAULTS, RigConfig
 from visual_calibration.solve import least_squares
 
 WIDTH = 960
@@ -100,6 +100,8 @@ def rig_at(calibrated_at: str = RIG_AT) -> RigConfig:
         if not old:
             raise ValueError(f"no rig calibration {calibrated_at!r} in the history of {rig.calibration_path}")
         shutil.copytree(rig.path, d, dirs_exist_ok=True)
+        if rig.local:                                   # the rig's own values (rig.yaml) with it
+            shutil.copy2(rig.local_path, d / "rig.yaml")
         cal = {**{k: v for k, v in cal.items() if k != "history"}, **{k: v for k, v in old[0].items() if v is not None}}
         (d / "calibration.yaml").write_text(yaml.safe_dump(cal, sort_keys=False))
     return RigConfig.load(path=str(d))
@@ -435,7 +437,7 @@ class StudyFit(LiveHandFit):
                "spread": {k: round(v, 1) for k, v in self.spread.items()},
                "rms_px": float(np.mean(rms)), "view_rms_px": rms, "angles": [frame(f)[0] for f in frames],
                **({"cameras": cams} if set(cams) != {DEFAULT_CAMERA} else {}),
-               "quality": quality, "suspect": suspect(quality),
+               "quality": quality, "suspect": suspect(quality, self.rig.hand_study["mask_only_max"]),
                "obs": self.observability([frame(f)[0] for f in frames], self.lens_s,
                                          (round(self.lens.size[1] * self.s), self.width), cams).max(0).round(3).tolist()}
         if split and len(frames) >= 4:
@@ -479,19 +481,27 @@ class StudyFit(LiveHandFit):
                             **{f"edges{k}": x.edges.astype(bool) for k, x in enumerate(v)})
 
 
-MASK_ONLY_MAX = 0.15
+MASK_ONLY_MAX = HAND_STUDY_DEFAULTS["mask_only_max"]     # the rig's config.yaml hand_study.mask_only_max
 FINGER_MISSED_MAX = 0.25
 
 
-def suspect(quality: list[dict]) -> list[str]:
+def _at(q: dict) -> str:
+    return f"{q['angle']:.0f}°" + (f" (camera {q['camera']})" if q.get("camera") else "")
+
+
+def mask_only_suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[str]:
+    """The views whose mask is more than `mask_only_max` not hand, as suspect() says it."""
+    return [f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)"
+            for q in quality if q["mask_only"] > mask_only_max]
+
+
+def suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[str]:
     """Why the masks of a pose are not to be trusted (empty: fine)."""
     why = []
     for q in quality:
-        at = f"{q['angle']:.0f}°" + (f" (camera {q['camera']})" if q.get("camera") else "")
-        if q["mask_only"] > MASK_ONLY_MAX:
-            why.append(f"{at}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)")
+        why += mask_only_suspect([q], mask_only_max)
         if q["finger_missed"] > FINGER_MISSED_MAX:
-            why.append(f"{at}: mask misses {q['finger_missed']:.0%} of the fingers")
+            why.append(f"{_at(q)}: mask misses {q['finger_missed']:.0%} of the fingers")
     return why
 
 

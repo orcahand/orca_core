@@ -120,7 +120,8 @@ computer's or the board's.
    Running `uv sync` in orca_ui removes the rig extra: re-run `setup_rig.sh` after it.
 4. **Cameras:** two Logitech BRIOs (046d:085e), each with its own serial. Plug both in, close any
    camera app such as Logi Tune, then run `python -m visual_calibration.sweep --assign-cameras`. It
-   writes each camera's serial into `rigs/v1/camera-rig/config.yaml` (a tracked file). Which is A and
+   writes each camera's serial into the rig's own `~/.orca/rigs/<rig id>/rig.yaml` (its keys
+   lie over the tracked config.yaml; the doctor's `rig_local` check lists them). Which is A and
    which B is a guess until "Check cameras" passes with the tower on the plate; if it says the cameras
    are swapped, run `... --assign-cameras --swap`. Each camera must show USB 3 (5 Gb/s) in the doctor's
    `usb_cameras` check: a USB-C cable that only carries USB 2 gives 480 Mb/s — swap it.
