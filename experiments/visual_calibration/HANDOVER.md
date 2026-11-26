@@ -42,33 +42,45 @@ console hides "Write to board", and everything else works.
 - The 12-tile tube (tower v2) is the configured calibration object.
 - The rig board is found only by its USB serial or its rig identity, never "a free board with one motor".
 - `python -m hand_study.run_hand`: one run per hand. It plans over the ranges in force, collects the
-  72-pose block plus the 25-pose check with the solve workers beside it, records the fitted hard stops as
-  the hand's `joint_ranges.yaml`, and computes accuracy before and after (`proposed/accuracy.json`).
+  72-pose block plus the 25-pose check with the solve workers beside it, stages the fitted hard stops in
+  the run (`proposed/joint_ranges.yaml`), computes accuracy before and after (`proposed/accuracy.json`),
+  and only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`.
 - orca-ui › Setup › Visual calibration, per hand: "Mount the hand" (park, swap the tower for the hand,
   torque off) → "Connect the hand" → **one button, "Calibrate, measure, write, check"** (~75 min):
   orca_core's normal motor calibration (always, the hand on the plate) → the measurement (`run_hand`,
-  ~65 min) → Write to board (read back; skipped, saying why, without a firmware checkout) → a ~5 min
-  camera check → a big window with the results and what to do next. A failed step stops the rest and
-  says which and why. Stop and E-STOP end the chain and its running step (the run's whole process
-  group, torque off). After the measurement the hand reconnects, so its new ranges are in force.
+  ~65 min) → Write to board (read back; skipped, saying why, without a firmware checkout or on a board
+  that keeps no calibration) → a ~5 min camera check → a big window with the results and what to do
+  next. A failed step stops the rest and says which and why. Stop and E-STOP end the chain and its
+  running step (the run's whole process group, torque off; a board write already writing is left to
+  end, about a second). Every step works on the hand the chain was started for: another hand connected
+  ends it. The motor calibration must calibrate every finger joint. After the measurement the hand
+  reconnects, so its new ranges are in force. A hand passes only with every joint measured and its
+  board written: a skipped write ends with "Measured, but the board was not written" and how to fix it.
   Each step also has its own button after the one button: Calibrate, Measure, Results, Write to
   board, Check with the cameras. While a run is active, the rig controls it doesn't use answer 409.
-- **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline) and at
-  least one joint passed the fit's coverage check (`MIN_SPAN`). Every joint that passed is recorded and
-  written; the window names the joints that did not, loudly. No retry, no re-run of missing joints.
-  `run_hand` exits 0 only for a successful run.
+- **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline, its night
+  exited 0) and at least one joint passed the fit's coverage check (`MIN_SPAN`). `run_hand.finish`
+  decides it once, at the run's end, and records it in the run's `run.yaml` (`successful`, `why`);
+  everything else (the command line, the console, Write to board, the check) reads that. Every joint
+  that passed is recorded and written; the window names the joints that did not and says to set the
+  hand aside. No re-run of missing joints. `run_hand` exits 0 only for a successful run.
 - **Write to board** writes only ranges a successful run of this hand recorded (`joint_ranges.yaml`'s
   source names the rig and the run; the run's files must say it succeeded and hold exactly those
   ranges). A hand with no measured ranges here writes its calibration only. Ranges on the board measured
   after this computer's are replaced only when the operator confirms the warning. The line under the
-  button says what the board held when last read (at connect or the last write; the board is never
-  asked while the hand holds its port).
-- **The check** (`run_hand --check`): a run folder of its own naming the measurement, the calibration in
-  force archived, a baseline pose, then the first 6 poses of the measurement's validation set; the
-  accuracy (RMS / max per joint and overall) with the ranges in force, beside the measurement's own
-  check after. It fails only when fewer than 4 of its 6 poses are solved well (or, in the one button,
-  when the board's read-back differs from what was written, which fails the write before it). No
-  accuracy pass mark.
+  button says what the board held when last read and where that comes from: read at this connect, the
+  copy last read (`board.bin`, with its date), or unreadable at connect (the write reads it first); the
+  board is never asked while the hand holds its port. `scripts/calibrate.py` writes the calibration
+  only and keeps the board's ranges. `python -m hand_study.write_board` says how the write ended
+  (written, not written and why, stopped, E-STOP) and refuses to start with the torque on.
+- **The check** (`run_hand --check`, of a successful measurement of the hand only): a run folder of its
+  own naming the measurement, the calibration in force archived, a baseline pose, then the first 6
+  poses of the measurement's validation block as that run planned them; the accuracy (RMS / max per
+  joint and overall) with the ranges in force, beside the measurement's own check after. Every pose
+  must be solved well: one that is not is taken again (same target), up to twice; a pose still not
+  solved fails the check, named with its attempts. It also fails when the ranges in force are not the
+  measurement's. (In the one button a read-back that differs fails the write before it.) No accuracy
+  pass mark.
 - Your extras (Study tab, study maps, ghosts, sandbox, live estimate) are kept but hidden: start
   `orca-ui --research-ui` to get them back.
 
@@ -138,9 +150,11 @@ console hides "Write to board", and everything else works.
    - start orca-ui with a fresh `ORCA_HOME` (a new folder): the board's calibration is copied on
      first contact, and the hand menu says the ranges come from the board.
 
-**Note:** a run writes the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer once its
-fit ran (also when a later step fails), and those ranges are in force from the next connect. Move the
-file away to go back to the previous ranges. Only a successful run's ranges go onto the board.
+**Note:** a run makes its ranges the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer
+only when it succeeded; a failed run leaves the hand's file as it was (its ranges stay in the run's
+`proposed/joint_ranges.yaml`). They are in force from the next connect (the console reconnects the
+hand after a successful run). Move the file away to go back to the previous ranges. Only a successful
+run's ranges go onto the board.
 
 ## Please confirm or report back
 
