@@ -8,6 +8,10 @@ joint_ranges.yaml in its folder (in force at its next connect).
     python -m hand_study.run_hand [--hand-id ID] [--tag TAG] [--workers 2] [--limit N] [--dry]
     python -m hand_study.run_hand --resume RUN_FOLDER [--workers 2]     # go on where it stopped
 
+A measurement succeeded (`outcome`) when its night finished every step (not stopped, no error, not
+cut by its deadline) and its fit recorded at least one joint's range; it exits 0 only then. Only
+such a run's ranges may go onto the hand's board (`ranges_run`).
+
 The hand is the one connected to orca-ui (/api/hand/info), or --hand-id, a hand with a folder in
 orca_core's hand store on this computer (preflight then checks it is the one connected). The
 plans are built in a child process: they read the run's config when imported (STUDY_ROM_CONFIG).
@@ -21,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -35,6 +40,7 @@ from hand_study import paths
 from visual_calibration.rig_config import RigConfig
 
 HERE = Path(__file__).parents[1]
+MEASURE = "night_quick"     # run.yaml protocol of a measurement
 
 
 def the_hand(hand_id: str | None) -> tuple[str, str, dict[str, list[float]]]:
@@ -129,7 +135,7 @@ def watch_workers(procs: list[subprocess.Popen], logs: list[Path], path: Path) -
 def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, motors: str, hours: float,
          limit: int | None, dry: bool) -> tuple[Path, bool]:
     hand, model, roms = the_hand(hand_id)
-    run = paths.new_run(the_rig(), hand, protocol="night_quick", model=model)
+    run = paths.new_run(the_rig(), hand, protocol=MEASURE, model=model)
     tag = tag or f"{hand}-{run.name}"
     write_yaml_atomic(run / paths.RUN_FILE, {**paths.run_info(run), "tag": tag})
     cfg = run_config(run, model, roms)
@@ -152,7 +158,7 @@ def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, mot
 
 def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, bool]:
     """Run (or resume) the run's night with its solve workers; then say what came of it. True when the
-    night finished every step (its exit code, its state, no step cut by the deadline)."""
+    run succeeded (`outcome`) and the night exited 0."""
     info = paths.run_info(run)
     tag = info["tag"]
     env = {**run_env(run, run / "bench" / info["model"] / "config.yaml"), "STUDY_SEGMENTER": segmenter}
@@ -174,16 +180,18 @@ def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, boo
         for p in procs:
             p.send_signal(signal.SIGTERM)
     state = read_json(run / "night" / f"{tag}.state.json")
-    out = read_json(run / "proposed" / "hardstops.json")
     print(f"night {state.get('state')}" + (f": {state.get('error')}" if state.get("error") else ""))
+    out = read_json(run / "proposed" / "hardstops.json")
     if out.get("joint_ranges"):
         from hand_study.hardstops import ranges_summary
         print(ranges_summary(out["joint_ranges"]))
     else:
         print("joint ranges: none recorded")
-    complete = night.returncode == 0 and state.get("state") == "done" and not state.get("cut_short")
-    if state.get("cut_short"):
-        print(f"the night reached its deadline before {state['cut_short']}")
+    o = outcome(run)
+    if o["missing"]:
+        print(f"NOT MEASURED (they keep the range in force before): {', '.join(o['missing'])}")
+    complete = night.returncode == 0 and o["successful"]
+    print("successful" if complete else f"NOT successful: {o['why'] or f'the night exited with {night.returncode}'}")
     if not complete:
         print(f"resume: cd {HERE} && {hand_store.ORCA_HOME_ENV}={env[hand_store.ORCA_HOME_ENV]} "
               f"PYTHONPATH={env['PYTHONPATH']} {sys.executable} -m hand_study.run_hand --resume {run} "
@@ -213,12 +221,81 @@ def latest_run(hand_id: str, with_results: bool = False, rig_id: str | None = No
     return next((d for d in runs if not with_results or (d / "proposed" / "hardstops.json").exists()), None)
 
 
+def latest_successful(hand_id: str, rig_id: str | None = None) -> Path | None:
+    """The hand's newest successful measurement on this rig (`outcome`), or None."""
+    root = runs_dir(hand_id, rig_id)
+    runs = sorted((d for d in root.iterdir() if (d / paths.RUN_FILE).exists()), reverse=True) if root.is_dir() else []
+    return next((d for d in runs if outcome(d)["successful"]), None)
+
+
 def night_files(run: Path) -> tuple[dict, dict]:
-    """The run's night spec and state ({} before night_quick wrote them)."""
-    specs = [p for p in sorted((run / "night").glob("*.json")) if not p.name.endswith(".state.json")]
+    """The run's night spec and state ({} before night_quick wrote them): its tag's (run.yaml), else
+    the first spec in night/."""
+    tag = paths.run_info(run).get("tag")
+    specs = [run / "night" / f"{tag}.json"] if tag and (run / "night" / f"{tag}.json").exists() else \
+        [p for p in sorted((run / "night").glob("*.json")) if not p.name.endswith(".state.json")
+         and p.name != "workers.json"]
     if not specs:
         return {}, {}
     return read_json(specs[0]), read_json(specs[0].with_name(specs[0].stem + ".state.json"))
+
+
+def _finished(state: dict) -> str | None:
+    """Why the night did not finish every step, or None when it did."""
+    if state.get("state") == "aborted":
+        return f"the run failed: {state.get('error') or 'aborted'}"
+    if state.get("state") != "done":
+        return "the run did not finish: it was stopped, or is still running"
+    if state.get("cut_short"):
+        return f"the run reached its deadline before {state['cut_short']}"
+    return None
+
+
+def outcome(run: Path) -> dict:
+    """Whether a measurement succeeded (for now; TODO(quality gate)): its night finished every step
+    (not stopped, no error, not cut by its deadline) and its fit recorded at least one joint's range
+    (hardstops.record_ranges: the coverage check, MIN_SPAN). `recorded` the joints written to the
+    hand's joint_ranges.yaml, `missing` the fit's joints that were not (they keep the model's range),
+    `why` it did not succeed."""
+    _, state = night_files(run)
+    fit = read_json(run / "proposed" / "hardstops.json")
+    rec = fit.get("joint_ranges") or {}
+    recorded = sorted(rec.get("recorded") or [])
+    missing = sorted(j for j in fit.get("stops") or {} if j not in recorded)
+    why = _finished(state) or (None if rec.get("path") else
+                               "no joint passed the fit's coverage check: no range was recorded")
+    return {"successful": why is None, "why": why, "recorded": recorded, "missing": missing}
+
+
+SOURCE = re.compile(r"camera rig (?P<rig>[^,\s]+), run (?P<run>[^,\s]+)")   # hardstops.measured_by
+
+
+def ranges_run(hand_id: str, doc: dict | None) -> tuple[Path | None, str | None]:
+    """The successful measurement of `hand_id` that `doc` (its joint_ranges.yaml) holds the ranges
+    of, or None and why not: only such ranges may go onto the hand's board. The file names the rig
+    and the run that measured it (its source); that run must be this hand's, successful, and have
+    recorded exactly these ranges."""
+    roms = (doc or {}).get("joint_roms") or {}
+    if not roms:
+        return None, "this computer holds no measured joint ranges for the hand: measure it first"
+    source = str(doc.get("source") or "")
+    m = SOURCE.match(source)
+    if not m:
+        return None, f"the hand's joint ranges were not measured by a run on a camera rig (source: {source or 'none'})"
+    try:
+        run = runs_dir(hand_id, m["rig"]) / m["run"]
+    except Exception as e:                      # a rig this computer cannot load
+        return None, f"the run that measured the hand's ranges ({m['run']} on rig {m['rig']}) is not here: {e}"
+    if not (run / paths.RUN_FILE).exists() or paths.run_info(run).get("hand") != hand_id:
+        return None, f"the run that measured the hand's ranges ({m['run']} on rig {m['rig']}) is not on this computer"
+    o = outcome(run)
+    if not o["successful"]:
+        return None, f"the run that measured the hand's ranges, {run.name}, did not succeed: {o['why']}"
+    stops = read_json(run / "proposed" / "hardstops.json").get("stops") or {}
+    if set(roms) != set(o["recorded"]) or any(
+            not all(abs(float(a) - float(b)) <= 1e-6 for a, b in zip(roms[j], stops[j]["new"])) for j in roms):
+        return None, f"the hand's joint_ranges.yaml no longer holds what run {run.name} measured"
+    return run, None
 
 
 def progress(run: Path) -> dict:
@@ -269,7 +346,7 @@ def results(run: Path) -> dict | None:
     fit's coverage check, hardstops.MIN_SPAN, and recorded: a fit that is not a range is left out,
     `rejected` says why; `uncalibrated`: the joint had no calibration to fit under), the joints the
     hand's joint_ranges.yaml no longer holds, and the accuracy on the validation block before and
-    after (quick.check); None before the ranges step ran."""
+    after (quick.check), and whether the run succeeded (`outcome`); None before the ranges step ran."""
     fit = read_json(run / "proposed" / "hardstops.json")
     if not fit:
         return None
@@ -283,7 +360,7 @@ def results(run: Path) -> dict | None:
     return {"run": str(run), "hand": info.get("hand"), "rig": info.get("rig"), "started": info.get("started"),
             "poses": fit["n"], "min_span": fit.get("min_span"), "joint_ranges": rec.get("path"),
             "gone": rec.get("gone") or [], "joints": joints,
-            "accuracy": read_json(run / "proposed" / "accuracy.json") or None}
+            "accuracy": read_json(run / "proposed" / "accuracy.json") or None, "outcome": outcome(run)}
 
 
 if __name__ == "__main__":
