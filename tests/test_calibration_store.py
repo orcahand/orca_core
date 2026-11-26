@@ -295,9 +295,10 @@ class TestOneCalibrationOfUndo:
         from orca_core.hand_store import write_doc
         write_doc(path, doc)
         hand.calibrate(persist=True)
-        assert read_yaml(path)["someone_else"] == 1 and "sensor_offsets" not in read_yaml(path)
+        assert read_yaml(path)["someone_else"] == 1
         assert read_yaml(os.path.join(os.path.dirname(path), "touch_zero.yaml"))["sensor_offsets"] == \
             {"index": [[1.0, 2.0, 3.0]]}
+        assert read_yaml(path)["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}, "its mirror"
 
     def test_the_run_says_which_file_it_wrote(self, model_dir):
         hand = self.calibrated_hand(model_dir())
@@ -383,7 +384,8 @@ class TestTheTouchZeroIsItsOwnUnit:
         for expected in ("old", "new"):
             calibration_store.restore_previous(str(path))
             doc = read_yaml(str(path))
-            assert doc["calibrated_at"] == expected and "sensor_offsets" not in doc
+            assert doc["calibrated_at"] == expected
+            assert doc["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}, "the mirror of the zero in force"
             assert self._zero(path) == {"sensor_offsets": {"index": [[1.0, 2.0, 3.0]]}}
             assert doc["chosen"]["how"] == "restored"
 
@@ -416,7 +418,7 @@ class TestTheTouchZeroIsItsOwnUnit:
                  **self.BOARD_ZERO}
         calibration_store.adopt(str(path), board, source="board", **kwargs)
         doc = read_yaml(str(path))
-        assert not any(k in doc for k in calibration_store.TACTILE_ZERO_KEYS)
+        assert doc.get("sensor_offsets") != self.BOARD_ZERO["sensor_offsets"], "never the board's"
         return self._zero(path)
 
     def test_adopting_keeps_a_partial_zero_here_whole_with_none_of_the_board_s(self, tmp_path):

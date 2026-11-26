@@ -336,7 +336,7 @@ def push_for_hand(hand, replace_newer: bool = False, with_file_ranges: bool = Fa
         return PushResult(False, "the port this hand answered on is not known")
     units = hand.units_info
     motor = units[hand_units.MOTOR]
-    if motor["in_force"] == hand_units.BOARD and getattr(hand, "_motor_board_doc", None):
+    if motor["in_force"] == hand_units.BOARD and hand._motor_board_doc:
         document = dict(hand._motor_board_doc)
     else:
         document = calibration_store.read_document(hand.config.calibration_path)
@@ -353,9 +353,8 @@ def push_for_hand(hand, replace_newer: bool = False, with_file_ranges: bool = Fa
         return hand_units.Version(**version) if version else None
     ranges = (hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)
               if with_file_ranges and hand.hand_dir else {})
-    choices = hand._board_choices() if hasattr(hand, "_board_choices") else {}
     result = push(hand.hand_id, port, document, joint_ranges=ranges or None,
-                  replace_newer=replace_newer, board_choices=choices,
+                  replace_newer=replace_newer, board_choices=hand._board_choices(),
                   units={hand_units.MOTOR: in_force(hand_units.MOTOR),
                          hand_units.TOUCH: in_force(hand_units.TOUCH) if touch["in_force"] else None})
     if result.written:

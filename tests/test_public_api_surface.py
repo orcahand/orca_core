@@ -116,6 +116,7 @@ ORCA_HAND = BASE_HAND | {
     "is_connected",
     "jitter",
     "joint_ranges_info",
+    "keep_touch_zero",
     "legacy_files",
     "joint_to_motor_ratios_dict",
     "motor_client",

@@ -74,6 +74,10 @@ HOW_BOARD = "chosen from the board"
 HOW_CHANGED = "changed from the board's"
 HOW_OVERRIDE = "written over newer ones on the board"
 HOW_CLEARED = "cleared"
+HOW_OLDER = "written by an older orca_core"
+
+MIRROR_KEY = "touch_zero_mirror"
+"""calibration.yaml key: which zero its touch keys mirror (an older orca_core reads them)."""
 
 BOARD_CHOICES_KEY = "board_chosen"
 """hand.yaml key: per unit, the board's version chosen on this computer ``{at, measured_at, digest}``."""
@@ -174,16 +178,20 @@ def digest(content: Any) -> str:
 def board_contents(store) -> Dict[str, Any]:
     """Per unit, what the board store holds (``None`` where it holds none): the
     motor calibration (its document without the touch zero and the ratios), the
-    touch zero, the joint ranges."""
+    touch zero (``{}``: a cleared one, dated in section 17), the joint ranges."""
     if store is None:
         return {unit: None for unit in UNITS}
     calibration = store.calibration or {}
     motor = {k: v for k, v in calibration.items()
              if k not in TOUCH_ZERO_KEYS and k != "joint_to_motor_ratios"}
     touch = {k: calibration[k] for k in TOUCH_ZERO_KEYS if calibration.get(k)}
+    if not touch and TOUCH in (getattr(store, "units", None) or {}):
+        touch = {}                      # dated in section 17 with nothing in 11-13: a cleared zero
+    else:
+        touch = touch or None
     ranges = store.joint_ranges if (store.joint_ranges or {}).get("joint_roms") else None
     return {MOTOR: motor if calibration.get("motor_limits") else None,
-            TOUCH: touch or None, RANGES: ranges}
+            TOUCH: touch, RANGES: ranges}
 
 
 def board_versions(store, choices: Optional[Mapping[str, Any]] = None) -> Dict[str, Optional[Version]]:
@@ -252,45 +260,160 @@ def _zero_of(doc: Mapping[str, Any]) -> Dict[str, Any]:
     return {k: doc[k] for k in TOUCH_ZERO_KEYS if k in doc}
 
 
-def read_touch_zero(calibration_path: Optional[str]) -> Tuple[Dict[str, Any], Optional[Version], Optional[str]]:
-    """This computer's touch zero of the hand: ``(zero, version, file)``.
+_NOW = object()
 
-    ``touch_zero.yaml`` (a cleared zero is a version too, holding nothing), else
-    the touch keys an older orca_core kept in ``calibration.yaml`` (undated),
-    else ``({}, None, None)``."""
-    if not calibration_path:
-        return {}, None, None
+
+def later_than(rival: Optional[str]) -> str:
+    """Now, or a second after ``rival`` (a version this one must beat) when that is not earlier."""
+    now = hand_store.now_iso()
+    at = instant(rival)
+    if at is not None and (instant(now) or 0.0) <= at:
+        return datetime.fromtimestamp(at + 1, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return now
+
+
+def previous_touch_zero_path(calibration_path: str) -> str:
+    """Where the touch zero a newer one replaced, or that lost to it, is kept."""
+    stem, ext = os.path.splitext(touch_zero_path(calibration_path))
+    return f"{stem}.previous{ext or '.yaml'}"
+
+
+def _mtime_iso(path: str) -> Optional[str]:
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+    except OSError:
+        return None
+
+
+def _resolve_touch(calibration_path: str) -> Dict[str, Any]:
+    """This computer's touch zero versions: ``touch_zero.yaml`` (``file``) and the
+    touch keys ``calibration.yaml`` holds (``legacy``), each ``(zero, version)`` or
+    None, and which of them is this computer's (``mine``: "file" | "legacy" | None).
+
+    The keys are the mirror of the zero in force (:data:`MIRROR_KEY` names it)
+    while they hold it; keys that differ from both were written by an older
+    orca_core after the zero moved out: dated by when calibration.yaml was
+    written, they win or lose under the usual rule. Without ``touch_zero.yaml``,
+    keys of an old file are an undated zero."""
     path = touch_zero_path(calibration_path)
+    file = None
     if os.path.exists(path):
         doc = hand_store.read_doc(path, "touch_zero")
         if doc:
-            return (_zero_of(doc), file_version(doc, "measured_at", f"the touch zero in {path}"), path)
+            file = (_zero_of(doc), file_version(doc, "measured_at", f"the touch zero in {path}"))
+    legacy = None
     if os.path.exists(calibration_path):
-        legacy = _zero_of(hand_store.read_doc(calibration_path, "calibration"))
-        if any(legacy.values()):
-            return legacy, Version(None, None, None), calibration_path
-    return {}, None, None
+        doc = hand_store.read_doc(calibration_path, "calibration")
+        keys = _zero_of(doc)
+        mirrored = MIRROR_KEY in doc and doc[MIRROR_KEY] == digest(keys)
+        if file is None:
+            if any(keys.values()) and not mirrored:
+                legacy = (keys, Version(None, None, None))
+        elif not mirrored and (keys or MIRROR_KEY in doc) and keys != file[0]:
+            at = _mtime_iso(calibration_path)
+            legacy = (keys, _plausible(Version(at, at, HOW_OLDER), f"the touch zero in {calibration_path}"))
+    mine = None
+    if file is not None:
+        mine = "legacy" if legacy is not None and _rank(legacy[1]) > _rank(file[1]) else "file"
+    elif legacy is not None:
+        mine = "legacy"
+    return {"file": file, "legacy": legacy, "mine": mine}
+
+
+def read_touch_zero(calibration_path: Optional[str]) -> Tuple[Dict[str, Any], Optional[Version], Optional[str]]:
+    """This computer's touch zero of the hand: ``(zero, version, file)``.
+
+    ``touch_zero.yaml`` (a cleared zero is a version too, holding nothing), or
+    the touch keys of ``calibration.yaml`` when they are not the mirror of the
+    zero in force (:func:`_resolve_touch`), else ``({}, None, None)``."""
+    if not calibration_path:
+        return {}, None, None
+    found = _resolve_touch(calibration_path)
+    if found["mine"] is None:
+        return {}, None, None
+    zero, version = found[found["mine"]]
+    return dict(zero), version, (touch_zero_path(calibration_path) if found["mine"] == "file"
+                                 else calibration_path)
+
+
+def _touch_doc(zero: Optional[Mapping[str, Any]], version: Version) -> Dict[str, Any]:
+    doc: Dict[str, Any] = {"measured_at": version.measured_at}
+    if version.chosen_at:
+        doc[CHOSEN] = mark(version.measured_at, version.how or HOW_MEASURED, version.chosen_at)
+    doc.update({k: zero[k] for k in TOUCH_ZERO_KEYS if k in (zero or {})})
+    return doc
+
+
+def settle_touch(calibration_path: str) -> None:
+    """Touch keys of ``calibration.yaml`` that are no mirror become a version of
+    their own in ``touch_zero.yaml``: the one there without it; with it, the
+    one chosen later stays there and the other is kept as
+    ``touch_zero.previous.yaml``. Nothing is dropped."""
+    found = _resolve_touch(calibration_path)
+    if found["legacy"] is None:
+        return
+    path = touch_zero_path(calibration_path)
+    if found["file"] is None:
+        hand_store.write_doc(path, _touch_doc(*found["legacy"]))
+        logger.info("the touch zero kept in %s moved to %s", calibration_path, path)
+        return
+    loser = "file" if found["mine"] == "legacy" else "legacy"
+    hand_store.write_doc(previous_touch_zero_path(calibration_path), _touch_doc(*found[loser]))
+    if found["mine"] == "legacy":
+        hand_store.write_doc(path, _touch_doc(*found["legacy"]))
+    logger.info("an older orca_core wrote a touch zero into %s: it %s the one in %s (the other is kept "
+                "as %s)", calibration_path, "replaces" if found["mine"] == "legacy" else "loses to",
+                path, os.path.basename(previous_touch_zero_path(calibration_path)))
+
+
+def with_mirror(doc: Mapping[str, Any], zero: Mapping[str, Any]) -> Dict[str, Any]:
+    """``doc`` (a calibration document) holding ``zero`` in its touch keys, for an
+    orca_core that reads the zero there (main 0.14), and :data:`MIRROR_KEY`."""
+    out = {k: v for k, v in doc.items() if k not in TOUCH_ZERO_KEYS and k != MIRROR_KEY}
+    out.update({k: zero[k] for k in TOUCH_ZERO_KEYS if k in zero})
+    out[MIRROR_KEY] = digest(_zero_of(zero))
+    return out
+
+
+def mirror_touch(calibration_path: str, zero: Mapping[str, Any]) -> None:
+    """Make ``calibration.yaml``'s touch keys the mirror of ``zero`` (the zero in
+    force), unless there is no such file or a newer orca_core wrote it."""
+    if not os.path.exists(calibration_path):
+        return
+    doc = hand_store.read_doc(calibration_path, "calibration")
+    if hand_store.schema_of(doc) > hand_store.SCHEMA:
+        return
+    mirrored = with_mirror(doc, zero)
+    if mirrored != doc:
+        hand_store.write_doc(calibration_path, mirrored)
 
 
 def write_touch_zero(calibration_path: str, zero: Optional[Mapping[str, Any]], *,
-                     how: str = HOW_MEASURED, measured_at: Optional[str] = None,
-                     chosen_at: Optional[str] = None) -> str:
+                     how: str = HOW_MEASURED, measured_at: Any = _NOW,
+                     chosen_at: Optional[str] = None, beat: Optional[str] = None,
+                     keep_previous: bool = True) -> str:
     """Make ``zero`` the hand's touch zero on this computer (``None``: cleared),
-    measured at ``measured_at`` (default now; none for a cleared one) and chosen
-    now, in ``touch_zero.yaml``; the touch keys an older ``calibration.yaml``
-    held are taken out of it. Returns the file written."""
+    measured at ``measured_at`` (default now, ``None``: undated; a cleared one
+    has none) and chosen now (``chosen_at``; after ``beat``, the board's chosen
+    date it must win over), in ``touch_zero.yaml``. The zero it replaces is kept
+    as ``touch_zero.previous.yaml`` (``keep_previous``), and calibration.yaml's
+    touch keys become its mirror. Returns the file written."""
+    settle_touch(calibration_path)
     path = touch_zero_path(calibration_path)
-    now = hand_store.now_iso()
-    measured = (measured_at or now) if zero else measured_at
-    doc = {"measured_at": measured, CHOSEN: mark(measured, how, chosen_at or now)}
-    doc.update({k: zero[k] for k in TOUCH_ZERO_KEYS if k in (zero or {})})
-    hand_store.write_doc(path, doc)
-    strip_legacy_touch(calibration_path)
+    if measured_at is _NOW:
+        measured_at = hand_store.now_iso() if zero else None
+    if keep_previous and os.path.exists(path):
+        hand_store.write_doc(previous_touch_zero_path(calibration_path), hand_store.read_doc(path, "touch_zero"))
+    version = Version(measured_at, chosen_at or later_than(beat), how)
+    hand_store.write_doc(path, _touch_doc(zero, version))
+    mirror_touch(calibration_path, dict(zero or {}))
     return path
 
 
-def choose_touch_zero(calibration_path: str, how: str) -> str:
-    """This computer's touch zero, as it is, chosen now (``how``).
+def choose_touch_zero(calibration_path: str, how: str, beat: Optional[str] = None) -> str:
+    """This computer's touch zero, as it is (an undated one stays undated), chosen
+    now (``how``; after ``beat``).
 
     Raises:
         RuntimeError: this computer holds none.
@@ -298,36 +421,8 @@ def choose_touch_zero(calibration_path: str, how: str) -> str:
     zero, version, _ = read_touch_zero(calibration_path)
     if version is None:
         raise RuntimeError("this computer holds no touch zero for the hand")
-    return write_touch_zero(calibration_path, zero or None, how=how,
-                            measured_at=version.measured_at)
-
-
-def move_legacy_touch(calibration_path: str, doc: Dict[str, Any]) -> Dict[str, Any]:
-    """``doc`` (the calibration about to be written to ``calibration_path``)
-    without touch keys; when they hold a zero and there is no ``touch_zero.yaml``
-    yet, it is written there first, undated."""
-    legacy = _zero_of(doc)
-    if not legacy:
-        return doc
-    # TODO(decision): with a touch_zero.yaml already here, the legacy keys lose (undated) and are
-    # dropped -- also a zero orca_core 0.14 wrote there after this version moved the zero out.
-    # Keeping them as touch_zero.previous.yaml would let that be undone.
-    path = touch_zero_path(calibration_path)
-    if any(legacy.values()) and not os.path.exists(path):
-        hand_store.write_doc(path, {"measured_at": None, **legacy})
-        logger.info("the touch zero kept in %s moved to %s", calibration_path, path)
-    return {k: v for k, v in doc.items() if k not in TOUCH_ZERO_KEYS}
-
-
-def strip_legacy_touch(calibration_path: str) -> None:
-    """Take the touch keys out of ``calibration.yaml`` (moved first when they
-    are the only zero kept), unless a newer orca_core wrote it."""
-    if not os.path.exists(calibration_path):
-        return
-    doc = hand_store.read_doc(calibration_path, "calibration")
-    if not _zero_of(doc) or hand_store.schema_of(doc) > hand_store.SCHEMA:
-        return
-    hand_store.write_doc(calibration_path, move_legacy_touch(calibration_path, doc))
+    return write_touch_zero(calibration_path, zero or None, how=how, measured_at=version.measured_at,
+                            beat=beat, keep_previous=False)
 
 
 # --- joint_ranges.yaml ---------------------------------------------------------------
