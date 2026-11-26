@@ -116,3 +116,24 @@ def test_latest_is_the_newest_grab_without_waiting():
     assert newer > seq
     cam.close()
     assert cam.latest() is None
+
+
+def test_only_a_frame_of_another_size_counts_as_a_mode_switch(monkeypatch):
+    """A retrieve that yields no frame is not a mode switch: nothing counted, no reopen, the last
+    shape kept; only frames of another size are, in still() and latest() alike."""
+    monkeypatch.setattr(capture, "WRONG_SIZE_S", 0.05)
+    monkeypatch.setattr(capture, "REOPEN_BACKOFF_S", 0.01)
+    cam = capture.SharedCamera.get(5, (64, 48))
+    cam.still()
+    cap = FakeCap.opened[0]
+    real = cap.retrieve
+    cap.retrieve = lambda: (False, None)
+    for _ in range(5):
+        assert cam.latest() is None
+        time.sleep(0.02)
+    assert cam.wrong == 0 and not cam._reopen and cam.last_shape == (64, 48) and cam.opens == 1
+    cap.retrieve = real
+    cap.size[:] = [32, 24]                                              # now a mode switch
+    assert cam.latest() is None and cam.wrong == 1 and cam.last_shape == (32, 24)
+    assert cam.still(timeout=3.0).shape == (48, 64, 3) and cam.opens == 2   # reopened at ours
+    cam.close()

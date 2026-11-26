@@ -210,7 +210,7 @@ def test_previews_reuse_the_device_listing_while_a_camera_is_missing(rig):
     cams = service(rig, world)
     for _ in range(3):
         with pytest.raises(CameraIdentityError, match="not plugged in"):
-            cams.preview("a")
+            cams.frame("a")
     assert world.listings == 1
     with pytest.raises(CameraIdentityError):
         cams.preflight()                                                 # a preflight always lists afresh
@@ -241,13 +241,54 @@ def rig_obj(rig):
     return CalibrationObject.from_config(rig.raw["calibration_object"])
 
 
-def test_mock_and_preview():
+def test_mock_and_its_frames():
     rig = RigConfig.load()
     cams = RigCameras(rig, mock=True)
     assert cams.preflight()["identified_by"] == "mock"
-    img = cams.preview("a", max_side=480)
-    assert max(img.shape[:2]) == 480 and set(cams.stills()) == set(rig.active_cameras)
+    token, img = cams.frame("a")
+    assert img.shape == (2160, 3840, 3) and cams.frame("a", token) is None and set(cams.stills()) == set(rig.active_cameras)
     assert rc.encode(img, "jpg")[:2] == b"\xff\xd8" and rc.encode(img)[:4] == b"\x89PNG"
+
+
+def test_a_stream_is_made_once_slows_for_a_preflight_and_nothing_opens_after_close(rig):
+    """The first stream() opens the cameras; asking again neither opens nor waits for the lock (a
+    preflight holding it for seconds); the preview counts as busy while a preflight runs; after
+    close() nothing opens a camera again, a stream asking for a frame included."""
+    import threading
+    world = World(rig)
+    cams = service(rig, world)
+    s = cams.stream("a")
+    listings = world.listings
+    held, release = threading.Event(), threading.Event()
+
+    def preflight_like():
+        with cams.lock:
+            held.set()
+            release.wait(5)
+    t = threading.Thread(target=preflight_like)
+    t.start()
+    held.wait(5)
+    assert cams.stream("a") is s and world.listings == listings          # neither opened nor locked
+    release.set()
+    t.join()
+    seen = {}
+    world_still = FakeStream.still
+
+    def still(self, after=None, timeout=10.0):
+        seen["busy"] = s.busy()
+        return world_still(self, after, timeout)
+    FakeStream.still = still
+    try:
+        cams.preflight()
+    finally:
+        FakeStream.still = world_still
+    assert seen["busy"] is True and s.busy() is False and cams.status()["checking"] is False
+    opened = list(cams.cams.values())
+    cams.close()
+    for ask in (lambda: cams.frame("a"), cams.open, lambda: cams.stream("b")):
+        with pytest.raises(CameraIdentityError, match="closed"):
+            ask()
+    assert opened and all(x._stopped for x in opened) and not cams.streams and s._stopped
 
 
 def test_avfoundation_index_sorts_by_unique_id():

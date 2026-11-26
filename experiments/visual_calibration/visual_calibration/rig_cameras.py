@@ -24,8 +24,9 @@ preflight passes. A capture reopened since (a replug) needs a new preflight, als
 happens while the stills are taken.
 
 The page's live view is each camera's `stream` (visual_calibration.preview): the newest frame
-scaled down and encoded once in a thread of its own, the stills untouched. Like `preview`, it needs
-no preflight and opens the cameras when none is open.
+scaled down and encoded once in a thread of its own, the stills untouched. It needs no preflight
+(the operator aims by it) and opens the cameras when none is open; it slows down while a preflight
+runs (`checking`).
 """
 from __future__ import annotations
 
@@ -186,6 +187,8 @@ class RigCameras:
         self.lock = threading.RLock()            # preflight, controls and stills never overlap (a blink)
         self.streams: dict = {}                  # camera -> its preview.PreviewStream, made on first use
         self._streams_lock = threading.Lock()
+        self.checking = threading.Event()        # set while a preflight runs: the previews slow down
+        self.closed = False                      # close(): nothing opens a camera again
 
     # ---- config
     @property
@@ -257,6 +260,8 @@ class RigCameras:
     def _open(self, fresh: bool) -> None:
         """(Re)open to the resolved indices: a camera keeps its capture while its index holds; one
         at a new index is opened there, and a capture no camera uses any more is closed."""
+        if self.closed:
+            raise CameraIdentityError("the cameras are closed (the console is shutting down)")
         indices = self.resolve(fresh)
         old = self.cams
         cams = {}
@@ -382,31 +387,38 @@ class RigCameras:
         its index changed, the controls locked, which stream is which proven (blink; with `detector`
         and the tower on the plate, also its height). Raises CameraIdentityError / CameraSettingsError."""
         with self.lock:
-            self.verified = None
-            self.rig = self._load()
-            names = self.names
-            if len(names) < MIN_CAMERAS:
-                raise CameraIdentityError(f"{len(names)} camera(s) enabled ({', '.join(names)}): the rig calibration "
-                                          f"and the hand run need {MIN_CAMERAS} (cameras.<c>.enabled in config.yaml)")
-            self._open(fresh=True)
-            report: dict = {"indices": dict(self.indices)}
-            if self.mock:
-                report["identified_by"] = "mock"
-            else:
-                report["controls"] = {c: r["set"] for c, r in self._ensure(write).items()}
-                found, report["blink"] = self.blink()
-                if any(s != c for c, s in found.items()):
-                    report["reordered"] = {c: s for c, s in found.items() if s != c}
-                    cams, idx = dict(self.cams), dict(self.indices)
-                    self.cams = {c: cams[found[c]] for c in names}
-                    self.indices = {c: idx[found[c]] for c in names}
-                    report["indices"] = dict(self.indices)
-                report["identified_by"] = "serial"
-                if detector is not None:
-                    report["tiles"] = self.tile_check(detector)
-            report["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-            self.verified, self._seen = report, self._fingerprint()
-            return report
+            self.checking.set()
+            try:
+                return self._preflight(detector, write)
+            finally:
+                self.checking.clear()
+
+    def _preflight(self, detector, write: bool) -> dict:
+        self.verified = None
+        self.rig = self._load()
+        names = self.names
+        if len(names) < MIN_CAMERAS:
+            raise CameraIdentityError(f"{len(names)} camera(s) enabled ({', '.join(names)}): the rig calibration "
+                                      f"and the hand run need {MIN_CAMERAS} (cameras.<c>.enabled in config.yaml)")
+        self._open(fresh=True)
+        report: dict = {"indices": dict(self.indices)}
+        if self.mock:
+            report["identified_by"] = "mock"
+        else:
+            report["controls"] = {c: r["set"] for c, r in self._ensure(write).items()}
+            found, report["blink"] = self.blink()
+            if any(s != c for c, s in found.items()):
+                report["reordered"] = {c: s for c, s in found.items() if s != c}
+                cams, idx = dict(self.cams), dict(self.indices)
+                self.cams = {c: cams[found[c]] for c in names}
+                self.indices = {c: idx[found[c]] for c in names}
+                report["indices"] = dict(self.indices)
+            report["identified_by"] = "serial"
+            if detector is not None:
+                report["tiles"] = self.tile_check(detector)
+        report["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        self.verified, self._seen = report, self._fingerprint()
+        return report
 
     # ---- stills
     def _checked(self, frames):
@@ -429,21 +441,10 @@ class RigCameras:
             self._require()
             return self._checked(self.cams[cam].still(after=after))
 
-    def preview(self, cam: str, max_side: int = 1600) -> np.ndarray:
-        """The newest frame, scaled down (no preflight needed: the operator aims by it)."""
-        self._known(cam)
-        self.open()
-        img = self.cams[cam].still()
-        s = max_side / max(img.shape[:2])
-        if s >= 1:
-            return img
-        import cv2
-        return cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
-
     def frame(self, cam: str, since=None):
         """The newest frame of `cam` without waiting for another, if newer than `since` (a token
-        this returned): (token, frame) or None. Opens the cameras when one is not open, as
-        preview() does; no preflight needed."""
+        this returned): (token, frame) or None. Opens the cameras when one is not open; no
+        preflight needed (the operator aims by it)."""
         self._known(cam)
         if not self.cams or not all(self._alive(x) for x in self.cams.values()):
             self.open()
@@ -453,15 +454,24 @@ class RigCameras:
 
     def stream(self, cam: str, busy: Callable[[], bool] | None = None, detect: Callable | None = None):
         """The live preview of `cam` (preview.PreviewStream over frame()), made on first use with
-        `busy` and `detect`; the cameras opened as preview() does."""
+        `busy` (and while a preflight runs) and `detect`, the cameras opened then; asked again, the
+        same stream, nothing opened nor locked (its thread opens a camera that went away, and says
+        why it cannot in its `error`)."""
+        s = self.streams.get(cam)
+        if s is not None:
+            return s
         from visual_calibration.preview import PreviewStream
         self._known(cam)
         self.open()
         with self._streams_lock:
+            if self.closed:
+                raise CameraIdentityError("the cameras are closed (the console is shutting down)")
             s = self.streams.get(cam)
             if s is None:
-                s = self.streams[cam] = PreviewStream(lambda since: self.frame(cam, since), busy=busy, detect=detect,
-                                                      name=f"preview-{cam}")
+                s = self.streams[cam] = PreviewStream(
+                    lambda since: self.frame(cam, since),
+                    busy=lambda: self.checking.is_set() or bool(busy and busy()),
+                    detect=detect, name=f"preview-{cam}", label=f"camera {cam}")
             return s
 
     def status(self) -> dict:
@@ -472,10 +482,12 @@ class RigCameras:
                              "stats": self.cams[c].stats() if c in self.cams and hasattr(self.cams[c], "stats") else None,
                              "preview": self.streams[c].stats() if c in self.streams else None}
                             for c in names],
-                "checked": self.ok, "preflight": self.verified, "mock": self.mock}
+                "checked": self.ok, "checking": self.checking.is_set(), "preflight": self.verified, "mock": self.mock}
 
     def close(self) -> None:
+        """The streams stopped and every camera released, for good: nothing opens one again."""
         with self._streams_lock:
+            self.closed = True
             streams, self.streams = list(self.streams.values()), {}
         for s in streams:                        # first: a stream asking for a frame would reopen the cameras
             s.close()
