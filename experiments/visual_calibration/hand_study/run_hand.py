@@ -485,12 +485,16 @@ def progress(run: Path) -> dict:
             "photos": last_photos(run, spec), "drift": drift(run, spec)}
 
 
+_SOLVED: dict[str, tuple[float, float | None]] = {}    # a solved pose's (t0, rms_px; None: suspect): read once
+
+
 def drift(run: Path, spec: dict | None = None) -> dict | None:
     """How the run's fit residual (each solved pose's est.json rms_px, in the order the poses were
     taken) moves while it runs: `baseline_px` the median of its first DRIFT_POSES good poses
     (hardstops.good), `current_px` the median of the last DRIFT_POSES solved; suspect poses left
     out. `warning` (rig_check.drift_warning) is None while the thresholds are off; it is never
-    acted on: the run is not stopped or slowed. None before a pose is solved."""
+    acted on: the run is not stopped or slowed. None before a pose is solved. A pose's est.json and
+    meta.json are read once it is solved (the console polls this every few seconds)."""
     from hand_study.hardstops import RMS_MAX_PX
     from visual_calibration.rig_check import DRIFT_POSES, drift_warning
     spec = night_files(run)[0] if spec is None else spec
@@ -499,9 +503,15 @@ def drift(run: Path, spec: dict | None = None) -> dict | None:
         if not st.get("session"):
             continue
         for d in Path(st["session"]).glob("configs/*"):
-            est, meta = read_json(d / "est.json"), read_json(d / "meta.json")
-            if est.get("rms_px") is not None and not est.get("suspect"):
-                poses.append((float(meta.get("t0") or 0.0), str(d), float(est["rms_px"])))
+            if str(d) not in _SOLVED:
+                est = read_json(d / "est.json")
+                if est.get("rms_px") is None:
+                    continue                      # not solved yet (or est.json half written): next poll
+                t0 = float(read_json(d / "meta.json").get("t0") or 0.0)
+                _SOLVED[str(d)] = (t0, None if est.get("suspect") else float(est["rms_px"]))
+            t0, rms = _SOLVED[str(d)]
+            if rms is not None:
+                poses.append((t0, str(d), rms))
     if not poses:
         return None
     rms = [p[2] for p in sorted(poses)]

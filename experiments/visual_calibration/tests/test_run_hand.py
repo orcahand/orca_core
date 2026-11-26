@@ -1,5 +1,6 @@
 """A hand measured on the rig: the run plans over the ranges the hand has, from a copy of its model."""
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -133,6 +134,11 @@ def test_the_fit_residual_is_followed_over_the_run_warn_only(monkeypatch):
     assert (d["baseline_px"], d["current_px"], d["ratio"], d["warning"]) == (8.2, 12.5, 1.52, None)
     monkeypatch.setattr(rig_check, "THRESHOLDS_ON", True)              # once the owner sets them
     assert "8.2 px to 12.5 px" in run_hand.drift(run)["warning"]
+    reads = []
+    real = run_hand.read_json
+    monkeypatch.setattr(run_hand, "read_json", lambda p: reads.append(Path(p).name) or real(p))
+    run_hand.drift(run)
+    assert reads == ["t.json", "t.state.json", "est.json"]           # only the pose still unsolved (p1)
 
 
 def test_a_run_ends_itself_when_the_console_is_gone(tmp_path):
