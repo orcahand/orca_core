@@ -538,10 +538,30 @@ class TestWritingTheBoard:
                                       source=self.RIG_RANGES["source"],
                                       measured_at=self.RIG_RANGES["measured_at"],
                                       joint_ids=hand.config.joint_ids)
-        assert board_push.push_for_hand(hand).written
+        assert board_push.push_for_hand(hand, with_file_ranges=True).written
         sent = board_store.unpack((firmware / "sent.bin").read_bytes())
         assert sent.joint_ranges == self.RIG_RANGES
         assert "joint_ranges" not in sent.calibration
+
+    def test_a_calibration_push_keeps_the_board_s_ranges_whatever_the_file_holds(
+            self, connect, config, firmware, board, capsys):
+        """scripts/calibrate.py (cli.push_calibration_to_board) writes the calibration only: the
+        file's ranges reach the board only through the rig console's guarded write."""
+        from orca_core.utils import cli
+
+        hand = self.calibrated(connect, config)
+        board.store = pack({}, identity=BoardIdentity(side="right", serial="ser-0000"),
+                           sequence=6, joint_ranges=self.RIG_RANGES)
+        hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
+                                      source="a failed run", measured_at="2026-11-22T00:00:00Z",
+                                      joint_ids=hand.config.joint_ids)
+        assert cli.push_calibration_to_board(hand) is True
+        sent = board_store.unpack((firmware / "sent.bin").read_bytes())
+        assert sent.joint_ranges == self.RIG_RANGES, "the board's ranges, not the file's"
+        assert sent.calibration["motor_limits"] == read_yaml(hand.config.calibration_path)["motor_limits"]
+        assert board_push.push_for_hand(hand).written
+        assert board_store.unpack((firmware / "sent.bin").read_bytes()).joint_ranges == self.RIG_RANGES
+        assert "also written to the hand's own board" in capsys.readouterr().out
 
     def test_a_recalibration_keeps_the_ranges_the_board_holds(self, connect, config, firmware,
                                                               board):
@@ -581,7 +601,7 @@ class TestWritingTheBoard:
         hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
                                       source="camera rig, run3", measured_at=measured_at,
                                       joint_ids=hand.config.joint_ids)
-        assert board_push.push_for_hand(hand).written
+        assert board_push.push_for_hand(hand, with_file_ranges=True).written
         sent = board_store.unpack((firmware / "sent.bin").read_bytes())
         assert sent.joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}
         assert sent.joint_ranges["source"] == "camera rig, run3"
@@ -595,7 +615,7 @@ class TestWritingTheBoard:
         hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
                                       source="camera rig, run1", measured_at="2026-11-19T00:00:00Z",
                                       joint_ids=hand.config.joint_ids)
-        result = board_push.push_for_hand(hand)
+        result = board_push.push_for_hand(hand, with_file_ranges=True)
         assert not result.written
         assert "2026-11-20T09:30:00Z" in result.reason and "2026-11-19T00:00:00Z" in result.reason
         assert not (firmware / "tool.log").exists()
@@ -611,9 +631,9 @@ class TestWritingTheBoard:
         hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
                                       source="camera rig, run1", measured_at="2026-11-19T00:00:00Z",
                                       joint_ids=hand.config.joint_ids)
-        refused = board_push.push_for_hand(hand)
+        refused = board_push.push_for_hand(hand, with_file_ranges=True)
         assert not refused.written and refused.newer_on_board == "2026-11-20T09:30:00Z"
-        result = board_push.push_for_hand(hand, replace_newer=True)
+        result = board_push.push_for_hand(hand, replace_newer=True, with_file_ranges=True)
         assert result.written and result.newer_on_board == "2026-11-20T09:30:00Z"
         sent = board_store.unpack((firmware / "sent.bin").read_bytes())
         assert sent.joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}
@@ -626,7 +646,7 @@ class TestWritingTheBoard:
         hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
                                       source="camera rig", measured_at="2026-11-19T00:00:00Z",
                                       joint_ids=hand.config.joint_ids)
-        result = board_push.push_for_hand(hand, replace_newer=True)
+        result = board_push.push_for_hand(hand, replace_newer=True, with_file_ranges=True)
         assert result.written and result.newer_on_board is None
 
     @pytest.mark.parametrize("board_at, file_at, newer", [

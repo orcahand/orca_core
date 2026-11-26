@@ -247,7 +247,9 @@ def push_calibration_to_board(hand) -> bool:
     Call once the hand has released its port, after a successful run on a real
     hand. Needs an orca_firmware checkout (``ORCA_FIRMWARE_REPO``, or beside
     orca_core); without one, or on a hand with no board, nothing is written and
-    the run is still complete: the hand's folder holds its calibration.
+    the run is still complete: the hand's folder holds its calibration. The
+    board keeps the joint ranges it holds: only the rig console writes measured
+    ranges, after a successful measurement.
     """
     from ..board_push import push_for_hand
 

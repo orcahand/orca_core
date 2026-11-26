@@ -14,13 +14,15 @@ orca_firmware. That repo ships with neither orca_core nor a hand, so this is
 best-effort by design -- on a computer without it nothing is written and the
 hand's calibration stays where it always is, in the hand's folder.
 
-Only scripts/calibrate.py pushes, after a successful run on a real hand.
+scripts/calibrate.py pushes after a successful run on a real hand, and the rig
+console's board write after a successful measurement of the hand.
 
 The identity on the board is carried into every write. It lives in the same
 store as the calibration, so a blob packed without it would make the board
 forget which hand it is. So are joint ranges measured on the hand (section 16):
-the hand's ``joint_ranges.yaml`` when it has one, else what the board already
-holds, so a recalibration never erases ranges measured elsewhere.
+what the board already holds, so a recalibration never erases ranges measured
+elsewhere; only the rig console's guarded write (``with_file_ranges``) puts the
+hand's ``joint_ranges.yaml`` in their place.
 """
 
 import logging
@@ -273,15 +275,18 @@ def _newer_on_board(on_board: Optional[Mapping[str, Any]],
             "the newer ranges are kept")
 
 
-def push_for_hand(hand, replace_newer: bool = False) -> PushResult:
+def push_for_hand(hand, replace_newer: bool = False, with_file_ranges: bool = False) -> PushResult:
     """Write what this hand's calibration file says onto this hand's board.
 
     Skipped, not failed, when there is nothing to write to: a hand on a plain
     adapter has no board. Call it once the hand has released its port. The
     board copy carries the measurements, stamp and fingerprints, plus the
-    ratios in force for readers that still expect them, and the ranges in the
-    hand's ``joint_ranges.yaml`` (without one, the board keeps the ranges it has;
-    see :func:`push` for when a push is refused instead, and ``replace_newer``).
+    ratios in force for readers that still expect them, and the joint ranges the
+    board holds, unchanged. ``with_file_ranges`` puts the ranges in the hand's
+    ``joint_ranges.yaml`` there instead (without one, the board keeps its own):
+    only for the rig console's write, which checked that they are what a
+    successful measurement of this hand recorded. See :func:`push` for when a
+    push is refused, and ``replace_newer``.
     """
     if not hand.board_hand_id:
         return PushResult(False, "this hand has no board to keep a calibration on")
@@ -295,7 +300,7 @@ def push_for_hand(hand, replace_newer: bool = False) -> PushResult:
     document = dict(document)
     document["joint_to_motor_ratios"] = dict(hand.calibration.joint_to_motor_ratios_dict)
     ranges = (hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)
-              if hand.hand_dir else {})
+              if with_file_ranges and hand.hand_dir else {})
     result = push(hand.hand_id, port, document, joint_ranges=ranges or None,
                   replace_newer=replace_newer)
     if result.written:
