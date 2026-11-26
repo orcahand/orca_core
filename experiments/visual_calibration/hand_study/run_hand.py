@@ -7,10 +7,13 @@ joint_ranges.yaml in its folder (in force at its next connect).
 
     python -m hand_study.run_hand [--hand-id ID] [--tag TAG] [--workers 2] [--limit N] [--dry]
     python -m hand_study.run_hand --resume RUN_FOLDER [--workers 2]     # go on where it stopped
+    python -m hand_study.run_hand --check [RUN_FOLDER]                  # the ~5 min camera check after it
 
 A measurement succeeded (`outcome`) when its night finished every step (not stopped, no error, not
 cut by its deadline) and its fit recorded at least one joint's range; it exits 0 only then. Only
-such a run's ranges may go onto the hand's board (`ranges_run`).
+such a run's ranges may go onto the hand's board (`ranges_run`). The check (night_check, a run
+folder of its own naming the measurement it checks) photographs a few poses with the ranges in
+force once the hand reconnected, and fails only when too few of them are solved well.
 
 The hand is the one connected to orca-ui (/api/hand/info), or --hand-id, a hand with a folder in
 orca_core's hand store on this computer (preflight then checks it is the one connected). The
@@ -41,6 +44,7 @@ from visual_calibration.rig_config import RigConfig
 
 HERE = Path(__file__).parents[1]
 MEASURE = "night_quick"     # run.yaml protocol of a measurement
+CHECK = "night_check"       # of the camera check after one
 
 
 def the_hand(hand_id: str | None) -> tuple[str, str, dict[str, list[float]]]:
@@ -133,15 +137,27 @@ def watch_workers(procs: list[subprocess.Popen], logs: list[Path], path: Path) -
 
 
 def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, motors: str, hours: float,
-         limit: int | None, dry: bool) -> tuple[Path, bool]:
+         limit: int | None, dry: bool, check: Path | bool | None = None) -> tuple[Path, bool]:
+    """A new run of the hand: a measurement, or with `check` the camera check of the measurement
+    run `check` (True: the hand's newest successful one on this rig)."""
     hand, model, roms = the_hand(hand_id)
-    run = paths.new_run(the_rig(), hand, protocol=MEASURE, model=model)
+    of = None
+    if check:
+        of = Path(check).expanduser().absolute() if check is not True else latest_successful(hand)
+        if of is None:
+            raise SystemExit(f"no successful measurement of {hand} on this rig to check: measure it first")
+        if paths.run_info(of).get("hand") != hand:
+            raise SystemExit(f"{of} is not a measurement of {hand}")
+    run = paths.new_run(the_rig(), hand, protocol=CHECK if of else MEASURE, model=model,
+                        **({"check_of": str(of)} if of else {}))
     tag = tag or f"{hand}-{run.name}"
     write_yaml_atomic(run / paths.RUN_FILE, {**paths.run_info(run), "tag": tag})
     cfg = run_config(run, model, roms)
     env = run_env(run, cfg)
-    subprocess.run([sys.executable, "-m", "hand_study.night_quick", tag, "--run", "q" + run.name, "--bench",
-                    str(cfg.parent), "--hand", hand, "--motors", motors], cwd=HERE, env=env, check=True)
+    plan = (["hand_study.night_check", tag, "--run", "c" + run.name, "--of", str(of)] if of
+            else ["hand_study.night_quick", tag, "--run", "q" + run.name])
+    subprocess.run([sys.executable, "-m", *plan, "--bench", str(cfg.parent), "--hand", hand, "--motors", motors],
+                   cwd=HERE, env=env, check=True)
     spec_path = run / "night" / f"{tag}.json"
     spec = json.loads(spec_path.read_text())
     if limit:                                   # a dry run: a few poses per block
@@ -158,7 +174,7 @@ def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, mot
 
 def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, bool]:
     """Run (or resume) the run's night with its solve workers; then say what came of it. True when the
-    run succeeded (`outcome`) and the night exited 0."""
+    run succeeded: a measurement's `outcome`, a check's `check_outcome` (and the night's exit code)."""
     info = paths.run_info(run)
     tag = info["tag"]
     env = {**run_env(run, run / "bench" / info["model"] / "config.yaml"), "STUDY_SEGMENTER": segmenter}
@@ -181,15 +197,23 @@ def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, boo
             p.send_signal(signal.SIGTERM)
     state = read_json(run / "night" / f"{tag}.state.json")
     print(f"night {state.get('state')}" + (f": {state.get('error')}" if state.get("error") else ""))
-    out = read_json(run / "proposed" / "hardstops.json")
-    if out.get("joint_ranges"):
-        from hand_study.hardstops import ranges_summary
-        print(ranges_summary(out["joint_ranges"]))
+    if is_check(run):
+        res = check_results(run) or {}
+        a, m = (res.get("accuracy") or {}).get("all") or {}, (res.get("measured_after") or {}).get("all") or {}
+        if res:
+            print(f"check: {res['n']} of {res['poses']} poses solved well; rms {a.get('rms')} deg, max {a.get('max')} "
+                  f"deg; the measurement's own check after: rms {m.get('rms')}, max {m.get('max')}")
+        o = check_outcome(run)
     else:
-        print("joint ranges: none recorded")
-    o = outcome(run)
-    if o["missing"]:
-        print(f"NOT MEASURED (they keep the range in force before): {', '.join(o['missing'])}")
+        out = read_json(run / "proposed" / "hardstops.json")
+        if out.get("joint_ranges"):
+            from hand_study.hardstops import ranges_summary
+            print(ranges_summary(out["joint_ranges"]))
+        else:
+            print("joint ranges: none recorded")
+        o = outcome(run)
+        if o["missing"]:
+            print(f"NOT MEASURED (they keep the range in force before): {', '.join(o['missing'])}")
     complete = night.returncode == 0 and o["successful"]
     print("successful" if complete else f"NOT successful: {o['why'] or f'the night exited with {night.returncode}'}")
     if not complete:
@@ -206,7 +230,8 @@ read_json = paths.read_json
 
 STEP_LABELS = {"preflight": "preflight", "snapshot": "calibration snapshot", "N00-baseline": "baseline pose",
                "mount": "mount fit", "N07-short": "short block", "N08-V": "validation check",
-               "ranges": "joint ranges fit", "accuracy": "accuracy check"}
+               "ranges": "joint ranges fit", "accuracy": "accuracy check", "C01-check": "check poses",
+               "check": "check accuracy"}
 
 
 def runs_dir(hand_id: str, rig_id: str | None = None) -> Path:
@@ -214,18 +239,27 @@ def runs_dir(hand_id: str, rig_id: str | None = None) -> Path:
     return Path(the_rig(rig_id).own_file("runs")) / hand_store.hand_dir(hand_id).name
 
 
-def latest_run(hand_id: str, with_results: bool = False, rig_id: str | None = None) -> Path | None:
-    """The hand's newest run folder on this rig (with_results: the newest with a fit), or None."""
+def is_check(run: Path) -> bool:
+    """Whether a run folder is a camera check (night_check), not a measurement."""
+    return paths.run_info(run).get("protocol") == CHECK
+
+
+def latest_run(hand_id: str, with_results: bool = False, rig_id: str | None = None,
+               check: bool = False) -> Path | None:
+    """The hand's newest measurement on this rig (with_results: the newest with a fit), or with
+    `check` its newest camera check (with_results: one that computed its accuracy), or None."""
     root = runs_dir(hand_id, rig_id)
     runs = sorted((d for d in root.iterdir() if (d / paths.RUN_FILE).exists()), reverse=True) if root.is_dir() else []
-    return next((d for d in runs if not with_results or (d / "proposed" / "hardstops.json").exists()), None)
+    result = "check.json" if check else "hardstops.json"
+    return next((d for d in runs if is_check(d) == check
+                 and (not with_results or (d / "proposed" / result).exists())), None)
 
 
 def latest_successful(hand_id: str, rig_id: str | None = None) -> Path | None:
     """The hand's newest successful measurement on this rig (`outcome`), or None."""
     root = runs_dir(hand_id, rig_id)
     runs = sorted((d for d in root.iterdir() if (d / paths.RUN_FILE).exists()), reverse=True) if root.is_dir() else []
-    return next((d for d in runs if outcome(d)["successful"]), None)
+    return next((d for d in runs if not is_check(d) and outcome(d)["successful"]), None)
 
 
 def night_files(run: Path) -> tuple[dict, dict]:
@@ -265,6 +299,29 @@ def outcome(run: Path) -> dict:
     why = _finished(state) or (None if rec.get("path") else
                                "no joint passed the fit's coverage check: no range was recorded")
     return {"successful": why is None, "why": why, "recorded": recorded, "missing": missing}
+
+
+def check_outcome(run: Path) -> dict:
+    """Whether a camera check succeeded: its night finished and enough of its poses were solved
+    well (night_check.CHECK_MIN_SOLVED); `why` it did not. No accuracy pass mark yet."""
+    _, state = night_files(run)
+    res = read_json(run / "proposed" / "check.json")
+    why = (f"the check solved only {res['n']} of its {res['poses']} poses well (needs {res['min_solved']}): "
+           "it cannot tell how the ranges do") if res and not res.get("ok") else _finished(state)
+    if why is None and not res:
+        why = "the check ended without computing its accuracy"
+    return {"successful": why is None, "why": why}
+
+
+def check_results(run: Path) -> dict | None:
+    """A camera check's numbers (quick.in_force: per joint and overall RMS / max with the ranges in
+    force, beside the measurement's own check after), with the run it checked; None before its
+    check step ran."""
+    res = read_json(run / "proposed" / "check.json")
+    if not res:
+        return None
+    info = paths.run_info(run)
+    return {**res, "check": str(run), "of": info.get("check_of") or res.get("of"), "started": info.get("started")}
 
 
 SOURCE = re.compile(r"camera rig (?P<rig>[^,\s]+), run (?P<run>[^,\s]+)")   # hardstops.measured_by
@@ -321,6 +378,7 @@ def progress(run: Path) -> dict:
         steps.append(item)
     return {"run": str(run), "tag": spec.get("tag"), "state": state.get("state") or ("planned" if spec else "starting"),
             "error": state.get("error"), "cut_short": state.get("cut_short"), "step": current, "steps": steps,
+            "check": is_check(run),
             "recorded": bool((read_json(run / "proposed" / "hardstops.json").get("joint_ranges") or {}).get("path")),
             "workers": read_json(run / "night" / "workers.json") or [],
             "eta_s": round(left_s) if spec and state.get("state") not in ("done", "aborted") else None,
@@ -374,10 +432,13 @@ if __name__ == "__main__":
     p.add_argument("--limit", type=int, help="dry run: poses per block")
     p.add_argument("--dry", action="store_true", help="build the run and list its steps; nothing moves")
     p.add_argument("--resume", type=Path, help="a run folder: go on where its night stopped")
+    p.add_argument("--check", nargs="?", const=True, type=Path, metavar="RUN_FOLDER",
+                   help="the ~5 min camera check of a measurement with the ranges in force (default: the "
+                        "hand's newest successful one on this rig)")
     a = p.parse_args()
     watch_console()
     if a.resume:
         _, complete = go(a.resume.expanduser().absolute(), a.workers, a.segmenter, a.hours)
     else:
-        _, complete = main(a.hand_id, a.tag, a.workers, a.segmenter, a.motors, a.hours, a.limit, a.dry)
+        _, complete = main(a.hand_id, a.tag, a.workers, a.segmenter, a.motors, a.hours, a.limit, a.dry, a.check)
     sys.exit(0 if complete else 1)

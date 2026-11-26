@@ -544,6 +544,29 @@ class Night:
         self.log(f"accuracy on {res['n']} validation poses: rms {a.get('rms')} -> {b.get('rms')} deg, "
                  f"max {a.get('max')} -> {b.get('max')} deg")
 
+    def check(self, step: dict) -> None:
+        """The short check after a measurement (night_check): the accuracy on its few poses with the
+        ranges in force now (quick.in_force), as proposed/check.json beside the measured run's own;
+        too few poses solved well ends the night: the check could not tell anything."""
+        from hand_study import hardstops, night_check, quick
+        val = Path(step["from"])
+        self.wait_for_solves([val], "check")
+        of = Path(step["of"]) if step.get("of") else None
+        measured = paths.read_json(of / "proposed" / "accuracy.json") if of else {}
+        if of and measured:
+            measured["stops"] = (paths.read_json(of / "proposed" / "hardstops.json") or {}).get("stops") or {}
+        res = quick.in_force(val, step["run"], night_check.CHECK_MIN_SOLVED, measured or None)
+        res["of"] = str(of) if of else None
+        hardstops.OUT.mkdir(parents=True, exist_ok=True)
+        paths.write_json(hardstops.OUT / "check.json", res)
+        a, m = res["accuracy"]["all"] or {}, (res["measured_after"] or {}).get("all") or {}
+        self.log(f"check on {res['n']} of {res['poses']} poses solved well: rms {a.get('rms')} deg, max {a.get('max')} "
+                 f"deg (the measurement's check after: rms {m.get('rms')}, max {m.get('max')})"
+                 + (f"; in force otherwise than measured: {', '.join(res['differs'])}" if res["differs"] else ""))
+        if not res["ok"]:
+            raise Abort(f"the check solved only {res['n']} of its {res['poses']} poses well (needs "
+                        f"{res['min_solved']}): it cannot tell how the ranges do")
+
     def refit(self, step: dict) -> None:
         """The hand's own hard stops from the short block (hardstops.fit), written into its
         config.yaml (joint_roms only; the old one kept as config.<backup>.yaml), orca-ui restarted."""

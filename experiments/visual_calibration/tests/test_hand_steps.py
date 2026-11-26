@@ -1,12 +1,12 @@
 """The hand steps after a measurement, each on its own: whether a run succeeded, which ranges may go
-onto the board."""
+onto the board, the camera check after the write."""
 import json
 
 import pytest
 from orca_core import hand_store
 from orca_core.utils.utils import read_yaml
 
-from hand_study import paths, run_hand
+from hand_study import night, night_check, paths, quick, run_hand
 from visual_calibration.rig_config import RigConfig
 
 HAND = "ser-0001"
@@ -16,7 +16,7 @@ STOPS = {"index_mcp": {**FIT, "old": [-20.0, 100.0], "new": [-15.0, 95.0], "iden
          "thumb_dip": {**FIT, "old": [0.0, 90.0], "new": [0.0, 90.0], "identifiable": False, "uncalibrated": True}}
 
 
-def measured(state: dict | None = None, recorded=("index_mcp",), protocol="night_quick") -> "paths.Path":
+def measured(state: dict | None = None, recorded=("index_mcp",), protocol=run_hand.MEASURE) -> "paths.Path":
     """A measurement run of HAND on the rig, its night ended as `state`, its fit recording `recorded`."""
     run = paths.new_run(RigConfig.load(), HAND, protocol=protocol, tag="t")
     (run / "night").mkdir()
@@ -42,9 +42,12 @@ def test_a_run_succeeds_only_when_it_finished_and_recorded_a_joint():
     assert not o["successful"] and "no joint passed" in o["why"] and len(o["missing"]) == 3
 
 
-def test_the_newest_successful_measurement():
+def test_checks_are_not_measurements():
     first = measured()
     measured({"state": "aborted", "error": "x", "done": {}})
+    check = measured(protocol=run_hand.CHECK)
+    assert run_hand.is_check(check) and not run_hand.is_check(first)
+    assert run_hand.latest_run(HAND) != check and run_hand.latest_run(HAND, check=True) == check
     assert run_hand.latest_successful(HAND) == first, "the newer measurement failed"
     assert run_hand.results(first)["outcome"]["successful"]
 
@@ -73,3 +76,123 @@ def test_only_a_successful_run_s_ranges_may_go_onto_the_board():
     gone = ranges_file(run, source=f"camera rig {paths.run_info(run)['rig']}, run 20200101-000000, sessions x")
     assert "is not on this computer" in run_hand.ranges_run(HAND, gone)[1]
     assert "is not on this computer" in run_hand.ranges_run("ser-0002", ranges_file(run))[1], "another hand's run"
+
+
+def test_the_check_is_the_start_of_the_validation_set_and_needs_most_of_it_solved():
+    assert night_check.CHECK_POSES in range(5, 9) and night_check.CHECK_MIN_SOLVED <= night_check.CHECK_POSES
+
+
+def rows(n_good: int, n_bad: int = 0) -> list[dict]:
+    good = [{"id": f"p{k}", "rms_px": 3.0, "motor": {"index_mcp": 0.5}, "measured": {"index_mcp": 41.0}, "split": {}}
+            for k in range(n_good)]
+    return good + [{"id": f"b{k}", "rms_px": 50.0, "motor": {"index_mcp": 0.5}, "measured": {"index_mcp": 0.0},
+                    "split": {}} for k in range(n_bad)]
+
+
+class InForce:
+    """hardstops.Linear of the archived calibration, with the ranges in force."""
+    rom = {"index_mcp": (-15.0, 95.0), "wrist": (-30.0, 30.0)}
+
+    def __init__(self, run, rom=None):
+        pass
+
+    def joint(self, j, m):
+        return 40.0
+
+
+def test_the_check_accuracy_is_with_the_ranges_in_force(tmp_path, monkeypatch):
+    from hand_study import analysis, hardstops
+    monkeypatch.setattr(hardstops, "Linear", InForce)
+    monkeypatch.setattr(hardstops, "accuracy", lambda R, predict: {"all": {"rms": 1.0, "max": 1.0, "n": len(R)}})
+    val = tmp_path / "C01-check"
+    for k in range(6):
+        (val / "configs" / f"p{k}").mkdir(parents=True)
+        (val / "configs" / f"p{k}" / "meta.json").write_text("{}")
+    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(4, 1))
+    measured_check = {"after": {"all": {"rms": 2.0, "max": 5.0}}, "recorded": ["index_mcp", "wrist"],
+                      "stops": {"index_mcp": {"new": [-15.0, 95.0]}, "wrist": {"new": [-28.0, 33.0]}}}
+    res = quick.in_force(val, "c1", 4, measured_check)
+    assert (res["n"], res["n_all"], res["poses"], res["ok"]) == (4, 5, 6, True)
+    assert res["accuracy"]["all"]["n"] == 4 and res["measured_after"] == measured_check["after"]
+    assert res["differs"] == ["wrist"], "in force otherwise than measured: not reconnected"
+    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(3, 3))
+    assert not quick.in_force(val, "c1", 4)["ok"]
+
+
+def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_path, monkeypatch):
+    from hand_study import hardstops
+    of = measured()
+    (of / "proposed" / "accuracy.json").write_text(json.dumps({"after": {"all": {"rms": 2.0}}, "recorded": ["index_mcp"]}))
+    monkeypatch.setattr(hardstops, "OUT", tmp_path / "proposed")
+    seen = {}
+
+    def in_force(val, run, min_solved, m):
+        seen.update(val=val, run=run, min_solved=min_solved, measured=m)
+        return {"n": n, "n_all": n, "poses": 6, "min_solved": min_solved, "ok": n >= min_solved,
+                "accuracy": {"all": {"rms": 1.5, "max": 3.0}}, "measured_after": m["after"], "differs": []}
+    monkeypatch.setattr(quick, "in_force", in_force)
+    n_ = night.Night.__new__(night.Night)
+    n_.log = lambda msg: None
+    n_.wait_for_solves = lambda sessions, what: None
+    step = {"name": "check", "kind": "check", "run": "c1", "of": str(of), "from": str(tmp_path / "C01-check")}
+    n = 5
+    n_.check(step)
+    res = json.loads((tmp_path / "proposed" / "check.json").read_text())
+    assert res["ok"] and res["of"] == str(of) and seen["min_solved"] == night_check.CHECK_MIN_SOLVED
+    assert seen["measured"]["stops"] == STOPS, "the measured stops, to tell what is in force"
+    n = 2
+    with pytest.raises(night.Abort, match="solved only 2 of its 6 poses well"):
+        n_.check(step)
+    assert not json.loads((tmp_path / "proposed" / "check.json").read_text())["ok"], "written before it fails"
+
+
+def test_a_check_succeeds_when_it_finished_with_enough_poses_solved():
+    of = measured()
+    check = paths.new_run(RigConfig.load(), HAND, protocol=run_hand.CHECK, tag="c", check_of=str(of))
+    (check / "night").mkdir()
+    (check / "night" / "c.json").write_text(json.dumps({"tag": "c", "steps": []}))
+    (check / "night" / "c.state.json").write_text(json.dumps({"state": "running", "done": {}}))
+    assert run_hand.check_outcome(check)["why"] == "the run did not finish: it was stopped, or is still running"
+    (check / "night" / "c.state.json").write_text(json.dumps({"state": "done", "done": {}}))
+    assert run_hand.check_outcome(check)["why"] == "the check ended without computing its accuracy"
+    assert run_hand.check_results(check) is None
+    (check / "proposed").mkdir()
+    res = {"n": 5, "n_all": 5, "poses": 6, "min_solved": 4, "ok": True, "accuracy": {}, "measured_after": None}
+    (check / "proposed" / "check.json").write_text(json.dumps(res))
+    assert run_hand.check_outcome(check) == {"successful": True, "why": None}
+    assert run_hand.check_results(check)["of"] == str(of) and run_hand.check_results(check)["check"] == str(check)
+    (check / "proposed" / "check.json").write_text(json.dumps({**res, "n": 3, "ok": False}))
+    (check / "night" / "c.state.json").write_text(json.dumps({"state": "aborted", "error": "Abort(..)", "done": {}}))
+    assert "solved only 3 of its 6 poses well (needs 4)" in run_hand.check_outcome(check)["why"]
+    assert run_hand.progress(check)["check"] and not run_hand.progress(of)["check"]
+
+
+def test_a_check_of_a_hand_with_no_successful_measurement_is_refused(monkeypatch):
+    monkeypatch.setattr(run_hand, "the_hand", lambda hand_id: (HAND, "orcahand-right", {}))
+    measured({"state": "aborted", "error": "x", "done": {}})
+    with pytest.raises(SystemExit, match="no successful measurement of ser-0001"):
+        run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=True)
+    other = paths.new_run(RigConfig.load(), "ser-0002", protocol=run_hand.MEASURE)
+    with pytest.raises(SystemExit, match="is not a measurement of ser-0001"):
+        run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=other)
+
+
+def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
+    """run_hand --check --dry: a run folder of its own naming the measurement, its steps listed."""
+    import yaml
+    from visual_calibration.hand_model import description_root
+    if description_root() is None:
+        pytest.skip("the run plans need orcahand_description (ORCAHAND_DESCRIPTION)")
+    folder = hand_store.hand_dir(HAND)
+    folder.mkdir(parents=True)
+    (folder / "hand.yaml").write_text(yaml.safe_dump({"schema": 1, "id": HAND, "model": "orcahand-right"}))
+    of = measured()
+    run, listed = run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=True)
+    assert listed and run != of and run_hand.is_check(run) and paths.run_info(run)["check_of"] == str(of)
+    spec, _ = run_hand.night_files(run)
+    assert [s["name"] for s in spec["steps"]] == ["preflight", "snapshot", "N00-baseline", "mount", "C01-check", "check"]
+    block = next(s for s in spec["steps"] if s["name"] == "C01-check")
+    plan = json.loads((paths.Path(block["session"]) / "plan.json").read_text())
+    assert block["poses"] == night_check.CHECK_POSES and [c["id"] for c in plan["configs"]][0] == "v-open-a"
+    assert plan["mount"] == "pending" and spec["steps"][-1]["of"] == str(of)
+    assert sum(s["minutes"] for s in spec["steps"]) <= 10

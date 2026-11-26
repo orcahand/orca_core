@@ -55,6 +55,28 @@ def check(val: Path, run: str, stops: dict[str, dict], recorded: list[str] | Non
             "after": hardstops.accuracy(V, lambda r, j: after.joint(j, r["motor"][j]))}
 
 
+def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None) -> dict:
+    """The hand's accuracy on the check block `val` (true minus predicted, deg) with the ranges in
+    force when calibration `run` was archived: after a measurement, the ones it recorded (and wrote
+    to the board). `n` of the `poses` taken were solved well (`n_all` solved at all, as quick.check
+    counts); `ok`: at least `min_solved` were, else the check cannot
+    tell anything. `measured`: the measurement's quick.check, whose `after` accuracy is shown
+    beside; `differs`: the joints it recorded whose range in force here is not the one it measured
+    (the hand was not reconnected, or its file changed since)."""
+    V_all = analysis.rows([val])
+    V = hardstops.good(V_all)
+    now = hardstops.Linear(run)
+    out = {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "min_solved": min_solved,
+           "poses": len(list(val.glob("configs/*/meta.json"))),
+           "ok": len(V) >= min_solved, "accuracy": hardstops.accuracy(V, lambda r, j: now.joint(j, r["motor"][j])),
+           "measured_after": (measured or {}).get("after"), "differs": []}
+    if measured:
+        stops = measured.get("stops") or {}
+        out["differs"] = sorted(j for j in measured.get("recorded") or [] if j in stops and j in now.rom
+                                and not np.allclose(now.rom[j], stops[j]["new"], atol=0.05))
+    return out
+
+
 def main(short: Path, val: Path, run: str, extra_roms: dict[str, Path], drop: list[str]) -> dict:
     S_all = analysis.rows([short])
     s_ex = list(analysis.EXCLUDED)
