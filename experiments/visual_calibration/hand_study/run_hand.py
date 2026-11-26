@@ -249,20 +249,22 @@ def record_end(run: Path, why: str | None) -> None:
 def finish(run: Path, returncode: int | None) -> dict:
     """Say once, at the run's end, whether it succeeded: its files say so (a measurement's night
     finished every step and its fit recorded a joint; a check solved enough poses) and its night
-    exited 0 (`returncode`). A measurement that succeeded has its staged ranges made the hand's
-    joint_ranges.yaml (hardstops.promote_ranges) first; then run.yaml records the verdict (`record_end`),
-    which `outcome` and `check_outcome` require. Returns that outcome."""
+    exited 0 (`returncode`). run.yaml records the verdict first (`record_end`, which `outcome` and
+    `check_outcome` require); then a measurement that succeeded has its staged ranges made the hand's
+    joint_ranges.yaml (hardstops.promote_ranges), and when that fails its verdict is rewritten as not
+    successful, saying why: the hand's file never holds a run's ranges without a verdict saying so.
+    Returns that outcome."""
     check = is_check(run)
     why = (_check_files if check else _measurement_files)(run)["why"]
     if why is None and returncode != 0:
         why = f"the night exited with {returncode}"
+    record_end(run, why)
     if why is None and not check:
         from hand_study import hardstops
         try:
             hardstops.promote_ranges(run, paths.run_info(run)["hand"])
         except Exception as e:                  # the run's ranges are not the hand's: not successful
-            why = f"its ranges could not be made the hand's ({type(e).__name__}: {e})"
-    record_end(run, why)
+            record_end(run, f"its ranges could not be made the hand's ({type(e).__name__}: {e})")
     return check_outcome(run) if check else outcome(run)
 
 

@@ -60,7 +60,8 @@ console hides "Write to board", and everything else works.
   board, Check with the cameras. While a run is active, the rig controls it doesn't use answer 409.
 - **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline, its night
   exited 0) and at least one joint passed the fit's coverage check (`MIN_SPAN`). `run_hand.finish`
-  decides it once, at the run's end, and records it in the run's `run.yaml` (`successful`, `why`);
+  decides it once, at the run's end, and records it in the run's `run.yaml` (`successful`, `why`)
+  before the run's ranges become the hand's (a failure to make them so rewrites it as not successful);
   everything else (the command line, the console, Write to board, the check) reads that. A run without
   a verdict is still running while its `run_hand` process (`runner_pid`) lives, killed before its verdict
   once it is gone, or, naming no process, "measured before verdicts were recorded: measure again" (its

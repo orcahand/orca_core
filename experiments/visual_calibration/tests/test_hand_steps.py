@@ -120,6 +120,21 @@ def test_a_failed_run_leaves_the_hand_s_ranges_and_a_successful_one_makes_its_ow
     assert run_hand.ranges_run(HAND, read_yaml(now)) == (run, None), "the source names the run: writable"
 
 
+def test_a_run_s_verdict_is_recorded_before_its_ranges_are_the_hand_s_and_undone_when_they_cannot_be(monkeypatch):
+    from hand_study import hardstops
+    seen = []
+
+    def promote(run, hand_id):
+        seen.append(paths.run_info(run).get("successful"))
+        raise OSError("disk full")
+    monkeypatch.setattr(hardstops, "promote_ranges", promote)
+    run = measured()
+    assert seen == [True], "the verdict was in run.yaml before the hand's file was touched"
+    o = run_hand.outcome(run)
+    assert not o["successful"] and o["why"] == "its ranges could not be made the hand's (OSError: disk full)"
+    assert paths.run_info(run)["successful"] is False and run_hand.latest_successful(HAND) is None
+
+
 def test_checks_are_not_measurements():
     first = measured()
     measured({"state": "aborted", "error": "x", "done": {}})
