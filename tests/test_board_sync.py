@@ -278,6 +278,14 @@ class TestNewestChosenWins:
         assert again.units_info["motor"]["in_force"] == "computer"
         assert again.units_info["motor"]["computer"]["chosen_at"] > board_at
 
+    def test_a_change_to_the_board_s_copy_beats_a_board_dated_ahead(self, connect, config):
+        ahead = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat(timespec="seconds").replace("+00:00", "Z")
+        blob = board_blob(config, units={"motor": {"measured_at": "2026-11-10T08:00:00Z", "chosen_at": ahead,
+                                                   "source": "restored"}})
+        connect(blob).set_rom_frame("centered", persist=True)
+        again = connect(blob)
+        assert again.units_info["motor"]["in_force"] == "computer" and again.rom_frame == "centered"
+
     def test_using_the_board_s_with_nothing_on_it_is_refused(self, connect):
         with pytest.raises(RuntimeError, match="held no motor calibration"):
             connect(None).choose_version("motor", "board")

@@ -959,7 +959,9 @@ class OrcaHand(BaseHand):
         dated = keep_dates and board is not None and board.chosen_at
         calibration_store.adopt(path, self._motor_board_doc, source="board",
                                 how=(board.how or hand_units.HOW_BOARD) if dated else hand_units.HOW_CHANGED,
-                                chosen_at=board.chosen_at if dated else None, keep_sequence=True)
+                                chosen_at=board.chosen_at if dated else
+                                hand_units.later_than(board.chosen_at if board is not None else None),
+                                keep_sequence=True)
         logger.info("the calibration in force, the board's, is now kept in %s", path)
         self._motor_board_doc = None
 
