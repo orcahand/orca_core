@@ -344,11 +344,19 @@ class RigCameras:
                 out[c] = REOPENED
         return out
 
+    def _forget_disabled(self) -> None:
+        """`lost` and `notes` only for the cameras the rig has (enabled): one lost and then disabled
+        in config.yaml is not looked for any more."""
+        names = set(self.names)
+        self.lost = {c: v for c, v in self.lost.items() if c in names}
+        self.notes = {c: v for c, v in self.notes.items() if c in names}
+
     def heal(self) -> dict[str, str]:
         """Find again a camera unplugged or re-plugged (the module's docstring), at most every
         HEAL_S, never while a preflight or a still holds the cameras. What was unwell."""
         if self.mock or self.closed:
             return {}
+        self._forget_disabled()
         bad = self._unwell()
         if not (bad or self.lost) or time.monotonic() < self._next_heal or not self.lock.acquire(blocking=False):
             return bad
@@ -490,6 +498,7 @@ class RigCameras:
     def _preflight(self, detector, write: bool) -> dict:
         self.verified = None
         self.rig = self._load()
+        self._forget_disabled()
         names = self.names
         if len(names) < MIN_CAMERAS:
             raise CameraIdentityError(f"{len(names)} camera(s) enabled ({', '.join(names)}): the rig calibration "
@@ -513,7 +522,7 @@ class RigCameras:
         report["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         self.verified, self._seen = report, self._fingerprint()
         self._opens = {c: getattr(x, "opens", 0) for c, x in self.cams.items()}
-        self.notes = {}
+        self.notes, self.lost = {}, {}
         return report
 
     def tune(self, detector, check: Callable[[], None] | None = None) -> dict:

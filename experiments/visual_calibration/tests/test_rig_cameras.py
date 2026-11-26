@@ -425,3 +425,36 @@ def test_a_tune_leaves_the_cameras_unchecked_however_it_ends(rig, monkeypatch, e
     cams.preflight()
     assert world.controls["SA"]["absolute_focus"] == wanted(rig.cameras["a"]["uvc"])["absolute_focus"]
     assert set(cams.stills()) == {"a", "b"}
+
+
+def test_a_lost_camera_then_disabled_is_not_looked_for_any_more(rig, monkeypatch):
+    """Review 26 Nov: camera B unplugged (lost), then disabled in config.yaml: every heal still listed
+    the USB bus for it, for good; and a passing preflight left a lost camera it did not use."""
+    monkeypatch.setattr(rc, "HEAL_S", 0.0)
+    world = World(rig)
+    world.open = lambda index, size: LiveStream(world, index)
+    cams = service(rig, world)
+    cams.preflight()
+    world.plugged.discard("SB")
+    world.streams = ["SA", "FACETIME"]
+    cams.cams["b"].idle = rc.STALE_S + 1
+    cams.heal()
+    assert set(cams.lost) == {"b"} and "b" in cams.notes
+    edit_config(rig, lambda cfg: cfg["cameras"]["b"].update(enabled=False))
+    with pytest.raises(CameraIdentityError, match="1 camera"):
+        cams.preflight()                                              # config.yaml read again: B is gone
+    assert cams.lost == {} and "b" not in cams.notes
+    n = world.listings
+    for _ in range(3):
+        cams.heal()
+    assert world.listings == n, "nothing to look for"
+    edit_config(rig, lambda cfg: cfg["cameras"]["b"].update(enabled=True))
+    world.plugged.add("SB")
+    world.streams = ["SA", "SB", "FACETIME"]
+    cams.preflight()
+    cams.lost["c"], cams.notes["c"] = {"since": "00:00:00", "why": "unplugged"}, "lost"     # no such camera now
+    cams.heal()
+    assert cams.lost == {} and cams.notes == {}
+    cams.lost["a"] = {"since": "00:00:00", "why": "stale"}
+    cams.preflight()
+    assert cams.lost == {}, "a passing preflight has every camera"
