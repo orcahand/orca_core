@@ -98,6 +98,43 @@ def test_a_console_follows_the_run_from_its_files():
     assert (p["recorded"], p["cut_short"], p["workers"]) == (False, None, [])
 
 
+def test_the_fit_residual_is_followed_over_the_run_warn_only(monkeypatch):
+    """Baseline: the median of the first good poses; now: of the last ones, in the order taken.
+    Suspect poses are left out, a blunder (over RMS_MAX_PX) never sets the baseline. While the
+    thresholds are off nothing warns."""
+    from hand_study import hardstops
+    from visual_calibration import rig_check
+    monkeypatch.setattr(rig_check, "DRIFT_POSES", 3)
+    run = paths.new_run(RigConfig.load(), "ser-0002", protocol="night_quick")
+    blocks = [run / "sessions" / "t-N07-short", run / "sessions" / "t-N08-V"]
+    (run / "night").mkdir()
+    (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": [
+        {"name": "N07-short", "kind": "collect", "session": str(blocks[0]), "poses": 6, "minutes": 4},
+        {"name": "N08-V", "kind": "collect", "session": str(blocks[1]), "poses": 3, "minutes": 2}]}))
+    (run / "night" / "t.state.json").write_text(json.dumps({"state": "running", "step": "N07-short", "done": {}}))
+    assert run_hand.progress(run)["drift"] is None                     # nothing solved yet
+
+    def pose(block, name, t0, rms, suspect=None):
+        d = block / "configs" / name
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text(json.dumps({"t0": t0}))
+        if rms is not None:
+            (d / "est.json").write_text(json.dumps({"rms_px": rms, **({"suspect": suspect} if suspect else {})}))
+    # Taken in this order (t0), named against it: the order is the time's, not the folder's.
+    for t0, rms in enumerate([8.0, hardstops.RMS_MAX_PX + 5, 8.4, 8.2]):
+        pose(blocks[0], f"p{9 - t0}", t0, rms)
+    pose(blocks[0], "p0", 4, 30.0, suspect=["only 2 views show the whole hand"])
+    pose(blocks[0], "p1", 5, None)                                     # taken, not solved yet
+    d = run_hand.progress(run)["drift"]
+    assert d == {"poses": 4, "window": 3, "baseline_px": 8.2, "current_px": 8.4, "ratio": 1.02, "warning": None}
+    for t0, rms in ((6, 12.0), (7, 13.0), (8, 12.5)):
+        pose(blocks[1], f"v{t0}", t0, rms)
+    d = run_hand.drift(run)
+    assert (d["baseline_px"], d["current_px"], d["ratio"], d["warning"]) == (8.2, 12.5, 1.52, None)
+    monkeypatch.setattr(rig_check, "THRESHOLDS_ON", True)              # once the owner sets them
+    assert "8.2 px to 12.5 px" in run_hand.drift(run)["warning"]
+
+
 def test_a_run_ends_itself_when_the_console_is_gone(tmp_path):
     """orca-ui quit or crashed without killing its run: the run's process group ends on its own."""
     import os

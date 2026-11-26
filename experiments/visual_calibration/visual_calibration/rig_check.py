@@ -21,8 +21,9 @@ rig's folder (`rig_checks.yaml`, every check kept), the newest one is what the c
 calibrated, when it is due again (calibrated_at + config.yaml `recalibrate_every_days`), and the
 last check.
 
-Every pass/fail number of this check is in THRESHOLDS below, switched off: until they are set the
-check measures and shows its numbers, never blocks and never warns.
+Every pass/fail number of this check and of a hand run's drift (hand_study.run_hand.drift) is in
+THRESHOLDS below, switched off: until they are set the checks measure and show their numbers,
+never block and never warn.
 """
 from __future__ import annotations
 
@@ -47,7 +48,10 @@ THRESHOLDS = {
     "check_rotation_deg": 0.3,          # rig check: B-in-A rotation vs the calibration's
     "check_translation_mm": 1.0,        # rig check: B-in-A position vs the calibration's
     "check_reprojection_px": 3.0,       # rig check: a camera's tiles from the other camera's tower pose
+    "drift_factor": 1.5,                # hand run: the rolling median over this times the baseline ...
+    "drift_px": 10.0,                   # ... and over this (px; a good pose fits at ~8-9.5 px)
 }
+DRIFT_POSES = 8                         # hand run: poses in the baseline and in the rolling window
 
 CHECKS_FILE = "rig_checks.yaml"
 MIN_CORNERS = 12                        # tile corners a camera must see for its own PnP
@@ -133,6 +137,17 @@ def warnings(numbers: Mapping) -> list[str]:
     out += [f"camera {c}'s tiles land {px:.1f} px off" for c, px in numbers["reprojection_px"].items()
             if px > t["check_reprojection_px"]]
     return out
+
+
+def drift_warning(baseline_px: float | None, current_px: float | None) -> str | None:
+    """A hand run's fit residual grown since its start (hand_study.run_hand.drift): what to say, or
+    None (always while the thresholds are off). Warn only: the run goes on as it is."""
+    if not THRESHOLDS_ON or baseline_px is None or current_px is None:
+        return None
+    if current_px > THRESHOLDS["drift_factor"] * baseline_px and current_px > THRESHOLDS["drift_px"]:
+        return (f"the hand's fit has grown from {baseline_px:.1f} px to {current_px:.1f} px since the run began: "
+                "a camera or the hand's mount may have moved")
+    return None
 
 
 def _cameras(rig: RigConfig) -> tuple[str, str]:

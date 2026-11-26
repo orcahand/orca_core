@@ -120,7 +120,10 @@ translation (mm), and each camera's tiles reprojected from the other camera's to
 saved extrinsics (px). `compare_cameras` takes any known target, so a fiducial fixed to the plate
 can replace the tower. Every check is kept in the rig's folder (`rig_checks.yaml`); config.yaml
 `recalibrate_every_days` (3.5) dates the next calibration. Its pass/fail numbers are placeholders
-(`THRESHOLDS`, TODO(threshold)) and off: it measures and shows, never blocks or warns.
+(`THRESHOLDS`, TODO(threshold)) and off: it measures and shows, never blocks or warns. A hand
+run follows its own fit residual the same way (`run_hand.drift`, in its progress and results):
+the median of its first 8 good poses' `rms_px` against the median of its last 8, warn only
+(its rule, `rig_check.drift_warning`, off with the thresholds); the run is never stopped or slowed.
 
 Who owns the cameras (2026-11-23): one Python process on the rig Mac, the console's backend
 (`visual_calibration/rig_cameras.py`, served by orca_ui under `/api/visual-calibration/cameras`).

@@ -33,6 +33,7 @@ import json
 import os
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import threading
@@ -481,7 +482,35 @@ def progress(run: Path) -> dict:
             "recorded": bool((read_json(run / "proposed" / "hardstops.json").get("joint_ranges") or {}).get("path")),
             "workers": read_json(run / "night" / "workers.json") or [],
             "eta_s": round(left_s) if spec and state.get("state") not in ("done", "aborted") else None,
-            "photos": last_photos(run, spec)}
+            "photos": last_photos(run, spec), "drift": drift(run, spec)}
+
+
+def drift(run: Path, spec: dict | None = None) -> dict | None:
+    """How the run's fit residual (each solved pose's est.json rms_px, in the order the poses were
+    taken) moves while it runs: `baseline_px` the median of its first DRIFT_POSES good poses
+    (hardstops.good), `current_px` the median of the last DRIFT_POSES solved; suspect poses left
+    out. `warning` (rig_check.drift_warning) is None while the thresholds are off; it is never
+    acted on: the run is not stopped or slowed. None before a pose is solved."""
+    from hand_study.hardstops import RMS_MAX_PX
+    from visual_calibration.rig_check import DRIFT_POSES, drift_warning
+    spec = night_files(run)[0] if spec is None else spec
+    poses = []
+    for st in spec.get("steps", []):
+        if not st.get("session"):
+            continue
+        for d in Path(st["session"]).glob("configs/*"):
+            est, meta = read_json(d / "est.json"), read_json(d / "meta.json")
+            if est.get("rms_px") is not None and not est.get("suspect"):
+                poses.append((float(meta.get("t0") or 0.0), str(d), float(est["rms_px"])))
+    if not poses:
+        return None
+    rms = [p[2] for p in sorted(poses)]
+    good = [r for r in rms if r <= RMS_MAX_PX][:DRIFT_POSES]
+    baseline = round(statistics.median(good), 2) if len(good) == DRIFT_POSES else None
+    current = round(statistics.median(rms[-DRIFT_POSES:]), 2) if len(rms) >= DRIFT_POSES else None
+    return {"poses": len(rms), "window": DRIFT_POSES, "baseline_px": baseline, "current_px": current,
+            "ratio": round(current / baseline, 2) if baseline and current else None,
+            "warning": drift_warning(baseline, current)}
 
 
 def last_photos(run: Path, spec: dict) -> dict[str, str]:
@@ -520,7 +549,7 @@ def results(run: Path) -> dict | None:
     return {"run": str(run), "hand": info.get("hand"), "rig": info.get("rig"), "started": info.get("started"),
             "poses": fit["n"], "min_span": fit.get("min_span"), "joint_ranges": o["in_force"],
             "staged": rec.get("staged"), "gone": rec.get("gone") or [], "joints": joints,
-            "accuracy": read_json(run / "proposed" / "accuracy.json") or None, "outcome": o}
+            "accuracy": read_json(run / "proposed" / "accuracy.json") or None, "outcome": o, "drift": drift(run)}
 
 
 if __name__ == "__main__":
