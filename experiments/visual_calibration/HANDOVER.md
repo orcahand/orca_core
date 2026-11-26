@@ -8,7 +8,7 @@ Your `visual-calibration` branches, carried on as `internal/rig-calibration` in 
 (internal, not for main). The goal is that in-house assemblers measure each right hand's joint ranges
 on your two-camera turntable rig from orca-ui, and get per-hand accuracy numbers.
 
-**Status: built and tested in software only (orca_core 2388 tests, experiments 142, orca_ui 567; the
+**Status: built and tested in software only (orca_core 2389 tests, experiments 165, orca_ui 595; the
 setup below was rehearsed from fresh clones), never run on the real rig, cameras or a hand.** Expect bugs
 on hardware. That is what this test is for.
 
@@ -22,10 +22,10 @@ on hardware. That is what this test is for.
 - There is no pass mark for accuracy yet: report the numbers.
 - Stop and report before anything that could damage a board, a hand or the rig.
 
-**Writing to the hand's board is a separate, last part.** It needs the firmware branch
+**Writing to the hand's board is optional for this test.** It needs the firmware branch
 `internal/board-calibration-store` (its `HANDOVER.md`), with the board flashed to FW 4. Without
-`ORCA_FIRMWARE_REPO` pointing at that checkout, the console hides "Write to board" and everything else
-works.
+`ORCA_FIRMWARE_REPO` pointing at that checkout, the one button skips the write (and says so), the
+console hides "Write to board", and everything else works.
 
 ## What changed from your branch
 
@@ -44,9 +44,31 @@ works.
 - `python -m hand_study.run_hand`: one run per hand. It plans over the ranges in force, collects the
   72-pose block plus the 25-pose check with the solve workers beside it, records the fitted hard stops as
   the hand's `joint_ranges.yaml`, and computes accuracy before and after (`proposed/accuracy.json`).
-- orca-ui › Setup › Visual calibration › "Measure joint ranges": connect → normal calibration if needed →
-  mount → Measure (progress, Stop, E-STOP kills the run's whole process group) → Results. While a run
-  is active, the rig controls it doesn't use answer 409.
+- orca-ui › Setup › Visual calibration, per hand: "Mount the hand" (park, swap the tower for the hand,
+  torque off) → "Connect the hand" → **one button, "Calibrate, measure, write, check"** (~75 min):
+  orca_core's normal motor calibration (always, the hand on the plate) → the measurement (`run_hand`,
+  ~65 min) → Write to board (read back; skipped, saying why, without a firmware checkout) → a ~5 min
+  camera check → a big window with the results and what to do next. A failed step stops the rest and
+  says which and why. Stop and E-STOP end the chain and its running step (the run's whole process
+  group, torque off). After the measurement the hand reconnects, so its new ranges are in force.
+  Each step also has its own button after the one button: Calibrate, Measure, Results, Write to
+  board, Check with the cameras. While a run is active, the rig controls it doesn't use answer 409.
+- **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline) and at
+  least one joint passed the fit's coverage check (`MIN_SPAN`). Every joint that passed is recorded and
+  written; the window names the joints that did not, loudly. No retry, no re-run of missing joints.
+  `run_hand` exits 0 only for a successful run.
+- **Write to board** writes only ranges a successful run of this hand recorded (`joint_ranges.yaml`'s
+  source names the rig and the run; the run's files must say it succeeded and hold exactly those
+  ranges). A hand with no measured ranges here writes its calibration only. Ranges on the board measured
+  after this computer's are replaced only when the operator confirms the warning. The line under the
+  button says what the board held when last read (at connect or the last write; the board is never
+  asked while the hand holds its port).
+- **The check** (`run_hand --check`): a run folder of its own naming the measurement, the calibration in
+  force archived, a baseline pose, then the first 6 poses of the measurement's validation set; the
+  accuracy (RMS / max per joint and overall) with the ranges in force, beside the measurement's own
+  check after. It fails only when fewer than 4 of its 6 poses are solved well (or, in the one button,
+  when the board's read-back differs from what was written, which fails the write before it). No
+  accuracy pass mark.
 - Your extras (Study tab, study maps, ghosts, sandbox, live estimate) are kept but hidden: start
   `orca-ui --research-ui` to get them back.
 
@@ -92,20 +114,33 @@ works.
    green → "Check cameras" passes.
 2. Rig steps 1a and 1b with both cameras, then save to rig. Check that the result lands in
    `~/.orca/rigs/<rig id>/`.
-3. Dry run: `python -m hand_study.run_hand --dry` (from `experiments/visual_calibration`, with orca-ui
+3. Swap the tower for the hand ("Mount the hand": park, torque off), then "Connect the hand".
+4. Dry run: `python -m hand_study.run_hand --dry` (from `experiments/visual_calibration`, with orca-ui
    running and the hand connected). It builds the run and lists its steps; nothing moves.
-4. In the console: connect → calibrate → mount → Measure (~65 min) → Results. Results shows per-joint
-   ranges and accuracy before/after.
-5. E-STOP mid-block, and Stop mid-plate-move: no process left (`ps -g <pgid>`), hand and plate limp. Quit
-   orca-ui with one Ctrl+C, never two: the run is killed and torque goes off.
-6. Optional, with the board on FW 4 and `ORCA_FIRMWARE_REPO` set, then orca-ui restarted:
-   - "Write to board" → the read-back confirms.
-   - Unplug and replug: the ranges are still in force.
-   - Start orca-ui with a fresh `ORCA_HOME` (a new folder): the board's calibration is copied on
+   `python -m hand_study.run_hand --check --dry` does the same for the check, once a run succeeded.
+5. In the console: "Calibrate, measure, write, check" (~75 min). The window at the end shows per-joint
+   ranges, the joints not measured, the board written and read back (or why not), the check's numbers
+   beside the run's own, and the next action. Send a photo of it.
+6. E-STOP mid-block, and Stop during the calibration and mid-plate-move: the chain says stopped, no
+   process left (`ps -g <pgid>`), hand and plate limp. Quit orca-ui with one Ctrl+C, never two: the run
+   is killed and torque goes off.
+7. Each step on its own, from the console (its own button) and from the command line:
+   - calibrate: the console's Calibrate step;
+   - measure: `python -m hand_study.run_hand`;
+   - write: `python -m hand_study.write_board [--replace-newer]` (through orca-ui; exits 0 when
+     written and read back as written);
+   - check: `python -m hand_study.run_hand --check [RUN_FOLDER]` (default: the hand's newest
+     successful run).
+8. With the board on FW 4 and `ORCA_FIRMWARE_REPO` set, then orca-ui restarted:
+   - the one button's write → the read-back confirms;
+   - Write to board again on its own: the line under it says what the board holds;
+   - unplug and replug: the ranges are still in force;
+   - start orca-ui with a fresh `ORCA_HOME` (a new folder): the board's calibration is copied on
      first contact, and the hand menu says the ranges come from the board.
 
-**Note:** a finished run writes the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer,
-and those ranges are in force from the next connect. Move the file away to go back to the previous ranges.
+**Note:** a run writes the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer once its
+fit ran (also when a later step fails), and those ranges are in force from the next connect. Move the
+file away to go back to the previous ranges. Only a successful run's ranges go onto the board.
 
 ## Please confirm or report back
 
@@ -120,7 +155,9 @@ and those ranges are in force from the next connect. Move the file away to go ba
   - how long the preflight takes;
   - whether camera B sees enough tiles at the park angle;
   - how far the solves lag behind collection against the 3 h deadline.
-- Send back the run folder's `proposed/accuracy.json`, `hardstops.json` and the run's log.
+- The check's 6 poses and its minimum of 4 solved well: enough to tell, and about 5 minutes?
+- Send back the run folder's `proposed/accuracy.json`, `hardstops.json`, the check's run folder's
+  `proposed/check.json` and the runs' logs.
 
 ## When a step fails
 
