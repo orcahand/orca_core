@@ -93,6 +93,21 @@ def find_device(vendor: int, product: int, serial: str | None = None, location: 
     return devs[0]
 
 
+TWIN_ADDRESS_FIX = "plug both cameras into one USB 3 hub, so they get different addresses"
+
+
+def shared_addresses(devices: list[dict]) -> list[list[dict]]:
+    """Devices uvcc cannot tell apart, in groups: one vendor, product and USB address. uvcc selects
+    a camera by these three only, and every USB controller numbers its own devices from 1, so two
+    identical cameras on ports of different controllers can both be address 1: uvcc's commands for
+    the one then reach the other (TWIN_ADDRESS_FIX)."""
+    groups: dict[tuple, list[dict]] = {}
+    for d in devices:
+        if None not in (d.get("vendor"), d.get("product"), d.get("address")):
+            groups.setdefault((d["vendor"], d["product"], d["address"]), []).append(d)
+    return [g for g in groups.values() if len(g) > 1]
+
+
 class Uvcc:
     def __init__(self, vendor: int, product: int, tool: str = TOOL, run: Callable = subprocess.run,
                  serial: str | None = None, location: int | str | None = None, address: int | None = None,

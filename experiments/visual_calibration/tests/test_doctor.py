@@ -180,6 +180,21 @@ def test_a_usb3_camera_on_a_usb2_link_is_a_warning(mac):
     assert "ser-0003" in r["detail"] and "at 0x02100000" not in r["detail"]           # the one on USB 3 is fine
 
 
+def test_twin_cameras_at_one_usb_address_are_an_error(mac):
+    """uvcc selects by vendor, product and address: two BRIOs both at address 1 (ports on different USB
+    controllers) cannot be told apart; other devices sharing an address do not matter."""
+    twins = [{**c, "address": 1} for c in CAMS]
+    keyboard = {"name": "Keyboard", "vendor": 0x05AC, "product": 0x0250, "address": 1, "location": 0x02100000}
+    r = by_name(doctor.run(["camera_addresses"], probe=probe(mac, cams=[*twins, keyboard])))["camera_addresses"]
+    assert r["status"] == "error" and "2 cameras 046d:085e share USB address 1" in r["detail"]
+    assert "0x01110000" in r["detail"] and "0x01120000" in r["detail"] and "Keyboard" not in r["detail"]
+    assert r["fix"] == "plug both cameras into one USB 3 hub, so they get different addresses"
+    ok = by_name(doctor.run(["camera_addresses"], probe=probe(mac, cams=[*CAMS, keyboard])))["camera_addresses"]
+    assert ok["status"] == "ok" and "addresses 4, 5" in ok["detail"]
+    none = by_name(doctor.run(["camera_addresses"], probe=probe(mac, cams=[keyboard])))["camera_addresses"]
+    assert none["status"] == "warn" and "not connected" in none["detail"]
+
+
 def test_missing_packages_weights_and_tools_name_their_fix(mac):
     imports = {**GOOD_IMPORTS, "cv2": {"version": "4.13.0", "aruco": False},
                "transformers": {"error": "ModuleNotFoundError: No module named 'transformers'"}}

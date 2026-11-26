@@ -133,7 +133,12 @@ once (capture.SharedCamera), its OpenCV index found from its serial (its place a
 devices sorted by unique id, as OpenCV 4.13 orders them; to be confirmed on the rig), and a
 preflight proves it before any still is handed out: each camera's exposure is cut through uvcc
 and exactly one stream must darken; with the tower on the plate each camera's PnP height must
-match its mount (A ~250 mm, B ~470 mm). Swapped, missing or silent cameras: refused. Every
+match its mount (A ~250 mm, B ~470 mm). Swapped, missing or silent cameras: refused. uvcc selects
+a camera by vendor, product and USB address only, and each USB controller numbers its devices
+from 1: two BRIOs on ports of different controllers can both be address 1, and every uvcc
+command for B then reaches A (the blink: "two cameras darkened the same stream"). The doctor's
+`camera_addresses` check and the preflight's message say so; the fix is to plug both cameras
+into one USB 3 hub, so they get different addresses. Every
 preflight rereads config.yaml and the USB bus (a replug or a serial set later is picked up).
 The console's 1a/1b sweeps store a photo from every camera at each stop
 (`/sessions/<id>/capture`), the page only shows the backend's previews of both (visual_calibration.preview:

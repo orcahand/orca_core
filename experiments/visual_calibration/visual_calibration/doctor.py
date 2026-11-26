@@ -389,6 +389,27 @@ def check_camera_identity(p: Probe) -> dict:
     return _result(OK, f"{said}; both on USB (which is A and which B: orca-ui's Check cameras, tower on the plate)")
 
 
+def check_camera_addresses(p: Probe) -> dict:
+    """Two rig cameras of one model at one USB address: uvcc (which selects by vendor, product and
+    address only) would set the one's controls on the other (uvc.shared_addresses)."""
+    from visual_calibration.uvc import TWIN_ADDRESS_FIX, shared_addresses
+    rig = p.rig_config()
+    models = {(d.get("vendor"), d.get("product")) for d in
+              (((rig.cameras[c].get("uvc") or {}).get("device")) or {} for c in rig.active_cameras)}
+    cams = [d for d in p.usb() if (d.get("vendor"), d.get("product")) in models]
+    if not cams:
+        return _result(WARN, "no rig camera on USB: not connected", "plug both rig cameras into the Mac")
+    clash = shared_addresses(cams)
+    if clash:
+        return _result(ERROR, "; ".join(
+            f"{len(g)} cameras {g[0]['vendor']:04x}:{g[0]['product']:04x} share USB address {g[0]['address']} ("
+            + ", ".join(f"serial {d.get('serial')} at 0x{d.get('location', 0):08x}" for d in g) + ")" for g in clash)
+            + ": uvcc selects a camera by vendor, product and address only, so its commands for one reach the other",
+            TWIN_ADDRESS_FIX)
+    return _result(OK, f"{len(cams)} rig cameras at USB addresses "
+                       f"{', '.join(str(d.get('address')) for d in cams)}: uvcc tells them apart")
+
+
 def _rig_serial(p: Probe) -> tuple[str | None, str | None, str]:
     """The rig board's USB serial as the rig code looks for it, and its pinned port."""
     from orca_core.utils.utils import read_yaml
@@ -456,10 +477,11 @@ CHECKS: dict[str, Callable[[Probe], dict]] = {
     "rosetta": check_rosetta,
     "usb_cameras": check_usb_cameras,
     "camera_identity": check_camera_identity,
+    "camera_addresses": check_camera_addresses,
     "turntable_board": check_turntable_board,
     "hand_board": check_hand_board,
 }
-HARDWARE = ("usb_cameras", "camera_identity", "turntable_board", "hand_board")
+HARDWARE = ("usb_cameras", "camera_identity", "camera_addresses", "turntable_board", "hand_board")
 SOFTWARE = tuple(n for n in CHECKS if n not in HARDWARE)
 GROUPS = {"software": SOFTWARE, "hardware": HARDWARE}          # names the CLI takes for several checks
 

@@ -168,6 +168,26 @@ def test_a_replug_renumbers_and_the_next_preflight_follows(rig):
     assert set(cams.stills()) == {"a", "b"}
 
 
+def test_twin_cameras_at_one_usb_address_are_named_as_the_likely_cause(rig):
+    """Two BRIOs on ports of different USB controllers both get address 1: uvcc, selecting by vendor,
+    product and address, dims camera A for B too, and the preflight says why."""
+    class TwinAddresses(World):
+        def devices(self):
+            return [{**d, "address": 1} for d in super().devices()]
+
+        def uvcc(self, uvc):
+            return FakeUvcc(self, "SA")                                  # both reach the first one found
+
+    with pytest.raises(CameraIdentityError, match=r"darkened the same stream: \{'a': 'a', 'b': 'a'\}; cameras a and b "
+                       r"share USB address 1.*one USB 3 hub, so they get different addresses"):
+        service(rig, TwinAddresses(rig)).preflight()
+    class OtherCause(TwinAddresses):
+        def devices(self):
+            return World.devices(self)                                   # addresses 0 and 1: not this
+    with pytest.raises(CameraIdentityError, match=r"darkened the same stream: \{'a': 'a', 'b': 'a'\}$"):
+        service(rig, OtherCause(rig)).preflight()
+
+
 def test_a_capture_reopened_during_the_stills_is_refused(rig):
     cams = service(rig, World(rig))
     cams.preflight()
