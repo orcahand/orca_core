@@ -375,6 +375,12 @@ class OrcaHand(BaseHand):
         """Which touch zero is in force: this computer's or the board's (a snapshot,
         renewed whenever this hand writes one of its files)."""
         path = self._calibration_file()
+        migrate = hand_units.older_zero_pending(path or None)
+        if migrate:
+            # A zero orca_core 0.14 wrote into calibration.yaml becomes a version of its own now,
+            # dated by that file as first read (the file's date moves with any later write); the
+            # mirror is renewed below. A local move: nothing is copied from the board.
+            hand_units.settle_touch(path)
         zero, computer, _ = hand_units.read_touch_zero(path or None)
         board = self._board_versions()[TOUCH] if path else None
         in_force = hand_units.winner(computer, board)
@@ -382,6 +388,8 @@ class OrcaHand(BaseHand):
             zero = dict(hand_units.board_contents(self._board_store)[TOUCH] or {})
         self._touch_zero = zero if in_force else {}
         self._units = {**self._units, TOUCH: {"in_force": in_force, "computer": computer, "board": board}}
+        if migrate and in_force is not None:
+            hand_units.mirror_touch(path, self._touch_zero)
 
     def _mirror_touch_zero(self) -> None:
         """calibration.yaml's touch keys mirror the zero in force (for orca_core 0.14)."""

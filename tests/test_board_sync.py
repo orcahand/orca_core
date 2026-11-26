@@ -420,6 +420,79 @@ class TestTheTouchZero:
         previous = read_yaml(folder / "touch_zero.previous.yaml")
         assert "sensor_offsets" not in previous and previous["chosen"]["how"] == "written by an older orca_core"
 
+    OLD14 = {"thumb": [[5.0, 5.0, 5.0]]}
+    BOARD_TOUCH = {"touch": {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z",
+                             "source": "measured"}}
+
+    def _zeroed_by_0_14(self, folder, zero=OLD14):
+        path = folder / "calibration.yaml"
+        doc = {k: v for k, v in read_yaml(path).items() if k not in ZERO}   # 0.14 replaces the zero whole
+        if zero is not None:
+            doc["sensor_offsets"] = zero                                     # (None: its Reset Zero)
+        hand_store.write_doc(path, doc)
+
+    def test_choosing_the_board_s_zero_keeps_a_zero_0_14_wrote(self, connect, config, at):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        at("2026-11-15T00:00:00Z")
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}})
+        self._zeroed_by_0_14(folder)
+        hand = connect(board_blob(config, zero=ZERO, units=self.BOARD_TOUCH))
+        hand.choose_version("touch", "board")
+        kept = [read_yaml(folder / f).get("sensor_offsets") for f in ("touch_zero.yaml", "touch_zero.previous.yaml")]
+        assert self.OLD14 in kept, "0.14's zero is kept, never written over by the mirror"
+
+    def test_a_zero_0_14_wrote_on_a_computer_with_only_the_mirror_wins(self, connect, config):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        blob = board_blob(config, zero=ZERO, units=self.BOARD_TOUCH)
+        connect(blob).set_rom_frame("centered", persist=True)      # the board's zero mirrored, no touch_zero.yaml
+        assert not (folder / "touch_zero.yaml").exists()
+        self._zeroed_by_0_14(folder)
+        assert connect(blob).touch_zero_in_force()["zero"] == {"sensor_offsets": self.OLD14}
+
+    def test_a_reset_zero_by_0_14_is_new_even_when_it_equals_a_cleared_one_here(self, connect, config, at):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        at("2026-11-15T00:00:00Z")
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero(None)
+        blob = board_blob(config, zero=ZERO, units=self.BOARD_TOUCH)
+        connect(blob).set_rom_frame("centered", persist=True)      # the mirror holds the board's zero
+        self._zeroed_by_0_14(folder, None)
+        assert connect(blob).touch_zero_in_force()["zero"] == {}, "0.14's Reset Zero is the newest"
+
+    def test_0_14_rewriting_the_file_keeps_the_mirror_a_mirror(self, connect, config):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        blob = board_blob(config, zero=ZERO, units=self.BOARD_TOUCH)
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}})
+        connect(blob).choose_version("touch", "board")
+        path = folder / "calibration.yaml"
+        doc = read_yaml(path)
+        doc["rom_frame"] = "centered"                               # 0.14 rewrites, keeping unknown keys
+        hand_store.write_doc(path, doc)
+        future = datetime.now().timestamp() + 3600
+        os.utime(path, (future, future))
+        assert connect(blob).units_info["touch"]["computer"]["how"] != "written by an older orca_core"
+
+    def test_a_zero_0_14_wrote_is_moved_out_at_connect_and_keeps_its_date(self, connect, config, at):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        at("2026-11-15T00:00:00Z")
+        hand = connect(None)
+        hand.calibrate(persist=True)
+        hand.keep_touch_zero({"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}})
+        self._zeroed_by_0_14(folder)
+        first = connect(None).units_info["touch"]["computer"]
+        assert first["how"] == "written by an older orca_core"
+        assert read_yaml(folder / "touch_zero.yaml")["sensor_offsets"] == self.OLD14, "moved out at connect"
+        assert read_yaml(folder / "touch_zero.previous.yaml")["sensor_offsets"] == {"thumb": [[1.0, 1.0, 1.0]]}
+        later = datetime.now().timestamp() + 3600
+        os.utime(folder / "calibration.yaml", (later, later))
+        assert connect(None).units_info["touch"]["computer"]["chosen_at"] == first["chosen_at"], \
+            "its date no longer moves with the file's"
+
     def test_a_cleared_zero_travels_through_the_board(self, connect, config, at):
         folder = hand_store.open_hand_folder("ser-0000")[0]
         at("2026-11-15T00:00:00Z")
