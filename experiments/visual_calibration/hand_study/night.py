@@ -565,8 +565,8 @@ class Night:
                  f"deg (the measurement's check after: rms {m.get('rms')}, max {m.get('max')})"
                  + (f"; in force otherwise than measured: {', '.join(res['differs'])}" if res["differs"] else ""))
         if not res["ok"]:
-            raise Abort(f"the check solved only {res['n']} of its {res['poses']} poses well (needs "
-                        f"{res['min_solved']}): it cannot tell how the ranges do")
+            from hand_study.run_hand import check_failed
+            raise Abort(check_failed(res))
 
     def refit(self, step: dict) -> None:
         """The hand's own hard stops from the short block (hardstops.fit), written into its

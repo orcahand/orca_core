@@ -66,7 +66,7 @@ def test_a_night_that_says_done_but_exits_non_zero_is_not_successful_anywhere():
     (check / "night" / "c.json").write_text(json.dumps({"tag": "c", "steps": []}))
     (check / "night" / "c.state.json").write_text(json.dumps({"state": "done", "done": {}}))
     (check / "proposed").mkdir()
-    (check / "proposed" / "check.json").write_text(json.dumps({"n": 5, "poses": 6, "min_solved": 4, "ok": True}))
+    (check / "proposed" / "check.json").write_text(json.dumps({"n": 6, "poses": 6, "min_solved": 6, "ok": True}))
     assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
     assert run_hand.finish(check, 2) == {"successful": False, "why": "the night exited with 2"}
 
@@ -135,8 +135,8 @@ def test_only_a_successful_run_s_ranges_may_go_onto_the_board():
     assert "is not on this computer" in run_hand.ranges_run("ser-0002", ranges_file(run))[1], "another hand's run"
 
 
-def test_the_check_is_the_start_of_the_validation_set_and_needs_most_of_it_solved():
-    assert night_check.CHECK_POSES in range(5, 9) and night_check.CHECK_MIN_SOLVED <= night_check.CHECK_POSES
+def test_the_check_is_the_start_of_the_validation_set_and_needs_all_of_it_solved():
+    assert night_check.CHECK_POSES in range(5, 9) and night_check.CHECK_MIN_SOLVED == night_check.CHECK_POSES
 
 
 def rows(n_good: int, n_bad: int = 0) -> list[dict]:
@@ -165,15 +165,16 @@ def test_the_check_accuracy_is_with_the_ranges_in_force(tmp_path, monkeypatch):
     for k in range(6):
         (val / "configs" / f"p{k}").mkdir(parents=True)
         (val / "configs" / f"p{k}" / "meta.json").write_text("{}")
-    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(4, 1))
+    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(6))
     measured_check = {"after": {"all": {"rms": 2.0, "max": 5.0}}, "recorded": ["index_mcp", "wrist"],
                       "stops": {"index_mcp": {"new": [-15.0, 95.0]}, "wrist": {"new": [-28.0, 33.0]}}}
-    res = quick.in_force(val, "c1", 4, measured_check)
-    assert (res["n"], res["n_all"], res["poses"], res["ok"]) == (4, 5, 6, True)
-    assert res["accuracy"]["all"]["n"] == 4 and res["measured_after"] == measured_check["after"]
+    res = quick.in_force(val, "c1", 6, measured_check)
+    assert (res["n"], res["n_all"], res["poses"], res["ok"], res["unsolved"]) == (6, 6, 6, True, [])
+    assert res["accuracy"]["all"]["n"] == 6 and res["measured_after"] == measured_check["after"]
     assert res["differs"] == ["wrist"], "in force otherwise than measured: not reconnected"
-    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(3, 3))
-    assert not quick.in_force(val, "c1", 4)["ok"]
+    monkeypatch.setattr(analysis, "rows", lambda sessions: rows(5, 1)[:5])
+    one_off = quick.in_force(val, "c1", 6)
+    assert not one_off["ok"] and one_off["unsolved"] == ["p5"], "one pose not solved well fails it, named"
 
 
 def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_path, monkeypatch):
@@ -186,24 +187,24 @@ def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_pat
     def in_force(val, run, min_solved, m):
         seen.update(val=val, run=run, min_solved=min_solved, measured=m)
         return {"n": n, "n_all": n, "poses": 6, "min_solved": min_solved, "ok": n >= min_solved,
-                "accuracy": {"all": {"rms": 1.5, "max": 3.0}}, "measured_after": m["after"], "differs": []}
+                "unsolved": [f"p{k}" for k in range(n, 6)], "accuracy": {"all": {"rms": 1.5, "max": 3.0}}, "measured_after": m["after"], "differs": []}
     monkeypatch.setattr(quick, "in_force", in_force)
     n_ = night.Night.__new__(night.Night)
     n_.log = lambda msg: None
     n_.wait_for_solves = lambda sessions, what: None
     step = {"name": "check", "kind": "check", "run": "c1", "of": str(of), "from": str(tmp_path / "C01-check")}
-    n = 5
+    n = 6
     n_.check(step)
     res = json.loads((tmp_path / "proposed" / "check.json").read_text())
     assert res["ok"] and res["of"] == str(of) and seen["min_solved"] == night_check.CHECK_MIN_SOLVED
     assert seen["measured"]["stops"] == STOPS, "the measured stops, to tell what is in force"
-    n = 2
-    with pytest.raises(night.Abort, match="solved only 2 of its 6 poses well"):
+    n = 4
+    with pytest.raises(night.Abort, match="solved 4 of its 6 poses well \\(needs all 6\\); not solved well: p4, p5"):
         n_.check(step)
     assert not json.loads((tmp_path / "proposed" / "check.json").read_text())["ok"], "written before it fails"
 
 
-def test_a_check_succeeds_when_it_finished_with_enough_poses_solved():
+def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_ranges_in_force():
     of = measured()
     check = paths.new_run(RigConfig.load(), HAND, protocol=run_hand.CHECK, tag="c", check_of=str(of))
     (check / "night").mkdir()
@@ -214,15 +215,21 @@ def test_a_check_succeeds_when_it_finished_with_enough_poses_solved():
     assert run_hand.check_outcome(check)["why"] == "the check ended without computing its accuracy"
     assert run_hand.check_results(check) is None
     (check / "proposed").mkdir()
-    res = {"n": 5, "n_all": 5, "poses": 6, "min_solved": 4, "ok": True, "accuracy": {}, "measured_after": None}
+    res = {"n": 6, "n_all": 6, "poses": 6, "min_solved": 6, "ok": True, "unsolved": [], "accuracy": {},
+           "measured_after": None, "differs": [], "of": str(of)}
     (check / "proposed" / "check.json").write_text(json.dumps(res))
     assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
     assert run_hand.finish(check, 0) == {"successful": True, "why": None}
     assert run_hand.check_outcome(check) == {"successful": True, "why": None}
     assert run_hand.check_results(check)["of"] == str(of) and run_hand.check_results(check)["check"] == str(check)
-    (check / "proposed" / "check.json").write_text(json.dumps({**res, "n": 3, "ok": False}))
+    (check / "proposed" / "check.json").write_text(json.dumps({**res, "differs": ["wrist"]}))
+    why = run_hand.check_outcome(check)["why"]
+    assert why == (f"the ranges in force are not the ones {of.name} measured for wrist: reconnect the hand (they "
+                   "take effect at connect), then check again")
+    (check / "proposed" / "check.json").write_text(json.dumps({**res, "n": 5, "ok": False, "unsolved": ["v-random-3"]}))
     (check / "night" / "c.state.json").write_text(json.dumps({"state": "aborted", "error": "Abort(..)", "done": {}}))
-    assert "solved only 3 of its 6 poses well (needs 4)" in run_hand.check_outcome(check)["why"]
+    assert run_hand.check_outcome(check)["why"] == ("the check solved 5 of its 6 poses well (needs all 6); not "
+                                                    "solved well: v-random-3")
     assert run_hand.progress(check)["check"] and not run_hand.progress(of)["check"]
 
 

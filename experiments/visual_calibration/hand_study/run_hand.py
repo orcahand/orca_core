@@ -364,16 +364,25 @@ def _check_files(run: Path) -> dict:
     """`check_outcome` from the run's files alone (what `finish` decides on)."""
     _, state = night_files(run)
     res = read_json(run / "proposed" / "check.json")
-    why = (f"the check solved only {res['n']} of its {res['poses']} poses well (needs {res['min_solved']}): "
-           "it cannot tell how the ranges do") if res and not res.get("ok") else _finished(state)
+    why = check_failed(res) if res and not res.get("ok") else _finished(state)
     if why is None and not res:
         why = "the check ended without computing its accuracy"
+    if why is None and res.get("differs"):
+        why = (f"the ranges in force are not the ones {Path(str(res.get('of'))).name} measured for "
+               f"{', '.join(res['differs'])}: reconnect the hand (they take effect at connect), then check again")
     return {"successful": why is None, "why": why}
 
 
+def check_failed(res: dict) -> str:
+    """Why a camera check (quick.in_force) failed: a pose not solved well, named."""
+    unsolved = res.get("unsolved") or []
+    return (f"the check solved {res['n']} of its {res['poses']} poses well (needs all {res['min_solved']})"
+            + (f"; not solved well: {', '.join(unsolved)}" if unsolved else ""))
+
+
 def check_outcome(run: Path) -> dict:
-    """Whether a camera check succeeded: its night finished and enough of its poses were solved
-    well (night_check.CHECK_MIN_SOLVED), and its end (`finish`, run.yaml) says so; `why` it did not.
+    """Whether a camera check succeeded: its night finished, every one of its poses was solved well
+    (night_check.CHECK_MIN_SOLVED), the ranges in force were the measurement's (no `differs`), and its end (`finish`, run.yaml) says so; `why` it did not.
     No accuracy pass mark yet."""
     why = _check_files(run)["why"] or _ended(run)
     return {"successful": why is None, "why": why}

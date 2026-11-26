@@ -22,9 +22,9 @@ from hand_study.configs import JOINTS
 from hand_study.night_plan import S_PER_POSE
 from hand_study.plan import SPARSE_ANGLES, STUDY, Builder
 
-# TODO(decision): 6 poses and 4 solved well are a first guess for "about 5 minutes" and "can be solved".
-CHECK_POSES = 6         # of the validation set: the open hand and 5 random poses
-CHECK_MIN_SOLVED = 4    # check poses that must be solved well, else the check could not tell anything
+# TODO(decision): 6 poses are a first guess for "about 5 minutes"; no retakes of a pose yet.
+CHECK_POSES = 6                 # of the validation set: the open hand and 5 random poses
+CHECK_MIN_SOLVED = CHECK_POSES  # every check pose must be solved well, else the check fails
 
 
 VALIDATION = "N08-V"    # the measurement's validation block (night_quick)
