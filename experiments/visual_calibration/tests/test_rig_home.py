@@ -169,8 +169,12 @@ def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_hom
     assert rig.cameras["b"]["uvc"]["gain"] == 0, "every other control stays config.yaml's"
     assert rig.cameras["a"]["uvc"] == base.cameras["a"]["uvc"]
     assert RigConfig.load(rig_id="rig-5").cameras["b"]["uvc"] == base.cameras["b"]["uvc"], "another rig: its own"
-    staged = RigConfig.load(rig_id="rig-4", uvc={"a": {"absolute_focus": 40}})
+    staged = RigConfig.load(rig_id="rig-4", uvc={"a": {"absolute_focus": 40}, "b": {"absolute_focus": 30}})
     assert staged.cameras["a"]["uvc"]["absolute_focus"] == 40 and staged.raw["camera"]["uvc"]["absolute_focus"] == 40
+    assert (staged.cameras["b"]["uvc"]["absolute_focus"], staged.cameras["b"]["uvc"]["absolute_exposure_time"]) == (30, 300), \
+        "staged over rig.yaml over config.yaml"
+    assert staged.reload().cameras["b"]["uvc"]["absolute_focus"] == 30, "reloaded as it was loaded"
+    assert RigConfig.load(rig_id="rig-4").local["cameras"]["b"]["uvc"] == {"absolute_focus": 21, "absolute_exposure_time": 300}
     rig_home.remember("FEDCBA9876543210", "rig-4")                     # the board swapped: the tuned values stay
     assert RigConfig.load(rig_id="rig-4").cameras["b"]["uvc"]["absolute_focus"] == 21
     with pytest.raises(RigConfigError, match="keeps only"):
