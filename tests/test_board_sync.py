@@ -367,6 +367,19 @@ class TestTheBoardsJointRanges:
         assert empty.board_store_known and empty.board_joint_ranges is None
         assert connect(board_blob(config)).board_joint_ranges is None
 
+    def test_the_board_s_firmware_version_is_what_it_reported_at_connect(self, model_dir,
+                                                                         monkeypatch):
+        import dataclasses
+
+        monkeypatch.setattr(BoardedHand, "contact", board_sync.BoardContact(
+            info=dataclasses.replace(INFO, fw_version=4)))
+        hand = BoardedHand(config_path=str(model_dir / "config.yaml"))
+        assert hand.connect()[0] and hand.board_firmware_version == 4
+        monkeypatch.setattr(BoardedHand, "contact", board_sync.NO_BOARD)
+        plain = BoardedHand(config_path=str(model_dir / "config.yaml"))
+        assert plain.connect()[0] and plain.board_firmware_version is None
+        assert MockOrcaHand(config_path=str(model_dir / "config.yaml")).board_firmware_version is None
+
     def test_a_hand_without_a_board_knows_nothing_of_one(self, model_dir):
         hand = MockOrcaHand(config_path=str(model_dir / "config.yaml"))
         assert not hand.board_store_known and hand.board_joint_ranges is None

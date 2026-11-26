@@ -80,6 +80,7 @@ ORCA_HAND = BASE_HAND | {
     "absent_motor_ids",
     "adopt_board_calibration",
     "board_calibration_newer",
+    "board_firmware_version",
     "board_hand_id",
     "board_hardware_version",
     "board_joint_ranges",

@@ -213,6 +213,8 @@ class OrcaHand(BaseHand):
         self._measured_range_joints: frozenset = frozenset()
         self._hand_id: str | None = None
         self._board_hand_id: str | None = None
+        # The firmware version the hand's board reported at connect (None: no board, or not said).
+        self._board_firmware_version: int | None = None
         # (port, BoardContact) already read by detection, so connect need not ask again.
         self._board_hint = None
         # config.port holds the device a connect resolved; what was configured
@@ -474,6 +476,12 @@ class OrcaHand(BaseHand):
         return self._board_hardware_version
 
     @property
+    def board_firmware_version(self) -> int | None:
+        """The firmware version the hand's board reported at connect; ``None``
+        without a board, or when its firmware does not say."""
+        return self._board_firmware_version
+
+    @property
     def hardware_version_override(self) -> int | None:
         """The version chosen for this session with :meth:`set_hardware_version`."""
         return self._hardware_version_override
@@ -637,6 +645,7 @@ class OrcaHand(BaseHand):
             self._hardware_version_override = None
             self._board_hardware_version = None
         self._hand_id, self._board_hand_id = hand_id, from_board
+        self._board_firmware_version = info.fw_version if info is not None else None
         if info is not None:
             self._board_hardware_version = normalize_hardware_version(info.hw_version)
         self._apply_hardware_version()
@@ -1142,7 +1151,7 @@ class OrcaHand(BaseHand):
 
     # Everything a connect derives from which hand it is talking to.
     _IDENTITY_STATE = (
-        "_hand_id", "_board_hand_id", "_board_store",
+        "_hand_id", "_board_hand_id", "_board_firmware_version", "_board_store",
         "_board_hardware_version", "_hardware_version_override",
         "_joint_ranges", "_joint_ranges_origin", "_joint_ranges_info",
         "_measured_range_joints", "_board_joint_ranges", "_board_asked_for", "_board_store_source",
@@ -2561,6 +2570,7 @@ class MockMotorResolutionMixin:
         if not (folder / hand_store.HAND_FILE).exists():
             hand_store.record_contact(folder, hand_id, model=self._model_name())
         self._hand_id, self._board_hand_id = hand_id, None
+        self._board_firmware_version = None
         self._board_store = self._board_joint_ranges = self._board_asked_for = None
         self._board_store_source = None
         self._use_folder(str(folder))
