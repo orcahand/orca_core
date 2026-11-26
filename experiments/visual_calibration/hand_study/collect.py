@@ -44,15 +44,41 @@ def lock_camera(log=print) -> None:
         log(f"camera controls: {e}")
 
 
-def photograph(cam, out: Path, stop: float, angle: float) -> list[dict]:
+def photograph(cam, out: Path, stop: float, angle: float, shots: dict | None = None) -> list[dict]:
     """Every camera's photo at this stop, one view each: v<stop>.jpg for camera "a",
-    v<stop>_<camera>.jpg (view `camera`) for the others (estimate.load_frames)."""
+    v<stop>_<camera>.jpg (view `camera`) for the others (estimate.load_frames). shots: the photos
+    already taken (cam.shots()), else taken now."""
     views = []
-    for c, data in cam.shots().items():
+    for c, data in (cam.shots() if shots is None else shots).items():
         name = f"v{int(round(stop)):03d}" + ("" if c == "a" else f"_{c}") + ".jpg"
         (out / name).write_bytes(data)
         views.append({"stop": stop, "angle": angle, "file": name, "t": time.time(), **({"camera": c} if c != "a" else {})})
     return views
+
+
+def photograph_still(cam, plate, out: Path, stop: float, log=print) -> list[dict]:
+    """The stop's photos (the plate just moved there), the plate's angle read before and after them.
+    Moved more than MISS_DEG meanwhile (the console's hold lease ran out mid-photo and the hand's
+    cables pulled the plate off), the views say an angle they were not taken at: back onto the stop
+    and taken once more; moving again, the set that moved less is kept (and said)."""
+    best = None
+    for attempt in (0, 1):
+        if attempt:
+            plate.move(stop, log)
+        time.sleep(PLATE_SETTLE_S)
+        before = float(plate.state()["angle"])
+        shots = cam.shots()
+        moved = abs(float(plate.state()["angle"]) - before)
+        if best is None or moved < best[0]:
+            best = (moved, before, shots)
+        if moved <= plate.MISS_DEG:
+            break
+        log(f"the plate moved {moved:.1f}° from {before:.1f}° during the photos at {stop:g}°"
+            + ("; taking them again" if not attempt else ""))
+    moved, before, shots = best
+    if moved > plate.MISS_DEG:
+        log(f"photos at {stop:g}°: keeping the set the plate moved {moved:.1f}° through")
+    return photograph(cam, out, stop, before, shots)
 
 
 def run(session: Path, limit: int | None = None, log=print) -> None:
@@ -98,10 +124,8 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
             views = []
             mine = c.get("angles") or angles
             for a in (mine if forward else mine[::-1]):
-                st = plate.move(a, log)
-                time.sleep(PLATE_SETTLE_S)
-                st = plate.state()
-                shot = photograph(cam, out, a, st["angle"])
+                plate.move(a, log)
+                shot = photograph_still(cam, plate, out, a, log)
                 if plan.get("current_each_view"):
                     current = [x["current_ma"] for x in hand.motors()["motors"]]
                     for v in shot:

@@ -406,3 +406,31 @@ def test_the_plate_is_released_however_the_collection_ends(tmp_path, monkeypatch
             collect.run(session, log=lambda *a: None)
     assert all(m["hold"] is True for m in console.moves())
     assert console.last() == console.tt + "/torque-off" and not console.torque
+
+
+def test_photos_the_plate_moved_through_are_taken_again_once(tmp_path, monkeypatch):
+    """The console's hold lease runs out ~20 s after a move: one running out mid-photo lets the
+    hand's cables pull the plate off, and the views kept the angle read before them. Moved more than
+    MISS_DEG during the photos: back onto the stop and once more; moving again, the steadier set."""
+    from hand_study import collect, hw
+    console = PlateConsole()
+    monkeypatch.setattr(hw, "call", console)
+    monkeypatch.setattr(hw.time, "sleep", lambda s: None)
+    monkeypatch.setattr(collect, "PLATE_SETTLE_S", 0.0)
+    drifts = [4.0, 0.2]
+
+    class Camera:
+        def shots(self):
+            n = len(drifts)
+            console.angle += drifts.pop(0) if drifts else 3.0         # the plate pulled off mid-photo
+            return {"a": f"set{n}".encode()}
+    plate, said = hw.Turntable(), []
+    plate.move(30.0)
+    views = collect.photograph_still(Camera(), plate, tmp_path, 30.0, said.append)
+    assert [m["angle"] for m in console.moves()] == [15.0, 30.0, 30.0]               # back onto the stop once
+    assert (tmp_path / "v030.jpg").read_bytes() == b"set1" and views[0]["angle"] == 30.0
+    assert "taking them again" in said[0]
+    drifts[:] = [5.0, 2.5]                                              # both sets moved: the one that moved less
+    plate.move(30.0)
+    views = collect.photograph_still(Camera(), plate, tmp_path, 30.0, said.append)
+    assert (tmp_path / "v030.jpg").read_bytes() == b"set1" and "keeping the set the plate moved 2.5°" in said[-1]
