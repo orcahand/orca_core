@@ -149,8 +149,11 @@ def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, mot
         of = Path(check).expanduser().absolute() if check is not True else latest_successful(hand)
         if of is None:
             raise SystemExit(f"no successful measurement of {hand} on this rig to check: measure it first")
-        if paths.run_info(of).get("hand") != hand:
+        if paths.run_info(of).get("hand") != hand or is_check(of):
             raise SystemExit(f"{of} is not a measurement of {hand}")
+        o = outcome(of)
+        if not o["successful"]:
+            raise SystemExit(f"{of} is not a successful measurement of {hand} ({o['why']}): check a successful one")
     run = paths.new_run(the_rig(), hand, protocol=CHECK if of else MEASURE, model=model,
                         **({"check_of": str(of)} if of else {}))
     tag = tag or f"{hand}-{run.name}"

@@ -226,7 +226,7 @@ def test_a_check_succeeds_when_it_finished_with_enough_poses_solved():
     assert run_hand.progress(check)["check"] and not run_hand.progress(of)["check"]
 
 
-def test_a_check_of_a_hand_with_no_successful_measurement_is_refused(monkeypatch):
+def test_a_check_of_anything_but_a_successful_measurement_of_the_hand_is_refused(monkeypatch):
     monkeypatch.setattr(run_hand, "the_hand", lambda hand_id: (HAND, "orcahand-right", {}))
     measured({"state": "aborted", "error": "x", "done": {}})
     with pytest.raises(SystemExit, match="no successful measurement of ser-0001"):
@@ -234,6 +234,12 @@ def test_a_check_of_a_hand_with_no_successful_measurement_is_refused(monkeypatch
     other = paths.new_run(RigConfig.load(), "ser-0002", protocol=run_hand.MEASURE)
     with pytest.raises(SystemExit, match="is not a measurement of ser-0001"):
         run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=other)
+    failed = measured({"state": "done", "done": {}}, returncode=1)
+    with pytest.raises(SystemExit, match="is not a successful measurement of ser-0001 \\(the night exited with 1\\)"):
+        run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=failed)
+    check = measured(protocol=run_hand.CHECK)
+    with pytest.raises(SystemExit, match="is not a measurement of ser-0001"):
+        run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=check)
 
 
 def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
@@ -262,7 +268,8 @@ def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
 
 
 def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
-    """run_hand --check --dry: a run folder of its own naming the measurement, its steps listed."""
+    """run_hand --check --dry: a run folder of its own naming the measurement, its steps listed, its
+    poses the first of the measurement's validation block as that planned them."""
     import yaml
     from visual_calibration.hand_model import description_root
     if description_root() is None:
@@ -271,12 +278,18 @@ def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
     folder.mkdir(parents=True)
     (folder / "hand.yaml").write_text(yaml.safe_dump({"schema": 1, "id": HAND, "model": "orcahand-right"}))
     of = measured()
+    planned = [{"id": "v-open-a", "q": {"index_mcp": 0.0}, "kind": "val", "group": "open"}] + [
+        {"id": f"v-random-{k}", "q": {"index_mcp": 7.5 * k}, "kind": "val", "approach": {"wrist": 1.0}}
+        for k in range(9)]
+    (of / "sessions" / "t-N08-V").mkdir(parents=True)
+    (of / "sessions" / "t-N08-V" / "plan.json").write_text(json.dumps({"configs": planned}))
     run, listed = run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=True)
     assert listed and run != of and run_hand.is_check(run) and paths.run_info(run)["check_of"] == str(of)
     spec, _ = run_hand.night_files(run)
     assert [s["name"] for s in spec["steps"]] == ["preflight", "snapshot", "N00-baseline", "mount", "C01-check", "check"]
     block = next(s for s in spec["steps"] if s["name"] == "C01-check")
     plan = json.loads((paths.Path(block["session"]) / "plan.json").read_text())
-    assert block["poses"] == night_check.CHECK_POSES and [c["id"] for c in plan["configs"]][0] == "v-open-a"
+    assert block["poses"] == night_check.CHECK_POSES
+    assert plan["configs"] == planned[:night_check.CHECK_POSES], "the measurement's own poses, as it planned them"
     assert plan["mount"] == "pending" and spec["steps"][-1]["of"] == str(of)
     assert sum(s["minutes"] for s in spec["steps"]) <= 10

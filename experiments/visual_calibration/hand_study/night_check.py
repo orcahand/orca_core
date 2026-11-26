@@ -1,7 +1,8 @@
 """The short camera check of a hand after its ranges were measured (and written to its board):
 preflight (the hand named is the one connected), its calibration in force archived (the ranges
 just measured, once the hand reconnected), a baseline pose that fixes the mount, and the first
-CHECK_POSES poses of the measurement's validation set (the open hand and random poses); then the
+CHECK_POSES poses of the measurement's own validation block, as it planned them (the open hand and
+random poses, the same joint targets and approaches); then the
 hand's accuracy on them with the ranges in force (quick.in_force, proposed/check.json). About
 5 minutes. hand_study.run_hand --check makes the run folder and that config and runs it all.
 
@@ -16,8 +17,9 @@ import json
 import os
 from pathlib import Path
 
+from hand_study import paths
 from hand_study.configs import JOINTS
-from hand_study.night_plan import S_PER_POSE, validation
+from hand_study.night_plan import S_PER_POSE
 from hand_study.plan import SPARSE_ANGLES, STUDY, Builder
 
 # TODO(decision): 6 poses and 4 solved well are a first guess for "about 5 minutes" and "can be solved".
@@ -25,10 +27,19 @@ CHECK_POSES = 6         # of the validation set: the open hand and 5 random pose
 CHECK_MIN_SOLVED = 4    # check poses that must be solved well, else the check could not tell anything
 
 
-def check_block() -> Builder:
-    """The first CHECK_POSES poses of the validation set, in its order and with its approaches."""
-    b = validation(wrist_lo=False)
-    b.out = b.out[:CHECK_POSES]
+VALIDATION = "N08-V"    # the measurement's validation block (night_quick)
+
+
+def check_block(of: Path) -> Builder:
+    """The first CHECK_POSES poses of measurement `of`'s validation block, taken from its plan (in its
+    order, with its approaches): planned again from the ranges now in force, its random poses would
+    not be the same."""
+    plan = Path(of) / "sessions" / f"{paths.run_info(Path(of)).get('tag')}-{VALIDATION}" / "plan.json"
+    configs = paths.read_json(plan).get("configs")
+    if not configs:
+        raise SystemExit(f"the measurement {of} has no validation plan ({plan}) to check against")
+    b = Builder()
+    b.out = [dict(c) for c in configs[:CHECK_POSES]]
     return b
 
 
@@ -36,7 +47,7 @@ def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: st
     assert os.environ.get("STUDY_ROM_CONFIG"), "set STUDY_ROM_CONFIG to the hand's config.yaml"
     base = Builder()
     base.add("zero", {}, kind="repeat", ref="open", side="start", visit=0)
-    blocks = [("N00-baseline", base, None), ("C01-check", check_block(), "pending")]
+    blocks = [("N00-baseline", base, None), ("C01-check", check_block(Path(of)), "pending")]
     night = {"tag": tag, "hand": hand, "check_of": of, "runs": {"A": run, "B": run}, "angles": SPARSE_ANGLES,
              "bench": str(bench), "motors": motors, "track_ma": track_ma, "rom_config": os.environ["STUDY_ROM_CONFIG"],
              "steps": [{"name": "preflight", "kind": "preflight", "minutes": 1},
