@@ -13,6 +13,8 @@ The XC430-T240BB-T has no current control, so the defaults are slow and soft,
 and any error (or Ctrl-C) releases the torque. Whenever the plate stops, the
 torque goes off (motor.hold_after_move: false): only a sweep and a hand run hold
 it at their stops (hold=True) through the photos, and release it at their end.
+A held move waits for a motor above MAX_HOLD_TEMP_C, and a latched hardware error
+is said by name before any move (state() reports both).
 
 The motor cannot tell the two sides of the arm apart: with the direction
 (gear_ratio's sign) wrong, homing ends on the other side and the travel still
@@ -53,6 +55,7 @@ TICK_S = 0.05
 IN_TURN_TOL_DEG = 2.0          # an angle this far past either end still counts as at the stop
 STALL_TICKS = 3                # lag on this many ticks in a row: a stall (one bad read is not)
 PROBE_TRIES, PROBE_TIMEOUT_S = 3, 0.5     # the motor CDC sometimes misses the first ORCA_ID?
+MAX_HOLD_TEMP_C = 60.0         # a move that holds the plate is refused above this (Present Temperature)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +76,8 @@ class TurntableState:
     calibrated: bool = False
     zero_from: str | None = None       # "homing" or "calibration"
     torque: bool = False
+    temperature_c: float | None = None         # the motor's Present Temperature (146); None: not read
+    hardware_error: list[str] | None = None    # its Hardware Error Status (70) by name: [] none, None not read
 
     def as_dict(self) -> dict:
         return {k: (round(v, 2) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -91,6 +96,11 @@ class MockTurntableClient(MockDynamixelClient):
     """The mock Dynamixel with the rig's hard stop on both sides of the arm."""
     _min_pos = -1.3                      # rad, wherever the motor happened to power up
     _max_motor_pos = -1.3 + np.radians(320.4)
+    temperature_c = 35.0                 # as the rig's motor through a held night (not the hand mock's random)
+
+    def read_temperature(self) -> np.ndarray:
+        self.check_connected()
+        return np.array([float(self.temperature_c) for _ in self.motor_ids])
 
 
 def _merged(cfg: Mapping) -> tuple[dict, dict, dict]:
@@ -186,6 +196,8 @@ class Turntable:
         self.lock = threading.Lock()
         self.torque = False
         self._off_failed = False                              # a torque-off write not taken: logged once
+        self.temperature_c: float | None = None               # the motor's last health reading (state())
+        self.hardware_error: list[str] | None = None
         self._last_motor: float | None = None
         self._abort: Callable[[], object] | None = None
 
@@ -251,11 +263,13 @@ class Turntable:
         if not self.lock.acquire(blocking=False):
             raise TurntableError("the turntable is busy")
         self._abort = abort
+        held = bool(self.cfg["hold_after_move"]) if hold is None else hold
         try:
             self._check_abort()
+            self._check_health(held)
             self._torque(True)
             out = fn(*a)
-            if not (bool(self.cfg["hold_after_move"]) if hold is None else hold):
+            if not held:
                 self._torque(False)
             return out
         except BaseException as e:
@@ -270,6 +284,29 @@ class Turntable:
     def _check_abort(self) -> None:
         if self._abort is not None and self._abort():
             raise TurntableError("stopped")
+
+    def _read_health(self) -> None:
+        """The motor's temperature and latched hardware error, read now (the bus must be free)."""
+        try:
+            temp = float(np.asarray(self.client.read_temperature(), dtype=float).ravel()[0])
+            self.temperature_c = temp if np.isfinite(temp) else None
+        except Exception:
+            self.temperature_c = None
+        try:
+            self.hardware_error = self.client.decode_hardware_error(self.client.read_hardware_error(self.motor_id))
+        except Exception:
+            self.hardware_error = None
+
+    def _check_health(self, held: bool) -> None:
+        """Before the torque goes on: a latched hardware error is said by name (the motor keeps its
+        torque off until it is power-cycled, so a move would read as a blocked plate); a move that
+        holds the plate (the torque on through the photos, minutes on end) waits for a hot motor."""
+        self._read_health()
+        if self.hardware_error:
+            raise TurntableError(f"turntable motor hardware error: {', '.join(self.hardware_error)} "
+                                 "(it keeps its torque off until it is power-cycled)")
+        if held and self.temperature_c is not None and self.temperature_c > MAX_HOLD_TEMP_C:
+            raise TurntableError(f"turntable motor at {self.temperature_c:.0f} °C: let it cool")
 
     def release(self) -> None:
         """Torque off (the plate turns freely; the multi-turn position, so the zero, is kept). A write
@@ -286,11 +323,18 @@ class Turntable:
             self.client.disconnect()
 
     def state(self) -> TurntableState:
-        """While a move runs, the angle is its last reading (the bus belongs to the move)."""
+        """While a move runs, the angle, temperature and hardware error are its last readings (the bus
+        belongs to the move)."""
         busy = self.lock.locked()
-        return TurntableState(True, self.mock, self.zero is not None, self.peek_angle(), busy, getattr(self.client, "port_name", None), self.motor_id,
+        angle = self.peek_angle()
+        if self.lock.acquire(blocking=False):
+            try:
+                self._read_health()
+            finally:
+                self.lock.release()
+        return TurntableState(True, self.mock, self.zero is not None, angle, busy, getattr(self.client, "port_name", None), self.motor_id,
                               bool(self.calibration.get("zero_in_turn_deg") is not None), self.zero_from,
-                              self.torque)
+                              self.torque, self.temperature_c, self.hardware_error)
 
     def _motor(self) -> float:
         self._last_motor = float(self.client.read_position_velocity_current().position[0])

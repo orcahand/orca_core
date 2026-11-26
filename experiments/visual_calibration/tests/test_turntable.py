@@ -239,3 +239,25 @@ def test_a_torque_off_the_motor_did_not_take_still_says_the_torque_is_on(monkeyp
     t.release()                                                        # taken at last
     assert not t.torque and not t.client._torque_enabled[t.motor_id]
     assert len([r for r in caplog.records if "torque-off write failed" in r.message]) == 1   # said once
+
+
+def test_a_hot_or_faulted_motor_is_said_and_a_hot_one_holds_nothing():
+    """Nothing read the plate motor's temperature while hand runs hold it for minutes at a stop: a
+    held move above MAX_HOLD_TEMP_C waits for it to cool (a move that releases still runs); a
+    latched hardware error is said by name before anything is asked of the motor."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    s = t.state().as_dict()
+    assert s["temperature_c"] == 35.0 and s["hardware_error"] == []
+    t.client.temperature_c = 61.0
+    assert t.state().temperature_c == 61.0
+    with pytest.raises(TurntableError, match="turntable motor at 61 °C: let it cool"):
+        t.move(30.0, hold=True)
+    assert not t.torque and abs(t.angle() - 30.0) > 5.0                # nothing moved, torque off
+    t.move(30.0)                                                       # released after: it runs
+    t.client.temperature_c = 40.0
+    t.client.latched_errors[t.motor_id] = 0x20
+    assert t.state().hardware_error == ["overload"]
+    with pytest.raises(TurntableError, match="hardware error: overload"):
+        t.move(45.0)
+    assert not t.torque
