@@ -195,3 +195,22 @@ def test_the_torque_is_off_whenever_the_plate_stops():
     held.move(20.0)
     assert held.torque
     held.close()
+
+
+def test_an_abort_ends_the_motion_within_a_tick_and_releases_the_torque():
+    """A one-button chain's Stop / E-STOP: asked before the torque goes on and at every tick."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    ticks = []
+
+    def abort():
+        ticks.append(t.angle(cached=True))
+        return len(ticks) > 5
+    with pytest.raises(TurntableError, match="stopped"):
+        t.move(200.0, hold=True, abort=abort)
+    assert not t.torque and t.angle() < 100.0 and len(ticks) == 6
+    with pytest.raises(TurntableError, match="stopped"):
+        t.move(10.0, hold=True, abort=lambda: True)
+    assert not t.torque and not t.lock.locked()
+    t.move(30.0)
+    assert abs(t.angle() - 30.0) < 0.5, "the next move without one runs"

@@ -23,6 +23,7 @@ import copy
 import logging
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from orca_core.utils.utils import _version_sort_key, read_yaml, write_yaml_atomic
@@ -43,6 +44,7 @@ RIG_FILE_KEYS = rig_home.RIG_FILE_KEYS   # ... but these, rig_home's record of t
 LOCAL_NEW_KEYS = (("cameras", "*", "uvc", "device", "location"),)   # set by a rig, left out of config.yaml
 HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only": "abort"}   # config.yaml `hand_study`
 MASK_ONLY_MODES = ("abort", "warn")
+RIG_LOCAL_UVC = ("absolute_focus", "absolute_exposure_time")   # tuned by the full rig calibration, kept in rig.yaml
 _warned_left: set = set()
 
 
@@ -59,6 +61,26 @@ def _home_of(tracked: dict, rig_id: str | None) -> str | None:
         return str(rig_home.rig_dir(rid))
     except rig_home.RigIdError:
         return None
+
+
+def save_rig_local_uvc(rig: "RigConfig", values: Mapping[str, Mapping]) -> str:
+    """Write the controls the full rig calibration tuned, {camera: {control: value}} (RIG_LOCAL_UVC,
+    ints in uvcc units), into the rig's rig.yaml as cameras.<c>.uvc.<control>: RigConfig.save_local,
+    so every later load of the rig (and so every preflight) sets them over config.yaml's."""
+    bad = {k for v in values.values() for k in v} - set(RIG_LOCAL_UVC)
+    if bad:
+        raise RigConfigError(f"rig.yaml keeps only {', '.join(RIG_LOCAL_UVC)}, not {', '.join(sorted(bad))}")
+    return rig.save_local({"cameras": {str(cam): {"uvc": {k: int(v) for k, v in controls.items()}}
+                                       for cam, controls in values.items() if controls}})
+
+
+def _staged(raw: dict, uvc: Mapping[str, Mapping] | None) -> dict:
+    """`uvc` {camera: {control: value}} as a layer over the merged config (the old `camera:` block is "a")."""
+    if not uvc:
+        return {}
+    if raw.get("cameras"):
+        return {"cameras": {c: {"uvc": dict(v)} for c, v in uvc.items() if c in raw["cameras"] and v}}
+    return {"camera": {"uvc": dict(uvc[DEFAULT_CAMERA])}} if uvc.get(DEFAULT_CAMERA) else {}
 
 
 def rigs_dir() -> str:
@@ -282,13 +304,15 @@ class RigConfig:
 
     @classmethod
     def load(cls, name: str = DEFAULT_RIG_NAME, version: str | None = None, path: str | None = None,
-             rig_id: str | None = None) -> "RigConfig":
+             rig_id: str | None = None, uvc: Mapping[str, Mapping] | None = None) -> "RigConfig":
         """The rig's config from the repo, its own files from its folder under ORCA_HOME: that of
         `rig_id`, else of the board turntable.yaml pins. A rig loaded from a folder of its own
-        (`path`: a copy for a test, or of a past calibration) keeps its files there."""
+        (`path`: a copy for a test, or of a past calibration) keeps its files there. `uvc` {camera:
+        {control: value}} goes over config.yaml and rig.yaml for this load only (the full
+        calibration's tuned values before they are saved)."""
         # An explicit path is a self-contained rig folder: its calibration files (and rig.yaml) are
         # read and written there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
-        loaded = {"name": name, "version": version, "path": path, "rig_id": rig_id}
+        loaded = {"name": name, "version": version, "path": path, "rig_id": rig_id, "uvc": uvc}
         home = path
         path = path or get_rig_path(name, version)
         tracked = _read_tracked(path)
@@ -297,7 +321,8 @@ class RigConfig:
         where = os.path.join(home or "", LOCAL_FILE)
         check_local(tracked, local, where)
         try:
-            config = cls._from_raw(path, merged(tracked, local))
+            raw = merged(tracked, local)
+            config = cls._from_raw(path, merged(raw, _staged(raw, uvc)))
         except RigConfigError as e:
             raise RigConfigError(f"{e} (with {where})" if local else str(e)) from e
         config.home, config.local, config.tracked, config.loaded = home, local, copy.deepcopy(tracked), loaded

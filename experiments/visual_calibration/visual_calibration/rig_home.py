@@ -3,7 +3,8 @@
     <ORCA_HOME>/rigs/<rig id>/              (default ~/.orca, orca_core.hand_store.orca_home)
       rig.yaml                          the board's USB serial, for a board with a rig ID (id,
                                         usb_serial); every other key: this rig's own values over
-                                        config.yaml (rig_config)
+                                        config.yaml (rig_config), e.g. the camera controls the full
+                                        rig calibration tuned (rig_config.save_rig_local_uvc)
       calibration.yaml                  the solver's lens, camera, axis and tower (steps 1a, 1b)
       turntable_calibration.yaml        the motor calibration
       sessions/<id>/                    the photo sessions of the rig steps (orca-ui)

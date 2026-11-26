@@ -516,6 +516,33 @@ class RigCameras:
         self.notes = {}
         return report
 
+    def tune(self, detector, check: Callable[[], None] | None = None) -> dict:
+        """Every camera's focus and exposure tuned on the tower (camera_tune.tune), after a preflight
+        proved which camera is which: {camera: what came of it}. The cameras are left at the tuned
+        values, not saved; the next preflight sets what the config (and the rig's rig.yaml) says.
+        --mock: nothing to tune ({camera: {"tuned": False}})."""
+        from visual_calibration import camera_tune
+        with self.lock:
+            self._require()
+            if self.mock:
+                return {c: {"tuned": False, "why": "mock cameras have no controls"} for c in self.names}
+            out = {}
+            for c in self.names:
+                u = self.controls(c)
+                if u is None:
+                    raise CameraSettingsError(f"camera {c}: no uvc block in config.yaml, nothing to tune")
+                try:
+                    out[c] = {"tuned": True, **camera_tune.tune(u, lambda after, c=c: self.cams[c].still(after=after),
+                                                                 detector, self.config(c)["uvc"], check)}
+                except camera_tune.TuneError as e:
+                    raise CameraIdentityError(f"camera {c} {e}") from e
+            return self._checked(out)
+
+    def unverify(self) -> None:
+        """The next still needs a preflight again (which sets the controls from the config)."""
+        with self.lock:
+            self.verified = None
+
     # ---- stills
     def _checked(self, frames):
         """The frames, if no capture was reopened while they were taken."""

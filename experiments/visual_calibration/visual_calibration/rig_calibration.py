@@ -45,6 +45,7 @@ from visual_calibration.camera import Lens, nominal_lens
 from visual_calibration.detect import TileDetection, _cv2
 from visual_calibration.mounting import MOUNTINGS, Mounting, mounting_from_cameras, wrap
 from visual_calibration.rig_config import DEFAULT_CAMERA
+from visual_calibration.save_gate import FIT_BLOCK_PX
 from visual_calibration.solve import least_squares
 
 DISTORTION = ("k1", "k2", "p1", "p2", "k3")
@@ -56,6 +57,9 @@ DEFAULT_SEARCH = {
     "tile": {"translation": {"bound": [1.0] * 3, "sigma": [0.3] * 3},
              "rotation": {"bound": [1.0] * 3, "sigma": [0.3] * 3}},
 }
+# A camera far from its config mount is fitted without the mount's prior; the solve stands when that
+# fit would pass the save gate (save_gate.FIT_BLOCK_PX), else it refuses as before.
+FAR_CAMERA_MAX_FIT_PX = FIT_BLOCK_PX
 HAND_TURNED = {"bound": 30.0, "sigma": 10.0}   # stops set by hand: the angle is nearly free
 
 
@@ -151,6 +155,7 @@ class RigCalibration:
     mounting: Mounting | None = None
     camera_rms: dict[str, float] = field(default_factory=dict)
     camera_points: dict[str, int] = field(default_factory=dict)
+    camera_far: dict[str, dict] = field(default_factory=dict)     # far from their config mount: fitted freely
 
     @property
     def lens(self) -> Lens:
@@ -324,7 +329,13 @@ def calibrate_rig(obj: CalibrationObject, photos: Sequence[Photo], size: tuple[i
     for s in stops:
         if s not in corr0:
             corr0[s] = turn(s, [i for i, p in enumerate(photos) if p.stop_deg == s])
-    prior = {c: nominal_camera_check(cam0[c], priors[c]) for c in cams if c in priors}
+    prior, far = {}, {}
+    for c in cams:
+        if c in priors:
+            try:
+                prior[c] = nominal_camera_check(cam0[c], priors[c])
+            except CameraFarFromConfig as e:          # fitted without its prior; the fit decides (below)
+                far[c] = e
     free_stops = [s for s in stops if s != pinned]
     tiles = sorted({d.tile for p in photos for d in p.detections})
     free_tiles = [] if tile_poses else [t for t in tiles if t != obj.reference]
@@ -428,13 +439,22 @@ def calibrate_rig(obj: CalibrationObject, photos: Sequence[Photo], size: tuple[i
     err = np.linalg.norm(pixels(x) - uv, axis=1)
     # The gauge: turn everything about the axis so the gauge camera is at its CAD azimuth.
     yb = float(_as1(tw.get("yaw", DEFAULT_SEARCH["tower"]["yaw"])["bound"])[0])
-    alpha = float(np.clip(wrap(np.degrees(np.arctan2(eye[1], eye[0]) - np.arctan2(tc[ref][1], tc[ref][0]))), -yb, yb))
+    turn = float(wrap(np.degrees(np.arctan2(eye[1], eye[0]) - np.arctan2(tc[ref][1], tc[ref][0]))))
+    alpha = float(np.clip(turn, -yb, yb))
+    if ref in far and abs(turn) > yb:
+        # The gauge camera off its config azimuth by more than the gauge may turn: every pixel still
+        # fits, but the mounting and the rig frame would be wrong. Refused as before.
+        raise ValueError(f"{far[ref]} (it is {turn:+.0f}° about the axis from its mount, the gauge turns at most {yb:g}°)")
     G = _rz(np.array([alpha]))[0]
     Rc, tc, off = {c: G @ R for c, R in Rc.items()}, {c: G @ t for c, t in tc.items()}, G @ off
     Q = G @ M                                         # = Rx(a) Ry(b) Rz(yaw)
     tilt_out = np.degrees([np.arctan2(-Q[1, 2], Q[2, 2]), np.arcsin(np.clip(Q[0, 2], -1, 1))])
     yaw_out = float(np.degrees(np.arctan2(-Q[0, 1], Q[0, 0])) % 360.0)
     rms = lambda m: float(np.sqrt((err[m] ** 2).mean()))
+    overall = rms(np.ones_like(err, bool))
+    if far and not overall <= FAR_CAMERA_MAX_FIT_PX:
+        e = next(iter(far.values()))
+        raise ValueError(f"{e} (fitted without the mount, the fit is {overall:.2f} px, over {FAR_CAMERA_MAX_FIT_PX:g} px)")
 
     def lens_of(c):
         v = x[at_lens[c]:at_lens[c] + n_lens]
@@ -456,7 +476,7 @@ def calibrate_rig(obj: CalibrationObject, photos: Sequence[Photo], size: tuple[i
         axis_tilt=tilt_out, axis_offset=off[:2].copy(), tower_yaw=yaw_out,
         stop_corrections={float(s): float(c) for s, c in sorted(corr.items())},
         tile_poses={t: Transform.from_rotation_translation(Rt[j], tt[j]) for j, t in enumerate(tiles)},
-        rms_px=rms(np.ones_like(err, bool)),
+        rms_px=overall,
         photo_rms={_photo_name(p): rms(pi == k) for k, p in enumerate(photos)},
         tile_rms={t: rms(ti == j) for j, t in enumerate(tiles)},
         points=len(err),
@@ -465,6 +485,7 @@ def calibrate_rig(obj: CalibrationObject, photos: Sequence[Photo], size: tuple[i
         mounting=mounting if mount_yaw is None else mounting.with_yaw(yaw),
         camera_rms={c: rms(ci == k) for k, c in enumerate(cams)},
         camera_points={c: int((ci == k).sum()) for k, c in enumerate(cams)},
+        camera_far={c: {"mm": round(e.mm, 1), "deg": round(e.deg, 1), "message": str(e)} for c, e in far.items()},
     )
 
 
@@ -662,15 +683,25 @@ def _dist0(lens: Lens, model: Sequence[str]) -> np.ndarray:
     return np.array([float(d.get(k, 0.0)) for k in model])
 
 
+class CameraFarFromConfig(ValueError):
+    """The camera found in the photos is not where config.yaml's mount puts it (`mm`, `deg` off)."""
+
+    def __init__(self, message: str, mm: float, deg: float):
+        super().__init__(message)
+        self.mm, self.deg = mm, deg
+
+
 def nominal_camera_check(cam0: Transform, prior: Mapping) -> tuple[np.ndarray, float]:
     """The camera found in the first photo against the CAD: the lens within
     `bound_mm` of `position`, looking within `bound_deg` of `look_at`. Returns
-    (position, sigma_mm) for the fit's prior."""
+    (position, sigma_mm) for the fit's prior; CameraFarFromConfig when it is not (calibrate_rig
+    then fits that camera without the prior and refuses only when that fit is bad)."""
     eye, target = np.asarray(prior["position"], float), np.asarray(prior["look_at"], float)
     off = float(np.linalg.norm(cam0.translation - eye))
     view = (target - eye) / np.linalg.norm(target - eye)
     angle = float(np.degrees(np.arccos(np.clip(cam0.rotation[:, 2] @ view, -1, 1))))
     if off > float(prior.get("bound_mm", 30.0)) or angle > float(prior.get("bound_deg", 10.0)):
-        raise ValueError(f"the camera is {off:.0f} mm and {angle:.0f}° from where the rig config puts it "
-                         f"({eye.round(1).tolist()}): check the camera mount setting in config.yaml")
+        raise CameraFarFromConfig(f"the camera is {off:.0f} mm and {angle:.0f}° from where the rig config puts it "
+                                  f"({eye.round(1).tolist()}): check the camera mount setting in config.yaml",
+                                  off, angle)
     return eye, float(prior.get("sigma_mm", 10.0))

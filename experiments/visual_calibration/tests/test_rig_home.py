@@ -154,3 +154,24 @@ def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
     back = RigConfig.load(path=str(path))
     assert back.cameras["a"]["mount"]["distance"] == 270.0 and back.raw["turntable"]["board"]["usb_serial"] == RIG_SERIAL
     assert back.cameras["b"]["uvc"]["absolute_focus"] == 21
+
+
+def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_home):
+    from visual_calibration.rig_config import save_rig_local_uvc, RigConfigError
+    base = RigConfig.load(rig_id="rig-4")
+    assert rig_home.remember("0123456789ABCDEF", "rig-4") == "rig-4"
+    path = save_rig_local_uvc(base, {"b": {"absolute_focus": 21, "absolute_exposure_time": 300}})
+    assert path == str(orca_home / "rigs" / "rig-4" / "rig.yaml")
+    doc = yaml.safe_load(open(path).read())
+    assert doc["usb_serial"] == "0123456789ABCDEF", "the board's serial is kept beside them"
+    rig = RigConfig.load(rig_id="rig-4")
+    assert rig.cameras["b"]["uvc"]["absolute_focus"] == 21 and rig.cameras["b"]["uvc"]["absolute_exposure_time"] == 300
+    assert rig.cameras["b"]["uvc"]["gain"] == 0, "every other control stays config.yaml's"
+    assert rig.cameras["a"]["uvc"] == base.cameras["a"]["uvc"]
+    assert RigConfig.load(rig_id="rig-5").cameras["b"]["uvc"] == base.cameras["b"]["uvc"], "another rig: its own"
+    staged = RigConfig.load(rig_id="rig-4", uvc={"a": {"absolute_focus": 40}})
+    assert staged.cameras["a"]["uvc"]["absolute_focus"] == 40 and staged.raw["camera"]["uvc"]["absolute_focus"] == 40
+    rig_home.remember("FEDCBA9876543210", "rig-4")                     # the board swapped: the tuned values stay
+    assert RigConfig.load(rig_id="rig-4").cameras["b"]["uvc"]["absolute_focus"] == 21
+    with pytest.raises(RigConfigError, match="keeps only"):
+        save_rig_local_uvc(base, {"a": {"gain": 3}})
