@@ -83,6 +83,38 @@ def test_exposure_is_flicker_safe_bright_and_unclipped(detector):
     assert r["absolute_exposure_time"] == 200 and r["exposure"]["tried"][300]["clipped"] > camera_tune.MAX_CLIPPED
 
 
+class Jitter:
+    """The tile detector, losing `drop` corners every other frame (as the real one does now and then)."""
+
+    def __init__(self, detector, drop):
+        self.detector, self.obj, self.drop, self.calls = detector, detector.obj, drop, 0
+
+    def detect(self, img):
+        from dataclasses import replace
+        self.calls += 1
+        dets = self.detector.detect(img)
+        if self.calls % 2 or not dets:
+            return dets
+        d = dets[0]
+        return [replace(d, ids=d.ids[:-self.drop], uv=d.uv[:-self.drop]), *dets[1:]]
+
+
+def test_exposure_never_takes_a_clipped_one_when_the_corner_count_jitters(detector):
+    """Review 26 Nov: a detector losing a corner now and then had no exposure "stable", and the
+    tuner then took the most corners, clipped or not (300, 8% of the tile pixels clipped)."""
+    cam = Camera(sharp=60, gain=240 / 200)                                 # 300 clips the whites
+    r = camera_tune.tune(cam, cam.grab, Jitter(detector, 1), {"power_line_frequency": 1})
+    assert r["absolute_exposure_time"] == 200 and r["exposure"]["ok"], "a corner's jitter is still stable"
+    cam = Camera(sharp=60, gain=240 / 200)
+    r = camera_tune.tune(cam, cam.grab, Jitter(detector, 6), {"power_line_frequency": 1})
+    assert r["absolute_exposure_time"] == 200 and not r["exposure"]["ok"] and "unclipped" in r["exposure"]["why"]
+    assert r["exposure"]["tried"][300]["clipped"] > camera_tune.MAX_CLIPPED
+    cam = Camera(sharp=60, gain=4.0)                                       # every exposure clips
+    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1, "absolute_exposure_time": 100})
+    assert r["absolute_exposure_time"] == 100 and not r["exposure"]["ok"] and "config.yaml's 100" in r["exposure"]["why"]
+    assert cam.state["absolute_exposure_time"] == 100
+
+
 def test_no_tower_in_view_is_refused_before_anything_is_set(detector):
     cam = Camera()
     cam.base = np.ones_like(cam.base)

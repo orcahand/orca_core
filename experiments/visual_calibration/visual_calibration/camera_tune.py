@@ -8,8 +8,10 @@ hand run locks them; the quick rig check and the hand run never tune.
   Laplacian over the tiles' pattern (found once, before the sweep: the tower does not move);
 - exposure: absolute_exposure_time among the flicker-safe values (multiples of half the mains
   period: 10 ms at 50 Hz, the camera's power_line_frequency) up to one frame (EXPOSURE_MAX): the one
-  that finds the most tile corners, the same count in every frame, with at most MAX_CLIPPED of the
-  tile pixels clipped; ties: the brightest tile whites. Gain stays as config.yaml has it (0).
+  that finds the most tile corners, about the same count in every frame (STABLE_CORNERS), with at
+  most MAX_CLIPPED of the tile pixels clipped; ties: the brightest tile whites. None steady: the
+  most corners among the unclipped; every one clipped: config.yaml's exposure kept. Gain stays as
+  config.yaml has it (0).
 
 Bounded: ~13 focus and 3 exposure settings, ~20 s a camera (each uvcc call ~0.7 s).
 """
@@ -29,6 +31,7 @@ SETTLE_S = 0.4                              # a control set this long ago shows 
 EXPOSURE_FRAMES = 3                         # frames per exposure: the corner count must hold in each
 EXPOSURE_MAX = 333                          # 100 µs units: one frame at 30 fps
 MAX_CLIPPED = 0.01                          # share of tile pixels at CLIP_LEVEL (as uvc.compare)
+STABLE_CORNERS, STABLE_SHARE = 2, 0.01      # an exposure's frames agree within this many corners (or share)
 WHITE_PERCENTILE = 95                       # "the tile whites": this percentile of the tile pixels
 MIN_CORNERS = 12                            # as the preflight's tile check
 
@@ -97,10 +100,18 @@ def tune_focus(set_focus: Callable[[int], None], grab: Callable[[float], np.ndar
     return {"best": best, "scores": {k: round(v, 1) for k, v in sorted(scores.items())}}
 
 
+def _stable(counts: list[int]) -> bool:
+    """The corner counts of one exposure's frames hold: within STABLE_CORNERS (or STABLE_SHARE of the
+    most) of each other; a corner or two found in one frame and not the next is the detector's jitter."""
+    return max(counts) - min(counts) <= max(STABLE_CORNERS, STABLE_SHARE * max(counts))
+
+
 def tune_exposure(set_exposure: Callable[[int], None], grab: Callable[[float], np.ndarray], detector,
-                  candidates, check: Callable[[], None] | None = None, frames: int = EXPOSURE_FRAMES) -> dict:
-    """The exposure with the most corners, found in every one of `frames` frames, tile whites not
-    clipped: {best, ok, why, tried {value: {corners, stable, white, clipped}}}."""
+                  candidates, check: Callable[[], None] | None = None, frames: int = EXPOSURE_FRAMES,
+                  keep: int | None = None) -> dict:
+    """The exposure with the most corners, found in every one of `frames` frames (_stable), tile
+    whites not clipped: {best, ok, why, tried {value: {corners, stable, white, clipped}}}. None
+    stable: the most corners among the unclipped; none unclipped either: `keep` (the config's)."""
     tried: dict[int, dict] = {}
     for v in candidates:
         if check:
@@ -116,15 +127,21 @@ def tune_exposure(set_exposure: Callable[[int], None], grab: Callable[[float], n
             px = gray[tile_mask(gray.shape, dets, detector.obj)]
             whites.append(float(np.percentile(px, WHITE_PERCENTILE)) if px.size else 0.0)
             clipped.append(float((px >= CLIP_LEVEL).mean()) if px.size else 0.0)
-        tried[int(v)] = {"corners": counts, "stable": len(set(counts)) == 1, "white": round(float(np.mean(whites)), 1),
+        tried[int(v)] = {"corners": counts, "stable": _stable(counts), "white": round(float(np.mean(whites)), 1),
                          "clipped": round(max(clipped), 4)}
-    good = [v for v, t in tried.items() if t["stable"] and t["clipped"] <= MAX_CLIPPED and min(t["corners"]) > 0]
-    pool = good or list(tried)
-    best = max(pool, key=lambda v: (min(tried[v]["corners"]), -tried[v]["clipped"] if not good else 0,
-                                    tried[v]["white"]))
-    why = None if good else ("no exposure kept the same corners in every frame with the tile whites unclipped: "
-                             f"kept {best} (the most corners)")
-    return {"best": best, "ok": bool(good), "why": why, "tried": tried}
+    unclipped = [v for v, t in tried.items() if t["clipped"] <= MAX_CLIPPED and min(t["corners"]) > 0]
+    good = [v for v in unclipped if tried[v]["stable"]]
+    pool = good or unclipped
+    if pool:
+        best = max(pool, key=lambda v: (min(tried[v]["corners"]), tried[v]["white"]))
+    else:
+        best = keep if keep is not None else min(tried, key=lambda v: (tried[v]["clipped"], -min(tried[v]["corners"])))
+    why = (None if good else
+           f"no exposure kept its corners from frame to frame: kept {best} (the most corners, the tile whites "
+           "unclipped)" if pool else
+           f"every exposure clipped the tile whites (over {MAX_CLIPPED:.0%}) or found no corner: kept "
+           + (f"config.yaml's {best}" if keep is not None else f"{best} (the least clipped)"))
+    return {"best": int(best), "ok": bool(good), "why": why, "tried": tried}
 
 
 def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
@@ -142,7 +159,8 @@ def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
     controls.set("absolute_focus", max(FOCUS_RANGE[0], focus["best"] - FOCUS_APPROACH))
     controls.set("absolute_focus", focus["best"])
     exposure = tune_exposure(lambda v: controls.set("absolute_exposure_time", v), grab, detector,
-                             exposure_candidates(uvc.get("power_line_frequency")), check)
+                             exposure_candidates(uvc.get("power_line_frequency")), check,
+                             keep=uvc.get("absolute_exposure_time"))
     controls.set("absolute_exposure_time", exposure["best"])
     return {"absolute_focus": focus["best"], "absolute_exposure_time": exposure["best"], "focus": focus,
             "exposure": exposure, "was": {k: uvc.get(k) for k in ("absolute_focus", "absolute_exposure_time")},
