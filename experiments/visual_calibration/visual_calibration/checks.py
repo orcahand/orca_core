@@ -15,6 +15,7 @@ from orca_core.kinematics.transforms import Transform
 from visual_calibration.calibration_object import CalibrationObject
 from visual_calibration.mounting import coverage
 from visual_calibration.rig_config import DEFAULT_CAMERA, RigConfig
+from visual_calibration.save_gate import camera_far_text
 
 DEFAULT_CHECKS = {"max_fit_px": 1.0, "max_photo_median_px": 1.0, "warn_photo_px": 2.0, "max_held_out_px": 1.0,
                   "max_hold_px": 1.0, "max_tower_tilt_deg": 0.5, "max_tower_offset_mm": 2.0,
@@ -100,11 +101,10 @@ def solve_warnings(rig: RigConfig, step: str, result: Mapping, photos: Sequence)
                            "Check the motor holds the plate (PWM cap, backlash) and that the plate turns freely.",
                            worst_stop=worst, correction_deg=_r(corr[worst], 3)))
     for k, far in (result.get("camera_far") or {}).items():
+        what, fix = camera_far_text(k, far)
         out.append(warning("camera_far_from_config", "warning",
-                           f"Camera {k} is {far['mm']:.0f} mm and {far['deg']:.0f}° from where config.yaml puts its "
-                           "mount: solved without the mount, the fit stands.",
-                           f"Set cameras.{k}.mount (distance, height, tilt) in config.yaml to the holes the camera is in.",
-                           camera=k, mm=far["mm"], deg=far["deg"]))
+                           f"{what[0].upper()}{what[1:]}: solved without the mount, the fit stands.",
+                           f"{fix[0].upper()}{fix[1:]}.", camera=k, mm=far["mm"], deg=far["deg"]))
     for k in [DEFAULT_CAMERA, *(result.get("cameras") or {})]:
         cam, nominal = (result if k == DEFAULT_CAMERA else result["cameras"][k]).get("camera"), rig.nominal_of(k)
         if not (cam and cam.get("translation") is not None and nominal):

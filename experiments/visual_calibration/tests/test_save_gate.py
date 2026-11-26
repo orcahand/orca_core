@@ -1,7 +1,7 @@
 """The rig calibration's save gate (visual_calibration.save_gate): its boundaries, as decided 26 Nov."""
 import pytest
 
-from visual_calibration.save_gate import gate
+from visual_calibration.save_gate import camera_far_text, gate
 
 
 def rotation(fit=0.9, a=(0.09, 0.04), b=(0.12, 0.09), photos=None, far=None) -> dict:
@@ -42,7 +42,7 @@ def test_single_photos_never_block_and_those_over_3_px_are_listed_for_a_retake()
 def test_a_camera_far_from_its_mount_is_a_warning_and_a_bad_fit_still_blocks():
     far = {"a": {"mm": 85.0, "deg": 6.5, "message": "..."}}
     g = gate(rotation(far=far), "rotation")
-    assert g["verdict"] == "warn" and "camera a is 85 mm and 6.5° from where config.yaml puts its mount" in g["warnings"][0]
+    assert g["verdict"] == "warn" and "camera a is 85 mm and 6.5° from where its mount puts it" in g["warnings"][0]
     assert gate(rotation(fit=2.0, far=far), "rotation")["verdict"] == "block"
 
 
@@ -54,3 +54,18 @@ def test_nothing_solved_or_no_precision_blocks_and_1a_is_gated_on_its_fit_only()
     assert gate(nan, "rotation")["blocks"] == ["camera b's precision is unknown"]
     assert gate({"camera_fit": {"reprojection_px": 1.2}, "std": {}}, "camera")["verdict"] == "warn"
     assert gate({"camera_fit": {"reprojection_px": 1.7}}, "camera")["verdict"] == "block"
+
+
+def test_a_camera_far_from_its_mount_is_told_to_set_it_in_rig_yaml_the_same_everywhere():
+    """Review 26 Nov: the mount is the rig's own value (rig.yaml); both texts said config.yaml, and
+    each worded it its own way."""
+    from visual_calibration.checks import solve_warnings
+    from visual_calibration.rig_config import RigConfig
+    far = {"b": {"mm": 85.0, "deg": 6.5}}
+    what, fix = camera_far_text("b", far["b"])
+    assert "rig.yaml" in fix and "config.yaml" not in fix
+    g = gate(rotation(far=far), "rotation")
+    assert g["warnings"] == [f"{what}: {fix}"]
+    w = next(w for w in solve_warnings(RigConfig.load(), "rotation", {"camera_far": far}, [])
+             if w["code"] == "camera_far_from_config")
+    assert w["message"].lower().startswith(what.lower()) and w["fix"].lower() == f"{fix}."

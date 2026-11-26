@@ -3,7 +3,7 @@
 - the overall fit (RMS over every corner) above FIT_BLOCK_PX: blocked; FIT_WARN_PX..FIT_BLOCK_PX: a warning;
 - a camera's solved precision (the solve's `std` of its translation, rotation) worse than
   PRECISION_MM or PRECISION_DEG on any axis: blocked (1b only: 1a solves no camera pose);
-- a camera far from its config.yaml mount (the solve's `camera_far`, rig_calibration): a warning;
+- a camera far from its mount (rig.yaml over config.yaml; the solve's `camera_far`): a warning;
 - single photos never block; those above RETAKE_PX are listed for a retake.
 
 `gate(result, step)`: {verdict: ok | warn | block, fit_px, blocks, warnings, precision, retake, limits}.
@@ -41,6 +41,15 @@ def precision(result: Mapping) -> dict[str, dict]:
     return out
 
 
+def camera_far_text(cam: str, far: Mapping) -> tuple[str, str]:
+    """What a camera far from its mount (the solve's camera_far {mm, deg}) is told, and its fix,
+    for the save gate and checks.solve_warnings alike: the mount is the rig's own value (its holes),
+    set in its rig.yaml, which lies over config.yaml's design."""
+    return (f"camera {cam} is {far['mm']:.0f} mm and {far['deg']:.1f}° from where its mount puts it "
+            "(the rig's rig.yaml over config.yaml)",
+            f"set cameras.{cam}.mount (distance, height, tilt) in the rig's rig.yaml to the holes the camera is in")
+
+
 def gate(result: Mapping | None, step: str) -> dict:
     """The save gate for a "camera" (1a) or "rotation" (1b) solve's result (session result.yaml)."""
     out = {"verdict": "block", "fit_px": None, "blocks": [], "warnings": [], "precision": {}, "retake": [],
@@ -68,8 +77,7 @@ def gate(result: Mapping | None, step: str) -> dict:
                     f"±{PRECISION_DEG:g}°)" if math.isfinite(p["mm"] + p["deg"])
                     else f"camera {c}'s precision is unknown")
     for c, far in (result.get("camera_far") or {}).items():
-        out["warnings"].append(f"camera {c} is {far['mm']:.0f} mm and {far['deg']:.1f}° from where config.yaml "
-                               "puts its mount: set the mount (distance, height, tilt) to the holes it is in")
+        out["warnings"].append(": ".join(camera_far_text(c, far)))
     out["retake"] = [{"photo": k, "px": round(float(v), 3)}
                      for k, v in sorted((result.get("per_photo_px") or {}).items(), key=lambda kv: -kv[1])
                      if float(v) > RETAKE_PX]
