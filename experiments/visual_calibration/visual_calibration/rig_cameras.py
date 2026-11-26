@@ -44,7 +44,6 @@ from visual_calibration.uvc import (
     as_location,
     ensure,
     find_device,
-    shared_addresses,
     usb_devices,
     wanted,
 )
@@ -337,18 +336,21 @@ class RigCameras:
         return found, drops
 
     def _twin_addresses(self) -> str:
-        """Why uvcc may have dimmed one camera for both: cameras sharing a USB address
-        (uvc.shared_addresses), from the listing the preflight resolved them with; "" when none do."""
+        """Why uvcc may have dimmed one camera for both: cameras sharing vendor, product and USB
+        address (what uvcc selects by), from the listing the preflight resolved them with; "" when
+        none do."""
         try:
             usb = self._listing[1] if self._listing else []
             found = match_cameras({c: self.device(c) for c in self.names}, usb)
         except (CameraIdentityError, CameraSettingsError, KeyError):
             return ""
-        by_id = {id(d): c for c, d in found.items()}
-        clash = [[by_id[id(d)] for d in g if id(d) in by_id] for g in shared_addresses(list(found.values()))]
-        return "".join(f"; cameras {' and '.join(g)} share USB address {found[g[0]].get('address')}: uvcc selects "
-                       "a camera by vendor, product and address only, so its commands for the one reach the other: "
-                       f"{TWIN_ADDRESS_FIX}" for g in clash if len(g) > 1)
+        groups: dict[tuple, list[str]] = {}
+        for c, d in found.items():
+            if d.get("address") is not None:
+                groups.setdefault((d.get("vendor"), d.get("product"), d["address"]), []).append(c)
+        return "".join(f"; cameras {' and '.join(g)} share USB address {key[2]}: uvcc selects a camera by vendor, "
+                       f"product and address only, so its commands for the one reach the other: {TWIN_ADDRESS_FIX}"
+                       for key, g in groups.items() if len(g) > 1)
 
     def tile_check(self, detector, frames: Mapping[str, np.ndarray] | None = None) -> dict:
         """Each camera's height above the plate from PnP on its tiles, against its mount. Needs the tower."""
