@@ -369,8 +369,12 @@ class Night:
             beat("waiting for the baseline solve")
             time.sleep(10)
         est = json.loads(e.read_text())
-        if est.get("suspect") or est["rms_px"] > 12:          # rig 330 + crop: 9.6 px is a normal baseline
-            raise Abort(f"baseline fit not good enough for the mount: rms {est['rms_px']}, suspect {est.get('suspect')}")
+        why, warned = self.mount_suspect(est)
+        if why or est["rms_px"] > 12:                         # rig 330 + crop: 9.6 px is a normal baseline
+            raise Abort(f"baseline fit not good enough for the mount: rms {est['rms_px']}, suspect {why or None}")
+        if warned:
+            self.log(f"mount check: masks flagged, the run goes on (rms {est['rms_px']:.2f} px; hand_study.mask_only: "
+                     f"warn): {'; '.join(warned)}")
         for st in self.spec["steps"]:
             if st.get("session"):
                 pp = Path(st["session"]) / "plan.json"
@@ -379,7 +383,9 @@ class Night:
                     plan["mount"] = est["mount"]
                     pp.write_text(json.dumps(plan, indent=1))
         (STUDY / f"mount_{self.tag}.json").write_text(json.dumps({"mount": est["mount"], "rms_px": est["rms_px"],
-                                                                   "from": str(e)}, indent=1))
+                                                                   "from": str(e),
+                                                                   **({"mask_warnings": warned} if warned else {})},
+                                                                  indent=1))
         self.log(f"mount {est['mount']} (baseline rms {est['rms_px']} px) fixed in the later plans")
         from hand_study import estimate, views
         if self.spec.get("travel"):
@@ -389,6 +395,19 @@ class Night:
                     and not json.loads((Path(st["session"]) / "plan.json").read_text()).get("views_planned")
                     and json.loads((Path(st["session"]) / "plan.json").read_text()).get("mount") == est["mount"]]
             views.main(todo, log=self.log)
+
+    @staticmethod
+    def mount_suspect(est: dict) -> tuple[list[str], list[str]]:
+        """Why the baseline pose may not fix the mount, and what is only warned of: with the rig's
+        hand_study.mask_only "warn", a view's mask too much not hand (estimate.mask_only_suspect,
+        whatever limit the solve used) is warned of; masks missing fingers and the rest still count."""
+        from hand_study import estimate
+        from visual_calibration.rig_config import RigConfig
+        why = list(est.get("suspect") or [])
+        if RigConfig.load(rig_id=paths.run_rig_id()).hand_study["mask_only"] != "warn":
+            return why, []
+        mask = set(estimate.mask_only_suspect(est.get("quality") or [], -1.0))
+        return [w for w in why if w not in mask], [w for w in why if w in mask]
 
     def preflight(self, step: dict) -> None:
         """The hand the spec names is the one connected, every motor answers without error, the

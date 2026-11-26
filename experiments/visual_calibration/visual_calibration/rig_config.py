@@ -29,6 +29,8 @@ ANGLE_TOLERANCE_DEG = 1e-6
 CALIBRATION_FILE = "calibration.yaml"
 TURNTABLE_CALIBRATION_FILE = "turntable_calibration.yaml"
 DEFAULT_RECALIBRATE_DAYS = 3.5  # twice a week, unless config.yaml says otherwise
+HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only": "abort"}   # config.yaml `hand_study`
+MASK_ONLY_MODES = ("abort", "warn")
 _warned_left: set = set()
 
 
@@ -167,6 +169,13 @@ class RigConfig:
         return float(self.raw.get("recalibrate_every_days", DEFAULT_RECALIBRATE_DAYS))
 
     @property
+    def hand_study(self) -> dict:
+        """The hand run's settings (config.yaml `hand_study`, HAND_STUDY_DEFAULTS): mask_only_max, the
+        share of a view's mask the fitted hand does not explain above which the view is flagged;
+        mask_only, what a flagged view of the baseline pose does: "abort" the run, or "warn"."""
+        return {**HAND_STUDY_DEFAULTS, **(self.raw.get("hand_study") or {})}
+
+    @property
     def search(self) -> dict:
         return self.raw["solver"]["search"]
 
@@ -227,6 +236,11 @@ class RigConfig:
             bounds, sigmas = _as_list(entry.get("bound")), _as_list(entry.get("sigma"))
             if not bounds or len(bounds) != len(sigmas) or min(bounds + sigmas) <= 0:
                 raise RigConfigError(f"{where}: bound and sigma must be positive, one per direction")
+        hs = self.hand_study
+        if hs["mask_only"] not in MASK_ONLY_MODES:
+            raise RigConfigError(f"hand_study.mask_only {hs['mask_only']!r}: one of {', '.join(MASK_ONLY_MODES)}")
+        if not isinstance(hs["mask_only_max"], (int, float)) or not 0 < hs["mask_only_max"] <= 1:
+            raise RigConfigError(f"hand_study.mask_only_max {hs['mask_only_max']!r}: a share in (0, 1]")
         if DEFAULT_CAMERA not in self.cameras:
             raise RigConfigError(f"cameras: camera {DEFAULT_CAMERA!r} is missing (it holds the gauge)")
         for name, cam in self.cameras.items():
