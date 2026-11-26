@@ -242,19 +242,30 @@ def test_a_check_of_anything_but_a_successful_measurement_of_the_hand_is_refused
         run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=check)
 
 
-def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
-    calls, ops = [], iter([{"kind": "board_write", "state": "running"},
-                           {"kind": "board_write", "state": "done", "result": {
-                               "written": True, "confirmed": True, "sequence": 5, "newer_on_board": None,
-                               "board": {"sequence": 5, "ranges": ["index_mcp", "wrist"]}}}])
+def console(ops: list[dict], torque: bool = False, run_id: str = "board_write-1"):
+    """A stand-in for orca-ui's API: /status, the start reply (`run_id`), then `ops` as /operation."""
+    calls, it = [], iter(ops)
 
     def call(path, body=None, timeout=120.0):
         calls.append((path, body))
-        return {} if body is not None else {"operation": next(ops)}
+        if path == "/status":
+            return {"state": "connected", "torque_enabled": torque}
+        if body is not None:
+            return {"operation": {"kind": "board_write", "run_id": run_id, "state": "pending"}}
+        return {"operation": next(it)}
+    return calls, call
+
+
+def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
+    op = {"kind": "board_write", "run_id": "board_write-1"}
+    calls, call = console([{**op, "state": "running"},
+                           {**op, "state": "done", "result": {
+                               "written": True, "confirmed": True, "sequence": 5, "newer_on_board": None,
+                               "board": {"sequence": 5, "ranges": ["index_mcp", "wrist"]}}}])
     monkeypatch.setattr(write_board, "call", call)
-    op = write_board.write(replace_newer=True, poll_s=0)
-    assert calls[0] == ("/operation/board_write/start", {"params": {"replace_newer": True}})
-    assert write_board.summary(op) == (True, "written and read back: calibration 5, ranges of 2 joints")
+    got = write_board.write(replace_newer=True, poll_s=0)
+    assert calls[1] == ("/operation/board_write/start", {"params": {"replace_newer": True}})
+    assert write_board.summary(got) == (True, "written and read back: calibration 5, ranges of 2 joints")
     refused = {"state": "done", "result": {"written": False, "reason": "the joint ranges on the board were measured "
                                            "later", "newer_on_board": "2026-11-27T10:00:00+00:00"}}
     ok, line = write_board.summary(refused)
@@ -264,7 +275,32 @@ def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
     assert write_board.summary(differs) == (False, "WRITTEN, BUT THE READ-BACK DIFFERS: the board holds calibration 4 "
                                                    "(wrote 5) and ranges of no joint")
     assert write_board.summary({"state": "error", "error": "the hand disconnected"}) == (
-        False, "the board write ended error: the hand disconnected")
+        False, "not written: the board write failed: the hand disconnected")
+
+
+def test_the_board_write_says_stopped_e_stop_or_replaced_and_never_starts_with_torque_on(monkeypatch):
+    """orca-ui ends a stopped operation done with detail "stopped" and no result, an E-STOP's as an
+    error; only the write this started (its run_id) counts."""
+    op = {"kind": "board_write", "run_id": "board_write-1"}
+    cases = {"stopped: the board write was stopped before it wrote":
+             {**op, "state": "done", "detail": "stopped", "result": None},
+             "E-STOP: the emergency stop ended the board write before it wrote":
+             {**op, "state": "error", "detail": "stopped (e-stop)", "error": "stopped (e-stop)"},
+             "not written: another operation replaced the board write before it ended":
+             {"kind": "calibrate", "run_id": "calibrate-2", "state": "running"}}
+    for line, end in cases.items():
+        _, call = console([{**op, "state": "stopping"}, end])
+        monkeypatch.setattr(write_board, "call", call)
+        assert write_board.summary(write_board.write(poll_s=0)) == (False, line)
+    old = {"kind": "board_write", "run_id": "board_write-0", "state": "done", "result": {"written": True}}
+    _, call = console([old, {**op, "state": "done", "detail": "stopped", "result": None}])
+    monkeypatch.setattr(write_board, "call", call)
+    assert not write_board.summary(write_board.write(poll_s=0))[0], "an earlier write's result is not this one's"
+    calls, call = console([], torque=True)
+    monkeypatch.setattr(write_board, "call", call)
+    with pytest.raises(write_board.Refused, match="torque is on: turn torque off first"):
+        write_board.write(poll_s=0)
+    assert calls == [("/status", None)], "nothing started"
 
 
 def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
