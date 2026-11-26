@@ -395,3 +395,33 @@ def test_a_capture_that_reopened_itself_is_never_trusted(rig, monkeypatch):
     cams.heal()
     assert cams.lost == {} and cams.cams["a"] is not a and cams.cams["a"].index == 0 and cams.cams["b"].index == 1
     assert cams.preflight()["indices"] == {"a": 0, "b": 1}
+
+
+@pytest.mark.parametrize("ends", ["tuned", "refused", "stopped"])
+def test_a_tune_leaves_the_cameras_unchecked_however_it_ends(rig, monkeypatch, ends):
+    """Review 26 Nov: a tune that failed half way (or finished) left the cameras checked, so the
+    stills went on at controls no preflight had locked."""
+    from visual_calibration import camera_tune
+    world = World(rig)
+    cams = service(rig, world)
+    cams.preflight()
+
+    def tune(u, grab, detector, uvc, check=None):
+        u.set("absolute_focus", 33)
+        if ends == "refused":
+            raise camera_tune.TuneError("sees 0 tile corners")
+        if ends == "stopped":
+            raise RuntimeError("stopped")
+        return {"absolute_focus": 33, "absolute_exposure_time": 100}
+    monkeypatch.setattr(camera_tune, "tune", tune)
+    if ends == "tuned":
+        assert set(cams.tune(detector=None)) == {"a", "b"}
+    else:
+        with pytest.raises((CameraIdentityError, RuntimeError)):
+            cams.tune(detector=None)
+    assert not cams.ok
+    with pytest.raises(CameraIdentityError, match="preflight"):
+        cams.stills()
+    cams.preflight()
+    assert world.controls["SA"]["absolute_focus"] == wanted(rig.cameras["a"]["uvc"])["absolute_focus"]
+    assert set(cams.stills()) == {"a", "b"}

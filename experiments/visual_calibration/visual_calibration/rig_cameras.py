@@ -520,23 +520,29 @@ class RigCameras:
         """Every camera's focus and exposure tuned on the tower (camera_tune.tune), after a preflight
         proved which camera is which: {camera: what came of it}. The cameras are left at the tuned
         values, not saved; the next preflight sets what the config (and the rig's rig.yaml) says.
-        --mock: nothing to tune ({camera: {"tuned": False}})."""
+        Whatever comes of it (tuned, refused, stopped), the cameras are no longer checked: no still
+        until that preflight has locked the controls again. --mock: nothing to tune ({camera:
+        {"tuned": False}})."""
         from visual_calibration import camera_tune
         with self.lock:
             self._require()
             if self.mock:
                 return {c: {"tuned": False, "why": "mock cameras have no controls"} for c in self.names}
-            out = {}
-            for c in self.names:
-                u = self.controls(c)
-                if u is None:
-                    raise CameraSettingsError(f"camera {c}: no uvc block in config.yaml, nothing to tune")
-                try:
-                    out[c] = {"tuned": True, **camera_tune.tune(u, lambda after, c=c: self.cams[c].still(after=after),
-                                                                 detector, self.config(c)["uvc"], check)}
-                except camera_tune.TuneError as e:
-                    raise CameraIdentityError(f"camera {c} {e}") from e
-            return self._checked(out)
+            try:
+                out = {}
+                for c in self.names:
+                    u = self.controls(c)
+                    if u is None:
+                        raise CameraSettingsError(f"camera {c}: no uvc block in config.yaml, nothing to tune")
+                    try:
+                        out[c] = {"tuned": True, **camera_tune.tune(
+                            u, lambda after, c=c: self.cams[c].still(after=after), detector, self.config(c)["uvc"],
+                            check)}
+                    except camera_tune.TuneError as e:
+                        raise CameraIdentityError(f"camera {c} {e}") from e
+                return self._checked(out)
+            finally:
+                self.verified = None                # the controls are not the locked ones any more
 
     def unverify(self) -> None:
         """The next still needs a preflight again (which sets the controls from the config)."""
