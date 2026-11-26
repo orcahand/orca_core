@@ -125,6 +125,8 @@ def test_the_check_refuses_without_the_tower_or_the_calibration(rig, tmp_path):
     (tmp_path / "v1" / "camera-rig" / "calibration.yaml").write_text("calibrated_at: null\n")
     with pytest.raises(rig_check.RigCheckError, match="camera a is not calibrated"):
         rig_check.check(rig, seen)
+    with pytest.raises(rig_check.RigCheckError, match="camera a is not calibrated"):
+        rig_check.saved_cameras(rig)                           # what a console asks before the photos
 
 
 def test_the_thresholds_are_placeholders_and_off(rig, monkeypatch):

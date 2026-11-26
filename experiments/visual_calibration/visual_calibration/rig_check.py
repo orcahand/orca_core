@@ -157,11 +157,11 @@ def _cameras(rig: RigConfig) -> tuple[str, str]:
     return names[0], names[1]
 
 
-def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now: datetime | None = None) -> dict:
-    """The tower's tiles found in one still per camera against the rig calibration: the record
-    `save` keeps (numbers, `warnings`, the calibration it was compared with). Raises RigCheckError."""
+def saved_cameras(rig: RigConfig, calibration: Mapping | None = None) -> tuple[tuple[str, str], dict, dict]:
+    """The two cameras the check compares, with their saved lenses and poses (camera -> rig);
+    RigCheckError when the rig calibration does not have both (said before any photo is taken)."""
     from visual_calibration.rig_calibration import camera_block, camera_from_calibration, lens_from_calibration
-    cal = rig.load_calibration()
+    cal = rig.load_calibration() if calibration is None else calibration
     cams = _cameras(rig)
     lenses, poses = {}, {}
     for c in cams:
@@ -169,6 +169,14 @@ def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now
         if pose is None or not (camera_block(cal, c).get("lens") or {}).get("fx"):
             raise RigCheckError(f"camera {c} is not calibrated: calibrate the rig (1a + 1b with both cameras) first")
         lenses[c], poses[c] = lens_from_calibration(cal, c), pose
+    return cams, lenses, poses
+
+
+def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now: datetime | None = None) -> dict:
+    """The tower's tiles found in one still per camera against the rig calibration: the record
+    `save` keeps (numbers, `warnings`, the calibration it was compared with). Raises RigCheckError."""
+    cal = rig.load_calibration()
+    cams, lenses, poses = saved_cameras(rig, cal)
     missing = [c for c in cams if c not in detections]
     if missing:
         raise RigCheckError(f"no still from camera {', '.join(missing)}")
