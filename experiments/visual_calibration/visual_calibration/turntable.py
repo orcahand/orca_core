@@ -354,6 +354,10 @@ class Turntable:
         self._last_motor = float(self.client.read_position_velocity_current().position[0])
         return self._last_motor
 
+    def _read_ok(self) -> bool:
+        """The last position read answered (a failed one returns the cached position, up to ~1 s old)."""
+        return bool(getattr(self.client, "last_read_ok", True))
+
     def _goal(self, rad: float) -> None:
         self.client.write_desired_pos([self.motor_id], np.array([rad]))
 
@@ -389,7 +393,8 @@ class Turntable:
             self.zero_from = "calibration"
 
     def _ramp(self, start: float, end: float, speed_deg_s: float, stop_on_stall: bool) -> bool:
-        """Goal from start to end (motor rad) at speed (plate deg/s). True if it stalled."""
+        """Goal from start to end (motor rad) at speed (plate deg/s). True if it stalled. A tick whose
+        read failed (a cached position) is not counted as behind: lag from a stale position is no stall."""
         step = np.radians(speed_deg_s * abs(self.ratio)) * TICK_S
         n = max(1, int(np.ceil(abs(end - start) / step)))
         lag = np.radians(float(self.cfg["stall_lag_deg"]) * abs(self.ratio))
@@ -399,6 +404,8 @@ class Turntable:
             self._goal(goal)
             time.sleep(0.0 if self.mock else TICK_S)
             off = abs(self._motor() - goal)
+            if not self._read_ok():
+                continue                           # neither behind nor caught up: unknown
             behind = behind + 1 if off > lag else 0
             if behind >= STALL_TICKS:
                 self._check_abort()                # stopped meanwhile: not a stall, nothing measured
@@ -422,7 +429,10 @@ class Turntable:
                                  "or the motor slipping on the plate?")
         time.sleep(0.0 if self.mock else 0.3)
         self._check_abort()
-        return self._motor()
+        at = self._motor()
+        if not self._read_ok():                    # the stop's position from a failed read: not a measurement
+            raise TurntableError("the motor's position could not be read at the stop: nothing measured")
+        return at
 
     def _back_off(self, at: float, direction: float) -> None:
         self._goal(at - direction * np.radians(float(self.cal_cfg["backoff_deg"])) * self.ratio)

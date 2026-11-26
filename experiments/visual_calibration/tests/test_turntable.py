@@ -331,3 +331,38 @@ def test_torque_on_after_an_off_that_did_not_take_sends_the_cap_and_enable_again
     t.move(40.0, hold=True)
     assert t.client._torque_enabled[t.motor_id] and t.client.pwm_fraction[t.motor_id] == float(t.cfg["pwm"])
     assert abs(t.angle() - 40.0) < 0.5
+
+
+def test_a_failed_position_read_is_never_taken_for_the_hard_stop(monkeypatch):
+    """_ramp never looked at client.last_read_ok: a failed read returns the cached position (up to
+    ~1 s old), the goal runs ahead of it, and homing took the lag for the hard stop, a zero several
+    degrees off. Ticks of failed reads are not counted; a failed read at the stop measures nothing."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    zero = t.zero
+    t.move(60.0)
+    read, reads = t.client.read_position_velocity_current, []
+    t.client.last_read_ok = True
+
+    def flaky():
+        reads.append(1)
+        if 5 <= len(reads) < 20:                                       # a burst of failed reads: stale
+            t.client.last_read_ok = False
+            return stale
+        t.client.last_read_ok = True
+        return read()
+    stale = read()
+    monkeypatch.setattr(t.client, "read_position_velocity_current", flaky)
+    t.home()
+    assert abs(t.zero - zero) < np.radians(0.5)                         # the real stop, not the stale lag
+    t.move(60.0)
+    stalled, ramp = [], t._ramp
+
+    def stale_at_the_stop():                                           # the stop's own read fails
+        t.client.last_read_ok = not stalled
+        return read()
+    monkeypatch.setattr(t.client, "read_position_velocity_current", stale_at_the_stop)
+    monkeypatch.setattr(t, "_ramp", lambda *a, **k: (r := ramp(*a, **k), stalled.append(r))[0])
+    with pytest.raises(TurntableError, match="could not be read at the stop"):
+        t.home()
+    assert abs(t.zero - zero) < np.radians(0.5) and not t.torque
