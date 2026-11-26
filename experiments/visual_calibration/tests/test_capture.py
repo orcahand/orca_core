@@ -1,4 +1,5 @@
-"""SharedCamera: one capture per camera, newest frame only, stills without reopening, released on close."""
+"""SharedCamera: one capture per camera, newest frame only, stills without reopening, released on close;
+the preview's newest frame without waiting."""
 import threading
 import time
 
@@ -100,3 +101,18 @@ def test_reopens_when_another_client_switches_the_mode(monkeypatch):
     FakeCap.opened[0].size[:] = [32, 24]                                # the mode switch
     img = cam.still(timeout=3.0)
     assert img.shape == (48, 64, 3) and cam.opens == 2 and cam.wrong > 0
+
+
+def test_latest_is_the_newest_grab_without_waiting():
+    """The preview's frame: the newest grab, never waiting for the next; nothing when none is newer."""
+    cam = capture.SharedCamera.get(4, (64, 48))
+    cam.still()
+    seq, img = cam.latest()
+    assert img.shape == (48, 64, 3) and seq >= 1
+    t = time.monotonic()
+    assert cam.latest(cam._seq + 1) is None and time.monotonic() - t < 0.01
+    time.sleep(0.05)
+    newer, _ = cam.latest(seq)
+    assert newer > seq
+    cam.close()
+    assert cam.latest() is None
