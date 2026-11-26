@@ -178,8 +178,10 @@ def test_the_check_accuracy_is_with_the_ranges_in_force(tmp_path, monkeypatch):
 
 
 def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_path, monkeypatch):
-    from hand_study import hardstops
+    from hand_study import collect, hardstops
     of = measured()
+    (tmp_path / "C01-check").mkdir()
+    monkeypatch.setattr(collect, "run", lambda session, limit=None, log=print: None)
     (of / "proposed" / "accuracy.json").write_text(json.dumps({"after": {"all": {"rms": 2.0}}, "recorded": ["index_mcp"]}))
     monkeypatch.setattr(hardstops, "OUT", tmp_path / "proposed")
     seen = {}
@@ -199,9 +201,58 @@ def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_pat
     assert res["ok"] and res["of"] == str(of) and seen["min_solved"] == night_check.CHECK_MIN_SOLVED
     assert seen["measured"]["stops"] == STOPS, "the measured stops, to tell what is in force"
     n = 4
-    with pytest.raises(night.Abort, match="solved 4 of its 6 poses well \\(needs all 6\\); not solved well: p4, p5"):
+    with pytest.raises(night.Abort, match="solved 4 of its 6 poses well \\(needs all 6\\); not solved well: "
+                                          "p4 \\(3 attempts\\), p5 \\(3 attempts\\)"):
         n_.check(step)
     assert not json.loads((tmp_path / "proposed" / "check.json").read_text())["ok"], "written before it fails"
+
+
+def check_night(tmp_path, monkeypatch, fails: dict[str, int]):
+    """night.check on a 6-pose check block whose stand-in solve fails pose p fails[p] times, then
+    solves it; the retakes it asked for, as (pose, retake)."""
+    from hand_study import collect, hardstops
+    val = tmp_path / "C01-check"
+    ids = [f"p{k}" for k in range(6)]
+    (val / "configs").mkdir(parents=True)
+    (val / "plan.json").write_text(json.dumps({"configs": [{"id": i, "q": {}} for i in ids]}))
+    taken = {i: 0 for i in ids}
+
+    def shoot(session, limit=None, log=print):
+        for i in ids:
+            if not (session / "configs" / i / "meta.json").exists():
+                (session / "configs" / i).mkdir(parents=True)
+                (session / "configs" / i / "meta.json").write_text("{}")
+                taken[i] += 1
+    shoot(val)
+
+    def in_force(val_, run, min_solved, m):
+        unsolved = [i for i in ids if taken[i] <= fails.get(i, 0)]
+        return {"n": 6 - len(unsolved), "n_all": 6, "poses": 6, "min_solved": min_solved,
+                "ok": not unsolved, "unsolved": unsolved, "accuracy": {"all": None}, "measured_after": None,
+                "differs": []}
+    monkeypatch.setattr(quick, "in_force", in_force)
+    monkeypatch.setattr(collect, "run", shoot)
+    monkeypatch.setattr(hardstops, "OUT", tmp_path / "proposed")
+    n_ = night.Night.__new__(night.Night)
+    n_.log = lambda msg: None
+    n_.wait_for_solves = lambda sessions, what: None
+    n_.check({"name": "check", "kind": "check", "run": "c1", "from": str(val)})
+    return taken, json.loads((tmp_path / "proposed" / "check.json").read_text())
+
+
+def test_a_check_pose_not_solved_well_is_taken_again(tmp_path, monkeypatch):
+    taken, res = check_night(tmp_path, monkeypatch, {"p3": 1})
+    assert res["ok"] and res["attempts"]["p3"] == 2 and taken["p3"] == 2 and taken["p0"] == 1
+    assert (tmp_path / "C01-check" / "retakes" / "p3-1" / "meta.json").exists(), "the first photos kept"
+
+
+def test_a_check_pose_still_not_solved_after_its_retakes_fails_the_check_loudly(tmp_path, monkeypatch):
+    with pytest.raises(night.Abort) as e:
+        check_night(tmp_path, monkeypatch, {"p3": 3, "p5": 1})
+    assert str(e.value) == ("the check solved 5 of its 6 poses well (needs all 6); not solved well: p3 (3 attempts)")
+    res = json.loads((tmp_path / "proposed" / "check.json").read_text())
+    assert res["attempts"] == {"p0": 1, "p1": 1, "p2": 1, "p3": 3, "p4": 1, "p5": 2} and not res["ok"]
+    assert night_check.CHECK_RETAKES == 2
 
 
 def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_ranges_in_force():

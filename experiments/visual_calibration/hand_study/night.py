@@ -547,16 +547,28 @@ class Night:
 
     def check(self, step: dict) -> None:
         """The short check after a measurement (night_check): the accuracy on its few poses with the
-        ranges in force now (quick.in_force), as proposed/check.json beside the measured run's own;
-        too few poses solved well ends the night: the check could not tell anything."""
+        ranges in force now (quick.in_force), as proposed/check.json beside the measured run's own. A
+        pose not solved well is taken again (same target, new photos; the old ones kept in retakes/),
+        at most night_check.CHECK_RETAKES times; one still not solved well then ends the night: the
+        check needs every pose (`attempts`: how often each was taken)."""
         from hand_study import hardstops, night_check, quick
         val = Path(step["from"])
-        self.wait_for_solves([val], "check")
         of = Path(step["of"]) if step.get("of") else None
         measured = paths.read_json(of / "proposed" / "accuracy.json") if of else {}
         if of and measured:
             measured["stops"] = (paths.read_json(of / "proposed" / "hardstops.json") or {}).get("stops") or {}
-        res = quick.in_force(val, step["run"], night_check.CHECK_MIN_SOLVED, measured or None)
+        attempts: dict[str, int] = {}
+        for retake in range(night_check.CHECK_RETAKES + 1):
+            self.wait_for_solves([val], "check")
+            res = quick.in_force(val, step["run"], night_check.CHECK_MIN_SOLVED, measured or None)
+            for c in json.loads((val / "plan.json").read_text())["configs"] if (val / "plan.json").exists() else []:
+                attempts.setdefault(c["id"], 1)
+            if not res["unsolved"] or retake == night_check.CHECK_RETAKES:
+                break
+            self.retake(val, res["unsolved"], retake + 1)
+            for p in res["unsolved"]:
+                attempts[p] = attempts.get(p, 1) + 1
+        res["attempts"] = attempts
         res["of"] = str(of) if of else None
         hardstops.OUT.mkdir(parents=True, exist_ok=True)
         paths.write_json(hardstops.OUT / "check.json", res)
@@ -567,6 +579,17 @@ class Night:
         if not res["ok"]:
             from hand_study.run_hand import check_failed
             raise Abort(check_failed(res))
+
+    def retake(self, session: Path, poses: list[str], n: int) -> None:
+        """Photograph `poses` of `session` again, at the same targets: their earlier photos and solve
+        go to retakes/<pose>-<n>, so the collection takes them as not taken yet."""
+        kept = session / "retakes"
+        kept.mkdir(exist_ok=True)
+        for p in poses:
+            if (session / "configs" / p).exists():
+                shutil.move(str(session / "configs" / p), str(kept / f"{p}-{n}"))
+        self.log(f"{session.name}: not solved well, taken again (retake {n}): {', '.join(poses)}")
+        collect.run(session, log=self.log)
 
     def refit(self, step: dict) -> None:
         """The hand's own hard stops from the short block (hardstops.fit), written into its

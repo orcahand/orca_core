@@ -374,10 +374,12 @@ def _check_files(run: Path) -> dict:
 
 
 def check_failed(res: dict) -> str:
-    """Why a camera check (quick.in_force) failed: a pose not solved well, named."""
-    unsolved = res.get("unsolved") or []
+    """Why a camera check (quick.in_force, night.check) failed: the poses not solved well, named, with
+    how often each was taken."""
+    unsolved, attempts = res.get("unsolved") or [], res.get("attempts") or {}
+    named = [f"{p} ({attempts[p]} attempt{'s' if attempts[p] > 1 else ''})" if p in attempts else p for p in unsolved]
     return (f"the check solved {res['n']} of its {res['poses']} poses well (needs all {res['min_solved']})"
-            + (f"; not solved well: {', '.join(unsolved)}" if unsolved else ""))
+            + (f"; not solved well: {', '.join(named)}" if named else ""))
 
 
 def check_outcome(run: Path) -> dict:

@@ -59,7 +59,7 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     """The hand's accuracy on the check block `val` (true minus predicted, deg) with the ranges in
     force when calibration `run` was archived: after a measurement, the ones it recorded (and wrote
     to the board). `n` of the `poses` taken were solved well (`n_all` solved at all, as quick.check
-    counts), `unsolved` the ones that were not; `ok`: none is, and at least `min_solved` were
+    counts), `unsolved` the block's poses that were not (its plan's, taken or not); `ok`: none is, and at least `min_solved` were
     solved well, else the check cannot tell anything. `measured`: the measurement's quick.check, whose `after` accuracy is shown
     beside; `differs`: the joints it recorded whose range in force here is not the one it measured
     (the hand was not reconnected, or its file changed since)."""
@@ -67,7 +67,9 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     V = hardstops.good(V_all)
     now = hardstops.Linear(run)
     taken = sorted(p.parent.name for p in val.glob("configs/*/meta.json"))
-    unsolved = [p for p in taken if p not in {r["id"] for r in V}]
+    planned = [c["id"] for c in (json.loads((val / "plan.json").read_text()) if (val / "plan.json").exists()
+                                 else {}).get("configs") or []] or taken
+    unsolved = [p for p in planned if p not in {r["id"] for r in V}]
     out = {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "min_solved": min_solved,
            "poses": len(taken), "unsolved": unsolved,
            "ok": not unsolved and len(V) >= min_solved, "accuracy": hardstops.accuracy(V, lambda r, j: now.joint(j, r["motor"][j])),
