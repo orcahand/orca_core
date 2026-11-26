@@ -201,7 +201,11 @@ def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
     def set_focus(v: int) -> None:
         controls.set("absolute_focus", v)
 
-    focus = {**tune_focus(set_focus, grab, tile_masks(first.shape, dets, detector.obj), check), "ok": True, "why": None}
+    masks = tile_masks(first.shape, dets, detector.obj)
+    if not masks:   # corners enough, but no tile's pattern could be placed: nothing to score the focus on
+        raise TuneError(f"sees {_corners(dets)} tile corners but no tile's pattern could be placed from them: "
+                        "the tower squarely in view, not at the edge of the image?")
+    focus = {**tune_focus(set_focus, grab, masks, check), "ok": True, "why": None}
     was, at = uvc.get("absolute_focus"), None
     if was is not None and int(was) != focus["best"]:          # kept only if it finds as many corners
         if check:

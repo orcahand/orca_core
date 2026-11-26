@@ -191,6 +191,14 @@ def test_no_tower_in_view_is_refused_before_anything_is_set(detector):
     assert cam.sets == []
 
 
+def test_corners_without_a_placeable_tile_are_refused_not_a_numpy_error(detector, monkeypatch):
+    cam = Camera()
+    monkeypatch.setattr(camera_tune, "tile_masks", lambda *a: [])   # no homography from any tile
+    with pytest.raises(camera_tune.TuneError, match="no tile's pattern could be placed"):
+        camera_tune.tune(cam, cam.grab, detector, {})
+    assert cam.sets == []
+
+
 def test_a_stop_ends_the_tuning(detector):
     cam = Camera()
 
