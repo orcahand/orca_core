@@ -337,14 +337,15 @@ class RigConfig:
         """The rig's rig.yaml (its own values), None without a rig folder."""
         return os.path.join(self.home, LOCAL_FILE) if self.home else None
 
-    def save_local(self, values: dict) -> str:
+    def save_local(self, values: dict, tracked: dict | None = None) -> str:
         """Merge `values` (nested as in config.yaml, turntable.yaml under `turntable:`) into this rig's
-        rig.yaml, checked (check_local) and validated as the rig would load; rig_home's keys
-        kept. Returns the file. RigConfigError without a rig id or for a value that does not fit."""
+        rig.yaml, checked (check_local) and validated as the rig would load over `tracked` (default
+        the checkout's config.yaml + turntable.yaml; rig_local: git HEAD's); rig_home's keys kept.
+        Returns the file. RigConfigError without a rig id or for a value that does not fit."""
         path = self.own_file(LOCAL_FILE)
         doc = read_yaml(path) or {}
         local = merged({k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}, values)
-        tracked = _read_tracked(self.path)
+        tracked = _read_tracked(self.path) if tracked is None else copy.deepcopy(tracked)
         check_local(tracked, local, path)
         try:
             type(self)._from_raw(self.path, merged(tracked, local))

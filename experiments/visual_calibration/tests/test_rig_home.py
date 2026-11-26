@@ -156,6 +156,37 @@ def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
     assert back.cameras["b"]["uvc"]["absolute_focus"] == 21
 
 
+def test_the_import_checks_against_git_head_so_the_rig_loads_once_the_checkout_is_put_back(tmp_path, monkeypatch):
+    """Review 26 Nov: the import validated rig.yaml against the edited checkout, so a key that only
+    the edited config.yaml has went in, and after `git checkout --` the rig no longer loaded."""
+    import subprocess
+    from visual_calibration import rig_local
+    from visual_calibration.rig_config import RigConfigError
+    path = tmp_path / "v1" / "camera-rig"
+    shutil.copytree(get_rig_path(), path)
+    head = {n: (path / n).read_text() for n in ("config.yaml", "turntable.yaml")}
+    cfg = yaml.safe_load(head["config.yaml"])
+    cfg["cameras"]["a"]["mount"]["distance"] = 270.0
+    cfg["cameras"]["a"]["mount"]["rail"] = "long"                # a key HEAD's config.yaml lacks
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+    def git(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, head[cmd[4].split("./")[1]], "")
+    load = RigConfig.load
+    monkeypatch.setattr(rig_local, "RigConfig", type("Rig", (), {"load": staticmethod(lambda: load(path=str(path)))}))
+    with pytest.raises(SystemExit, match="(?s)cameras.a.mount.rail is not in.*git HEAD"):
+        rig_local.main(["--import-from-checkout"], run=git)
+    assert not (path / "rig.yaml").exists(), "nothing written"
+    with pytest.raises(RigConfigError, match="rail is not in"):
+        load(path=str(path)).save_local({"cameras": {"a": {"mount": {"rail": "long"}}}},
+                                                   tracked=rig_local.head_tracked(str(path), run=git))
+    del cfg["cameras"]["a"]["mount"]["rail"]
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    assert rig_local.main(["--import-from-checkout"], run=git) == 0
+    (path / "config.yaml").write_text(head["config.yaml"])        # git checkout --
+    assert load(path=str(path)).cameras["a"]["mount"]["distance"] == 270.0
+
+
 def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_home):
     from visual_calibration.rig_config import save_rig_local_uvc, RigConfigError
     base = RigConfig.load(rig_id="rig-4")
