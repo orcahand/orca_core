@@ -47,7 +47,7 @@ class SharedCamera:
         self._stopped = False
         self._reopen = False
         self.wrong, self.last_shape = 0, None
-        self._wrong_since: float | None = None     # latest(): wrong-sized frames since then
+        self._wrong_since: float | None = None     # wrong-sized frames since then (_sized)
         self._open()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"camera-{index}")
         self._thread.start()
@@ -93,11 +93,27 @@ class SharedCamera:
             else:
                 time.sleep(0.01)
 
+    def _sized(self, ok: bool, img) -> bool | None:
+        """Whether a retrieved frame is ours: True at our size; None for no frame (nothing counted);
+        False at another size (a mode switch: another client): counted, and the device reopened at
+        our size once they last WRONG_SIZE_S. still() and latest() both ask this."""
+        if not ok or img is None:
+            return None
+        self.last_shape = tuple(img.shape[1::-1])
+        if self.last_shape == tuple(self.size):
+            self._wrong_since = None
+            return True
+        self.wrong += 1
+        now = time.monotonic()
+        self._wrong_since = self._wrong_since or now
+        if now - self._wrong_since >= WRONG_SIZE_S:
+            self._reopen, self._wrong_since = True, None
+        return False
+
     def still(self, after: float | None = None, timeout: float = 10.0) -> np.ndarray:
         """The newest frame captured after `after` (time.monotonic(); default: now)."""
         after = time.monotonic() if after is None else after
         end = time.monotonic() + timeout
-        first_wrong = None
         while True:
             with self._cond:
                 while self._t <= after:
@@ -108,36 +124,20 @@ class SharedCamera:
                     self._cond.wait(left)
             with self._io:
                 ok, img = self.cap.retrieve() if self.cap is not None else (False, None)
-            self.last_shape = None if img is None else tuple(img.shape[1::-1])
-            if ok and img is not None and self.last_shape == self.size:
+            if self._sized(ok, img):
                 return img
-            self.wrong += 1
-            now = time.monotonic()
-            first_wrong = first_wrong or now
-            if now - first_wrong >= WRONG_SIZE_S:
-                self._reopen, first_wrong = True, None
-            after = now                        # a wrong-sized frame (mode switch): wait for the next
+            after = time.monotonic()           # no frame, or a wrong-sized one (mode switch): the next
 
     def latest(self, since: int = 0) -> tuple[int, np.ndarray] | None:
         """The newest grabbed frame, without waiting for another: (its number, the frame), or None
-        when no frame newer than number `since` was grabbed, or it is not our size (a mode switch:
-        reopened at ours after WRONG_SIZE_S, as still() does). The lock is held for the copy out of
-        the driver (retrieve) only."""
+        when no frame newer than number `since` was grabbed, or none could be retrieved, or it is not
+        our size (_sized). The lock is held for the copy out of the driver (retrieve) only."""
         if self._seq <= since or self._stopped:
             return None
         with self._io:
             seq = self._seq
             ok, img = self.cap.retrieve() if self.cap is not None else (False, None)
-        self.last_shape = None if img is None else tuple(img.shape[1::-1])
-        if ok and img is not None and self.last_shape == tuple(self.size):
-            self._wrong_since = None
-            return seq, img
-        self.wrong += 1
-        now = time.monotonic()
-        self._wrong_since = self._wrong_since or now
-        if now - self._wrong_since >= WRONG_SIZE_S:
-            self._reopen, self._wrong_since = True, None
-        return None
+        return (seq, img) if self._sized(ok, img) else None
 
     def close(self) -> None:
         """Stop the reader and release the device (idempotent)."""
