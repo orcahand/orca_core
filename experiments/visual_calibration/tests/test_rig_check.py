@@ -153,7 +153,11 @@ def test_checks_are_kept_in_the_rigs_folder_and_the_status_line_reads_them(rig):
                  "due_at": "2026-11-27T21:00:00", "due": False, "last_check": None, "thresholds_on": False}
     assert rig_check.status_line(rig, now=datetime(2026, 11, 27, 21, 0))["due"] is True
     for at in (datetime(2026, 11, 25, 8, 0), datetime(2026, 11, 26, 8, 0)):
-        rig_check.save(rig, rig_check.check(rig, stills(rig, tower_in_rig(0.0)), now=at))
+        kept = rig_check.save(rig, rig_check.check(rig, stills(rig, tower_in_rig(0.0)), now=at))
+    assert kept["detections"] == "rig_checks/2026-11-26T080000.json"
+    again = rig_check.check(rig, rig_check.detections_of(rig, kept))       # solved again from what was kept
+    assert again["rotation_deg"] < 1e-3 and again["cameras"]["a"]["corners"] == kept["cameras"]["a"]["corners"]
+    assert "uv" not in open(rig.own_file(rig_check.CHECKS_FILE)).read()   # the yaml stays small
     assert [c["at"] for c in rig_check.history(rig)] == ["2026-11-25T08:00:00", "2026-11-26T08:00:00"]
     assert rig_check.status_line(rig)["last_check"]["at"] == "2026-11-26T08:00:00"
     assert rig_check.status_line(rig)["last_check"]["stale"] is False

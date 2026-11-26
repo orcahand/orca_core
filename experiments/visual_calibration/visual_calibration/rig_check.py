@@ -20,7 +20,8 @@ pose from those (A -> B) is compared with the saved calibration's (calibration.y
 `compare_cameras` is the comparison for any known target seen by both cameras (its points in
 the target's own frame and where each camera finds them); the tower is the first target
 (`tower_sightings`); a fiducial fixed to the plate could be another. The result is stored in the
-rig's folder (`rig_checks.yaml`, every check kept), the newest one is what the console shows.
+rig's folder (`rig_checks.yaml`, every check kept; the tiles each camera found in
+`rig_checks/<at>.json`, to solve a check again later), the newest is what the console shows.
 
 `status_line` is the console's line above the Visual calibration page: when the rig's camera
 poses were calibrated (the applied 1b), when that is due again (+ config.yaml
@@ -32,10 +33,12 @@ never block and never warn.
 """
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 from orca_core.kinematics.transforms import Transform
@@ -60,6 +63,7 @@ THRESHOLDS = {
 DRIFT_POSES = 8                         # hand run: poses in the baseline and in the rolling window
 
 CHECKS_FILE = "rig_checks.yaml"
+CHECKS_DIR = "rig_checks"                # each check's detections, <at>.json, to solve it again later
 MIN_CORNERS = 12                        # tile corners a camera must see for its own PnP
 MIN_TILE_CORNERS = 4                    # a tile seen with fewer does not count as a face
 MIN_FACES = 2                           # tiles with different normals a camera must see: one plane is ambiguous
@@ -251,7 +255,8 @@ def saved_cameras(rig: RigConfig, calibration: Mapping | None = None) -> tuple[t
 
 def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now: datetime | None = None) -> dict:
     """The tower's tiles found in one still per camera against the rig calibration: the record
-    `save` keeps (numbers, `warnings`, the calibration it was compared with). Raises RigCheckError."""
+    `save` keeps (numbers, `warnings`, the calibration it was compared with; `detections` the
+    tiles found, which `save` puts in a file of their own). Raises RigCheckError."""
     cal = rig.load_calibration()
     cams, lenses, poses = saved_cameras(rig, cal)
     missing = [c for c in cams if c not in detections]
@@ -260,7 +265,10 @@ def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now
     numbers = compare_cameras(tower_sightings(rig, detections, cal), lenses, poses, cams)
     return {"at": (now or datetime.now()).isoformat(timespec="seconds"), "target": TARGET_TOWER,
             "calibrated_at": cal.get("calibrated_at"), "rotation_session": cal.get("rotation_session"), **numbers,
-            "thresholds": "on" if THRESHOLDS_ON else "off", "warnings": warnings(numbers)}
+            "thresholds": "on" if THRESHOLDS_ON else "off", "warnings": warnings(numbers),
+            "detections": {c: [{"tile": d.tile, "ids": np.asarray(d.ids).tolist(),
+                                "uv": np.round(np.asarray(d.uv, float), 3).tolist()} for d in dets]
+                           for c, dets in detections.items()}}
 
 
 def check_frames(rig: RigConfig, frames: Mapping[str, np.ndarray], detector, now: datetime | None = None) -> dict:
@@ -282,11 +290,30 @@ def history(rig: RigConfig) -> list[dict]:
     return list((read_yaml(rig.own_file(CHECKS_FILE)) or {}).get("checks") or [])
 
 
-def save(rig: RigConfig, record: Mapping) -> None:
-    """Keep a check in the rig's folder (RigConfigError when the rig has no id)."""
+def save(rig: RigConfig, record: Mapping) -> dict:
+    """Keep a check in the rig's folder (RigConfigError when the rig has no id): its record in
+    rig_checks.yaml, its detections in rig_checks/<at>.json (the record names the file). Returns
+    the record kept. One writer at a time (the console's rig lock); each file is written whole."""
     path = rig.own_file(CHECKS_FILE)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    write_yaml_atomic(path, {"checks": [*history(rig), dict(record)]})
+    record = dict(record)
+    found = record.pop("detections", None)
+    if found is not None:
+        name = f"{CHECKS_DIR}/{str(record['at']).replace(':', '')}.json"
+        os.makedirs(rig.own_file(CHECKS_DIR), exist_ok=True)
+        tmp = Path(rig.own_file(name + ".tmp"))
+        tmp.write_text(json.dumps(found))
+        os.replace(tmp, rig.own_file(name))
+        record["detections"] = name
+    write_yaml_atomic(path, {"checks": [*history(rig), record]})
+    return record
+
+
+def detections_of(rig: RigConfig, record: Mapping) -> dict[str, list[TileDetection]]:
+    """A kept check's detections back, to solve it again (another calibration, other numbers)."""
+    data = json.loads(Path(rig.own_file(record["detections"])).read_text())
+    return {c: [TileDetection(d["tile"], np.array(d["ids"], int), np.array(d["uv"], float), 0) for d in dets]
+            for c, dets in data.items()}
 
 
 def last(rig: RigConfig) -> dict | None:

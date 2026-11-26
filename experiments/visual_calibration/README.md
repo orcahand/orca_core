@@ -118,8 +118,10 @@ full-resolution still per camera, nothing turns. Each camera solves the tower's 
 saved lens and tile poses); their relative pose is compared with calibration.yaml's: rotation (deg),
 translation (mm), and each camera's tiles reprojected from the other camera's tower pose through the
 saved extrinsics (px). `compare_cameras` takes any known target, so a fiducial fixed to the plate
-can replace the tower. Every check is kept in the rig's folder (`rig_checks.yaml`); config.yaml
-`recalibrate_every_days` (3.5) dates the next calibration. Its pass/fail numbers are placeholders
+can replace the tower; each camera must see two faces of it. Every check is kept in the rig's
+folder (`rig_checks.yaml`, its detections in `rig_checks/<at>.json`), marked stale once a calibration
+is applied after it; config.yaml `recalibrate_every_days` (3.5) dates the next calibration from the
+applied 1b (`rotation_calibrated_at`), and the check refuses a lens (1a) newer than the poses. Its pass/fail numbers are placeholders
 (`THRESHOLDS`, TODO(threshold)) and off: it measures and shows, never blocks or warns. A hand
 run follows its own fit residual the same way (`run_hand.drift`, in its progress and results):
 the median of its first 8 good poses' `rms_px` against the median of its last 8, warn only
