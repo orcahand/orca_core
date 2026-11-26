@@ -115,9 +115,66 @@ def test_a_failing_camera_is_said_and_asked_again(monkeypatch):
     time.sleep(0.05)
     assert s.stats()["error"] == "camera b is not plugged in" and s.frame() is None
     time.sleep(0.4)
+    assert s.stats()["error"] is None and s.frame()[0] == 1 and s.encoded == 1
     s.unsubscribe(v)
     s.close()
-    assert s.stats()["error"] is None and s.frame()[0] == 1 and s.encoded == 1
+
+
+def test_a_frozen_camera_is_said_and_a_new_frame_clears_it(monkeypatch):
+    monkeypatch.setattr(preview, "STALL_S", 0.2)
+    live = {"on": True}
+    src = Frames(fps=200.0)
+    s = PreviewStream(lambda since: src(since) if live["on"] else None, fps=50.0, max_side=64, label="camera b")
+    v = s.subscribe()
+    time.sleep(0.15)
+    assert s.error is None and s.frame() is not None
+    live["on"] = False                                                   # frozen: no new frame comes
+    time.sleep(0.4)
+    assert s.error.startswith("camera b: no new frame for") and "frozen" in s.error
+    live["on"] = True
+    time.sleep(0.15)
+    s.unsubscribe(v)
+    s.close()
+    assert s.error is None
+
+
+def test_going_idle_forgets_the_last_frame_and_tiles():
+    s = PreviewStream(Frames(fps=200.0), fps=50.0, max_side=64, detect=lambda img: {"n": 1})
+    s.tiles()
+    seen = watch(s, 0.3)
+    assert seen and s.tiles() is not None
+    old = s.frame()[0]
+    time.sleep(preview.WANTED_S + 0.3)                                   # nobody watches or asks any more
+    assert s.frame() is None
+    got = []
+    v = s.subscribe(lambda: got.append(s.frame()))
+    assert s.frame() is None and s.tiles() is None                       # nothing stale for the newcomer
+    time.sleep(0.2)
+    s.unsubscribe(v)
+    s.close()
+    assert got and got[0][0] > old
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_failing_busy_slows_the_stream_and_a_dead_thread_restarts():
+    s = PreviewStream(Frames(), busy=lambda: 1 / 0, fps=40.0, busy_fps=4.0, max_side=64)
+    slow = len(watch(s, 1.0))
+    assert 2 <= slow <= 6                                                # the rate is taken as busy
+    s.close()
+    calls = []
+
+    def source(since):
+        calls.append(1)
+        if len(calls) == 1:
+            raise SystemExit                                             # kills the thread
+        return Frames()(since)
+    s = PreviewStream(source, fps=50.0, max_side=64)
+    s.subscribe()
+    time.sleep(0.1)
+    assert not s._threads["encode"].is_alive() and s.frame() is None
+    seen = watch(s, 0.3)                                                 # a new viewer starts it again
+    s.close()
+    assert seen and s._threads["encode"].is_alive() is False
 
 
 class OwnedLock:
@@ -186,11 +243,11 @@ def test_never_encodes_under_the_capture_lock_and_the_stills_stay_full_size(monk
             stills.append(img.shape)
             assert cam._t > t
             time.sleep(0.02)
+        n, small = s.frame()
         s.unsubscribe(v)
         s.close()
         assert s.encoded >= 5 and mine and all(mine)
         assert set(stills) == {(1080, 1920, 3)}                         # the stills as before: full size
-        n, small = s.frame()
         assert cv2.imdecode(np.frombuffer(small, np.uint8), cv2.IMREAD_COLOR).shape == (270, 480, 3)
         assert max(owned.held) < 0.05                                   # the lock for a frame copy only
     finally:
