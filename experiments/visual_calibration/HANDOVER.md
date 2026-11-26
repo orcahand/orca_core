@@ -157,7 +157,8 @@ console hides "Write to board", and everything else works.
    - unplug and replug: the ranges are still in force;
    - start orca-ui with a fresh `ORCA_HOME` (a new folder): nothing is copied; the hand menu says the
      calibration and the ranges are in force from the board, with their dates; "use this computer's"
-     appears only once this computer has its own (e.g. after Calibrate).
+     appears only once this computer has its own (e.g. after Calibrate, which builds on the board's
+     calibration and keeps it as the one to go back to).
 
 **Note:** a run makes its ranges the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer
 only when it succeeded; a failed run leaves the hand's file as it was (its ranges stay in the run's
