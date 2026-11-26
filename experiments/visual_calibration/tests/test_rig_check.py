@@ -1,0 +1,158 @@
+"""The quick rig check on synthetic stills: the tower anywhere on the plate, camera B where the
+calibration has it or moved by a known amount; the numbers must say exactly that. And what the
+console's status line says of the calibration's age and the last check."""
+import shutil
+from datetime import datetime
+
+import numpy as np
+import pytest
+import yaml
+
+pytest.importorskip("cv2")
+
+from orca_core.kinematics.transforms import Transform
+
+from visual_calibration import rig_check
+from visual_calibration.calibration_object import CalibrationObject
+from visual_calibration.camera import Lens, look_at
+from visual_calibration.detect import TileDetection
+from visual_calibration.rig_calibration import _lens_dict, _rot, rpy_deg
+from visual_calibration.rig_config import RigConfig, get_rig_path
+
+SIZE = (3840, 2160)
+LENSES = {"a": Lens(2284.0, 2283.9, 1910.0, 1033.0, SIZE, (0.03, -0.05, 0.0002, 0.0004, 0.01)),
+          "b": Lens(2290.0, 2291.0, 1925.0, 1041.0, SIZE, (0.04, -0.07, -0.0003, 0.0002, 0.02))}
+POSES = {"a": look_at([268.0, 0.0, 249.0], [0.0, 0.0, 246.0], up=(0.0, 1.0, 0.0)),      # 0.6° down: no gimbal lock in rpy
+         "b": look_at([0.0, 220.0, 470.0], [0.0, 0.0, 250.0], up=(1.0, 0.0, 0.0))}
+
+
+def _camera(pose: Transform) -> dict:
+    return {"translation": pose.translation.tolist(), "rotation": rpy_deg(pose.rotation).tolist()}
+
+
+@pytest.fixture
+def rig(tmp_path):
+    """The rig with both cameras calibrated at LENSES and POSES (its own folder: the checks land there)."""
+    path = tmp_path / "v1" / "camera-rig"
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml"))
+    cfg = yaml.safe_load((path / "config.yaml").read_text())
+    cfg["cameras"]["b"]["enabled"] = True
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    cal = {"calibrated_at": "2026-11-24T09:00:00", "lens": _lens_dict(LENSES["a"], 0.3), "camera": _camera(POSES["a"]),
+           "cameras": {"b": {"lens": _lens_dict(LENSES["b"], 0.3), "camera": _camera(POSES["b"])}}}
+    (path / "calibration.yaml").write_text(yaml.safe_dump(cal, sort_keys=False))
+    return RigConfig.load(path=str(path))
+
+
+def tower_in_rig(yaw: float, shift=(0.0, 0.0), tilt=(0.0, 0.0)) -> Transform:
+    """Where the tower stands: turned on the plate, off the axis, leaning a little."""
+    return Transform.from_rotation_translation(_rot(np.array([0, 0, yaw])) @ _rot(np.array([*tilt, 0.0])),
+                                               np.array([*shift, 0.0]))
+
+
+def stills(rig, tower: Transform, poses=POSES, noise_px=0.0, rng=None) -> dict:
+    """Each camera's tile detections of the tower at `tower` (the tiles at their CAD seats, as the
+    calibration has no tile poses), the cameras at `poses`."""
+    obj = CalibrationObject.from_config(rig.raw["calibration_object"])
+    out = {}
+    for c, pose in poses.items():
+        dets = []
+        to_cam = pose.inverse() @ tower
+        for n, tile in obj.tiles.items():
+            p = to_cam.apply_to_points(tile.pose.apply_to_points(obj.spec.corners))
+            normal = to_cam.rotation @ -tile.pose.rotation[:, 2]
+            if (p[:, 2] < 1).any() or normal @ -p.mean(0) / np.linalg.norm(p.mean(0)) < np.cos(np.deg2rad(65)):
+                continue
+            uv = LENSES[c].project(p)
+            ok = np.all((uv > 20) & (uv < np.array(SIZE) - 20), axis=1)
+            if ok.sum() >= 6:
+                noise = rng.normal(0, noise_px, (int(ok.sum()), 2)) if noise_px else 0.0
+                dets.append(TileDetection(n, np.flatnonzero(ok), uv[ok] + noise, 12))
+        out[c] = dets
+    return out
+
+
+def moved(pose: Transform, deg=(0.0, 0.0, 0.0), mm=(0.0, 0.0, 0.0)) -> Transform:
+    """The camera turned by `deg` and shifted by `mm`, both in its own frame."""
+    return pose @ Transform.from_rotation_translation(_rot(np.array(deg, float)), np.array(mm, float))
+
+
+def test_a_rig_as_calibrated_comes_out_zero_wherever_the_tower_stands(rig):
+    for tower in (tower_in_rig(0.0), tower_in_rig(37.0, (4.0, -3.0), (0.8, -0.5)), tower_in_rig(200.0, (-6.0, 2.0))):
+        r = rig_check.check(rig, stills(rig, tower))
+        assert r["rotation_deg"] < 1e-3 and r["translation_mm"] < 1e-3
+        assert all(px < 1e-3 for px in r["reprojection_px"].values()) and set(r["reprojection_px"]) == {"a", "b"}
+        assert all(v["corners"] >= rig_check.MIN_CORNERS and v["pnp_px"] < 1e-3 for v in r["cameras"].values())
+    assert r["target"] == "tower" and r["pair"] == ["a", "b"] and r["calibrated_at"] == "2026-11-24T09:00:00"
+
+
+@pytest.mark.parametrize("deg, mm", [((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)), ((0.0, 0.0, 0.0), (2.0, -1.0, 0.0)),
+                                     ((0.2, -0.3, 0.4), (0.0, 1.5, 3.0))])
+def test_camera_b_moved_by_a_known_amount_is_measured(rig, deg, mm):
+    tower = tower_in_rig(37.0, (4.0, -3.0), (0.8, -0.5))
+    r = rig_check.check(rig, stills(rig, tower, {**POSES, "b": moved(POSES["b"], deg, mm)}))
+    want_deg = float(np.linalg.norm(deg))                       # _rot: a rotation vector, deg
+    assert r["rotation_deg"] == pytest.approx(want_deg, abs=2e-3)
+    assert r["translation_mm"] == pytest.approx(float(np.linalg.norm(mm)), abs=2e-3)
+    assert r["reprojection_px"]["a"] > 1.0 and r["reprojection_px"]["b"] > 1.0     # the tiles land off
+    assert all(v["pnp_px"] < 1e-3 for v in r["cameras"].values())                   # each camera alone is fine
+    assert r["thresholds"] == "off" and r["warnings"] == []                         # measured, never warned
+
+
+def test_noise_keeps_the_numbers_small(rig):
+    r = rig_check.check(rig, stills(rig, tower_in_rig(120.0, (2.0, 1.0)), noise_px=0.3, rng=np.random.default_rng(3)))
+    assert r["rotation_deg"] < 0.1 and r["translation_mm"] < 1.0
+    assert all(0.1 < px < 2.0 for px in r["reprojection_px"].values())
+
+
+def test_any_known_target_is_compared_the_same_way(rig):
+    """compare_cameras is the target-free part: points on a plate fiducial work as the tower's do."""
+    rng = np.random.default_rng(5)
+    X = np.column_stack([rng.uniform(-40, 40, 30), rng.uniform(-40, 40, 30), rng.uniform(150, 350, 30)])
+    b = moved(POSES["b"], (0.0, 0.0, 0.3))
+    sightings = {c: rig_check.Sighting(X, LENSES[c].project(p.inverse().apply_to_points(X)), {})
+                 for c, p in (("a", POSES["a"]), ("b", b))}
+    r = rig_check.compare_cameras(sightings, LENSES, POSES, ("a", "b"))
+    assert r["rotation_deg"] == pytest.approx(0.3, abs=2e-3) and r["translation_mm"] < 0.01
+
+
+def test_the_check_refuses_without_the_tower_or_the_calibration(rig, tmp_path):
+    seen = stills(rig, tower_in_rig(0.0))
+    with pytest.raises(rig_check.RigCheckError, match="camera b sees 0 target corners"):
+        rig_check.check(rig, {**seen, "b": []})
+    with pytest.raises(rig_check.RigCheckError, match="no still from camera b"):
+        rig_check.check(rig, {"a": seen["a"]})
+    (tmp_path / "v1" / "camera-rig" / "calibration.yaml").write_text("calibrated_at: null\n")
+    with pytest.raises(rig_check.RigCheckError, match="camera a is not calibrated"):
+        rig_check.check(rig, seen)
+
+
+def test_the_thresholds_are_placeholders_and_off(rig, monkeypatch):
+    assert rig_check.THRESHOLDS_ON is False
+    numbers = {"rotation_deg": 5.0, "translation_mm": 9.0, "reprojection_px": {"a": 40.0, "b": 40.0}}
+    assert rig_check.warnings(numbers) == []
+    monkeypatch.setattr(rig_check, "THRESHOLDS_ON", True)       # once the owner sets them
+    assert len(rig_check.warnings(numbers)) == 4
+
+
+def test_checks_are_kept_in_the_rigs_folder_and_the_status_line_reads_them(rig):
+    s = rig_check.status_line(rig, now=datetime(2026, 11, 26, 9, 0))
+    assert s == {"calibrated_at": "2026-11-24T09:00:00", "recalibrate_every_days": 3.5,
+                 "due_at": "2026-11-27T21:00:00", "due": False, "last_check": None, "thresholds_on": False}
+    assert rig_check.status_line(rig, now=datetime(2026, 11, 27, 21, 0))["due"] is True
+    for at in (datetime(2026, 11, 25, 8, 0), datetime(2026, 11, 26, 8, 0)):
+        rig_check.save(rig, rig_check.check(rig, stills(rig, tower_in_rig(0.0)), now=at))
+    assert [c["at"] for c in rig_check.history(rig)] == ["2026-11-25T08:00:00", "2026-11-26T08:00:00"]
+    assert rig_check.status_line(rig)["last_check"]["at"] == "2026-11-26T08:00:00"
+    assert (tmp := rig.own_file(rig_check.CHECKS_FILE)).startswith(rig.path) and yaml.safe_load(open(tmp))
+
+
+def test_never_calibrated_is_due_and_the_period_is_the_rigs(rig, tmp_path):
+    path = tmp_path / "v1" / "camera-rig"
+    (path / "calibration.yaml").write_text("calibrated_at: null\n")
+    cfg = yaml.safe_load((path / "config.yaml").read_text())
+    assert cfg["recalibrate_every_days"] == 3.5
+    cfg["recalibrate_every_days"] = 7
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+    s = rig_check.status_line(RigConfig.load(path=str(path)))
+    assert s["due"] is True and s["calibrated_at"] is None and s["recalibrate_every_days"] == 7.0

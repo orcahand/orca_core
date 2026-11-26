@@ -1,0 +1,208 @@
+"""The quick rig check: has a camera moved since the rig was calibrated? Seconds, not a sweep.
+
+The operator stands the calibration tower on the plate (not screwed down: its pose on the plate
+is not known and not needed) and takes one full-resolution still per camera at whatever angle
+the plate is; nothing turns, the turntable may be disconnected. Each camera solves the tower's
+pose by itself (PnP on its tiles, the saved lens and tile poses), and the two cameras' relative
+pose from those (A -> B) is compared with the saved calibration's (calibration.yaml):
+
+- rotation_deg: the angle between the observed and the saved B-in-A rotation;
+- translation_mm: the distance between the observed and the saved B-in-A position;
+- reprojection_px: per camera, the RMS (px) between its tiles as found and where the saved
+  extrinsics put them when the tower's pose comes from the other camera;
+- per camera, its own PnP RMS (px) and the corners it used.
+
+`compare_cameras` is the comparison for any known target seen by both cameras (its points in
+the target's own frame and where each camera finds them); the tower is the first target
+(`tower_sightings`); a fiducial fixed to the plate could be another. The result is stored in the
+rig's folder (`rig_checks.yaml`, every check kept), the newest one is what the console shows.
+
+`status_line` is the console's line above the Visual calibration page: when the rig was
+calibrated, when it is due again (calibrated_at + config.yaml `recalibrate_every_days`), and the
+last check.
+
+Every pass/fail number of this check is in THRESHOLDS below, switched off: until they are set the
+check measures and shows its numbers, never blocks and never warns.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+import numpy as np
+from orca_core.kinematics.transforms import Transform
+from orca_core.utils.utils import read_yaml, write_yaml_atomic
+
+from visual_calibration.calibration_object import CalibrationObject
+from visual_calibration.camera import Lens
+from visual_calibration.detect import TileDetection
+from visual_calibration.rig_config import DEFAULT_CAMERA, RigConfig
+
+# TODO(threshold): placeholders, every one. The owner sets them from real checks and runs; until
+# then THRESHOLDS_ON stays False: the numbers are measured and shown, nothing blocks or warns.
+THRESHOLDS_ON = False
+THRESHOLDS = {
+    "check_rotation_deg": 0.3,          # rig check: B-in-A rotation vs the calibration's
+    "check_translation_mm": 1.0,        # rig check: B-in-A position vs the calibration's
+    "check_reprojection_px": 3.0,       # rig check: a camera's tiles from the other camera's tower pose
+}
+
+CHECKS_FILE = "rig_checks.yaml"
+MIN_CORNERS = 12                        # tile corners a camera must see for its own PnP
+TARGET_TOWER = "tower"
+
+
+class RigCheckError(ValueError):
+    """The check cannot run: the rig not calibrated, a camera seeing too little of the target."""
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """One camera's view of a known target: its points in the target's frame (mm) and where the
+    camera found them (px), row for row."""
+    points: np.ndarray          # (n, 3)
+    uv: np.ndarray              # (n, 2)
+    detail: Mapping             # what the target says about it (tiles seen ...), for the record
+
+
+def tower_sightings(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]],
+                    calibration: Mapping | None = None) -> dict[str, Sighting]:
+    """The tower's tile corners each camera found, in the tower's frame: the tile poses the rig
+    calibration solved (a tile it has none for at its CAD seat)."""
+    from visual_calibration.rig_calibration import tile_poses_from_calibration
+    obj = CalibrationObject.from_config(rig.raw["calibration_object"])
+    tiles = tile_poses_from_calibration(rig.load_calibration() if calibration is None else calibration)
+    out = {}
+    for cam, dets in detections.items():
+        dets = [d for d in dets if len(d.ids)]
+        X = np.vstack([tiles.get(d.tile, obj.tiles[d.tile].pose).apply_to_points(obj.spec.corners[d.ids])
+                       for d in dets]) if dets else np.zeros((0, 3))
+        uv = np.vstack([d.uv for d in dets]) if dets else np.zeros((0, 2))
+        out[cam] = Sighting(X, uv, {"tiles": sorted(d.tile for d in dets)})
+    return out
+
+
+def _deg(R: np.ndarray) -> float:
+    return float(np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))))
+
+
+def _rms(d: np.ndarray) -> float:
+    return float(np.sqrt((d ** 2).sum(1).mean()))
+
+
+def compare_cameras(sightings: Mapping[str, Sighting], lenses: Mapping[str, Lens],
+                    poses: Mapping[str, Transform], cams: tuple[str, str]) -> dict:
+    """A known target seen by both cameras against the saved calibration (`lenses`, `poses`:
+    camera -> rig frame): the numbers of the module docstring. The target's pose is solved in
+    each camera alone, so it may sit anywhere."""
+    from visual_calibration.rig_calibration import _pnp
+    a, b = cams
+    for c in cams:
+        n = len(sightings[c].points)
+        if n < MIN_CORNERS:
+            raise RigCheckError(f"camera {c} sees {n} target corners (needs {MIN_CORNERS}): the tower on the "
+                                f"plate, in view of both cameras?")
+    seen = {c: _pnp(lenses[c], sightings[c].points, sightings[c].uv) for c in cams}   # camera -> target
+    observed = seen[a][0].inverse() @ seen[b][0]          # B in A, from the target
+    saved = poses[a].inverse() @ poses[b]                 # B in A, from the calibration
+
+    def reprojected(src: str, dst: str) -> float:
+        """dst's points where the target's pose from src, through the saved extrinsics, puts them."""
+        target_in_dst = poses[dst].inverse() @ poses[src] @ seen[src][0].inverse()
+        return _rms(lenses[dst].project(target_in_dst.apply_to_points(sightings[dst].points)) - sightings[dst].uv)
+
+    return {"pair": [a, b],
+            "rotation_deg": round(_deg(saved.rotation.T @ observed.rotation), 4),
+            "translation_mm": round(float(np.linalg.norm(observed.translation - saved.translation)), 3),
+            "reprojection_px": {b: round(reprojected(a, b), 3), a: round(reprojected(b, a), 3)},
+            "cameras": {c: {"corners": int(len(sightings[c].points)), "pnp_px": round(seen[c][1], 3),
+                            **dict(sightings[c].detail)} for c in cams}}
+
+
+def warnings(numbers: Mapping) -> list[str]:
+    """What a check's numbers break of THRESHOLDS; nothing while they are off."""
+    if not THRESHOLDS_ON:
+        return []
+    t, out = THRESHOLDS, []
+    if numbers["rotation_deg"] > t["check_rotation_deg"]:
+        out.append(f"camera B turned {numbers['rotation_deg']:.2f}° from camera A since the calibration")
+    if numbers["translation_mm"] > t["check_translation_mm"]:
+        out.append(f"camera B moved {numbers['translation_mm']:.1f} mm from camera A since the calibration")
+    out += [f"camera {c}'s tiles land {px:.1f} px off" for c, px in numbers["reprojection_px"].items()
+            if px > t["check_reprojection_px"]]
+    return out
+
+
+def _cameras(rig: RigConfig) -> tuple[str, str]:
+    names = sorted(rig.active_cameras, key=lambda c: (c != DEFAULT_CAMERA, c))
+    if len(names) < 2:
+        raise RigCheckError(f"the check compares two cameras; the rig has {', '.join(names) or 'none'} enabled")
+    return names[0], names[1]
+
+
+def check(rig: RigConfig, detections: Mapping[str, Sequence[TileDetection]], now: datetime | None = None) -> dict:
+    """The tower's tiles found in one still per camera against the rig calibration: the record
+    `save` keeps (numbers, `warnings`, the calibration it was compared with). Raises RigCheckError."""
+    from visual_calibration.rig_calibration import camera_block, camera_from_calibration, lens_from_calibration
+    cal = rig.load_calibration()
+    cams = _cameras(rig)
+    lenses, poses = {}, {}
+    for c in cams:
+        pose = camera_from_calibration(cal, c)
+        if pose is None or not (camera_block(cal, c).get("lens") or {}).get("fx"):
+            raise RigCheckError(f"camera {c} is not calibrated: calibrate the rig (1a + 1b with both cameras) first")
+        lenses[c], poses[c] = lens_from_calibration(cal, c), pose
+    missing = [c for c in cams if c not in detections]
+    if missing:
+        raise RigCheckError(f"no still from camera {', '.join(missing)}")
+    numbers = compare_cameras(tower_sightings(rig, detections, cal), lenses, poses, cams)
+    return {"at": (now or datetime.now()).isoformat(timespec="seconds"), "target": TARGET_TOWER,
+            "calibrated_at": cal.get("calibrated_at"), **numbers,
+            "thresholds": "on" if THRESHOLDS_ON else "off", "warnings": warnings(numbers)}
+
+
+def check_frames(rig: RigConfig, frames: Mapping[str, np.ndarray], detector, now: datetime | None = None) -> dict:
+    """`check` on one still per camera (detect.TileDetector finds the tiles)."""
+    return check(rig, {c: detector.detect(img) for c, img in frames.items()}, now)
+
+
+def history(rig: RigConfig) -> list[dict]:
+    """Every check kept in the rig's folder, oldest first (none without a rig id)."""
+    if rig.home is None:
+        return []
+    return list((read_yaml(rig.own_file(CHECKS_FILE)) or {}).get("checks") or [])
+
+
+def save(rig: RigConfig, record: Mapping) -> None:
+    """Keep a check in the rig's folder (RigConfigError when the rig has no id)."""
+    path = rig.own_file(CHECKS_FILE)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_yaml_atomic(path, {"checks": [*history(rig), dict(record)]})
+
+
+def last(rig: RigConfig) -> dict | None:
+    return (history(rig) or [None])[-1]
+
+
+def _when(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def status_line(rig: RigConfig, now: datetime | None = None) -> dict:
+    """The rig's state in one line for the console: when it was calibrated, when that is due again
+    (`due`: past that, or never calibrated), its last check, whether the thresholds are on."""
+    now = now or datetime.now()
+    cal = rig.load_calibration()
+    at = _when(cal.get("calibrated_at"))
+    every = rig.recalibrate_every_days
+    due_at = at + timedelta(days=every) if at else None
+    return {"calibrated_at": at.isoformat(timespec="seconds") if at else None, "recalibrate_every_days": every,
+            "due_at": due_at.isoformat(timespec="seconds") if due_at else None,
+            "due": due_at is None or now >= due_at, "last_check": last(rig), "thresholds_on": THRESHOLDS_ON}

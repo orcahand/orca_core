@@ -28,6 +28,7 @@ DEFAULT_TOWER = "v1"            # the `calibration_object:` block as written
 ANGLE_TOLERANCE_DEG = 1e-6
 CALIBRATION_FILE = "calibration.yaml"
 TURNTABLE_CALIBRATION_FILE = "turntable_calibration.yaml"
+DEFAULT_RECALIBRATE_DAYS = 3.5  # twice a week, unless config.yaml says otherwise
 _warned_left: set = set()
 
 
@@ -159,6 +160,11 @@ class RigConfig:
         """The camera's CAD azimuth about the axis, deg (0 without a mount)."""
         n = self.nominal_of(cam)
         return float(math.degrees(math.atan2(n["position"][1], n["position"][0]))) if n else 0.0
+
+    @property
+    def recalibrate_every_days(self) -> float:
+        """How often the rig wants calibrating again (config.yaml `recalibrate_every_days`, days)."""
+        return float(self.raw.get("recalibrate_every_days", DEFAULT_RECALIBRATE_DAYS))
 
     @property
     def search(self) -> dict:

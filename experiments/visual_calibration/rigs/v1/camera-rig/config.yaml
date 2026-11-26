@@ -225,6 +225,10 @@ solver:
   loss: soft_l1
   loss_scale_px: 1.0
 
+# Calibrate the rig (1a + 1b) again this often, days: the console's status line turns amber once the
+# calibration is older (visual_calibration/rig_check.py). 3.5: twice a week.
+recalibrate_every_days: 3.5
+
 checks:                      # what the solves flag (visual_calibration/checks.py)
   max_fit_px: 1.0            # 1b overall fit (RMS over all corners)
   max_photo_median_px: 1.0   # 1b median of the per-photo RMS

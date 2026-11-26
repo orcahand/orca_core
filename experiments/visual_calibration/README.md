@@ -112,6 +112,16 @@ session `sweep --quick` checks one frame per camera at the park stop: over 1 px,
 rotation session with the lens and tiles held (`Session.create(..., "rotation", hold=True)`).
 The hand fit (live_fit, hand_study) adds every calibrated camera's views (meta.json `camera`).
 
+The quick rig check (`visual_calibration/rig_check.py`, 2026-11-26; orca_ui's "Check the rig",
+`/api/visual-calibration/rig-check`): the tower stood on the plate anywhere (not screwed down), one
+full-resolution still per camera, nothing turns. Each camera solves the tower's pose alone (PnP, the
+saved lens and tile poses); their relative pose is compared with calibration.yaml's: rotation (deg),
+translation (mm), and each camera's tiles reprojected from the other camera's tower pose through the
+saved extrinsics (px). `compare_cameras` takes any known target, so a fiducial fixed to the plate
+can replace the tower. Every check is kept in the rig's folder (`rig_checks.yaml`); config.yaml
+`recalibrate_every_days` (3.5) dates the next calibration. Its pass/fail numbers are placeholders
+(`THRESHOLDS`, TODO(threshold)) and off: it measures and shows, never blocks or warns.
+
 Who owns the cameras (2026-11-23): one Python process on the rig Mac, the console's backend
 (`visual_calibration/rig_cameras.py`, served by orca_ui under `/api/visual-calibration/cameras`).
 Both cameras are required (b `enabled: true`, each with its `uvc.device.serial`, and its
