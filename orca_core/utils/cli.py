@@ -193,22 +193,32 @@ def load_stored_calibration(hand, hand_id: str | None = None) -> str:
     """Load a hand's stored calibration without connecting to it.
 
     ``hand_id`` names the hand's folder; without it, the one hand of this model
-    with a calibration on this computer is used. The calibration is read the
-    way the hand reads it at connect: with that hand's joint ranges and ROM
+    with a calibration on this computer is used: in its calibration.yaml, or on
+    its board as last read (board.bin). The calibration is read the way the
+    hand reads it at connect (the newest chosen of the two), with that hand's
+    joint ranges and ROM
     frame, under the hardware version its board last reported (or
     ``--hardware-version``). Returns the hand id.
 
     Raises:
         ValueError: no such hand, or several to choose from (they are listed).
     """
-    from orca_core import hand_store
+    from orca_core import board_store, hand_store
+
+    def kept(folder) -> bool:
+        if (folder / hand_store.CALIBRATION_FILE).exists():
+            return True
+        try:
+            store = board_store.unpack((folder / hand_store.BOARD_STORE_FILE).read_bytes())
+        except (OSError, board_store.BoardStoreError):
+            return False
+        return bool(store.calibration.get("motor_limits"))
 
     if hand_id is None:
         model = hand._model_name()
         candidates = [
             h["id"] for h in hand_store.known_hands()
-            if h.get("model") == model
-            and (hand_store.hand_dir(h["id"]) / hand_store.CALIBRATION_FILE).exists()
+            if h.get("model") == model and kept(hand_store.hand_dir(h["id"]))
         ]
         if len(candidates) != 1:
             known = ", ".join(candidates) or "none"
@@ -216,11 +226,14 @@ def load_stored_calibration(hand, hand_id: str | None = None) -> str:
                 f"name the hand with --hand-id; calibrated {model} hands on this "
                 f"computer: {known}")
         hand_id = candidates[0]
-    path = hand_store.hand_dir(hand_id) / hand_store.CALIBRATION_FILE
-    if not path.exists():
-        raise ValueError(f"no calibration kept for hand {hand_id} ({path})")
+    folder = hand_store.hand_dir(hand_id)
+    if not kept(folder):
+        raise ValueError(f"no calibration kept for hand {hand_id} ({folder / hand_store.CALIBRATION_FILE}, "
+                         f"or its board's in {folder / hand_store.BOARD_STORE_FILE})")
     hand._use_stored_hand(hand_id)
-    print(f"Using the calibration of hand {hand_id} in {path}")
+    where = (f"its board, as last read ({folder / hand_store.BOARD_STORE_FILE})"
+             if hand.calibration_info.get("stored_on") == "board" else folder / hand_store.CALIBRATION_FILE)
+    print(f"Using the calibration of hand {hand_id} in {where}")
     if hand.hardware_version is None and hand.config.joint_to_motor_map_v21:
         print("Its hardware version is not known here; pass --hardware-version if it is v2.1.")
     return hand_id

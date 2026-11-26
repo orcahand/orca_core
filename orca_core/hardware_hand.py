@@ -19,7 +19,8 @@ from typing import Dict, List, Optional, Union
 
 import numpy as np
 
-from . import board_store, board_sync, calibration_store, hand_store
+from . import board_store, board_sync, calibration_store, hand_store, hand_units
+from .hand_units import BOARD, COMPUTER, MOTOR, RANGES, TOUCH, UNITS
 from .base_hand import BaseHand
 from .calibration import (
     FINGERPRINT,
@@ -75,6 +76,7 @@ from .constants import (
     HARDWARE_VERSION,
     MODE_MAP,
     MOTOR_BAUD_RATES,
+    MOTOR_LIMITS_DICT,
     MIN_MOTOR_TRAVEL_RAD,
     MOTOR_PORT_CLOSE_SETTLE_S,
     MOTOR_TORQUE_DISABLE_SETTLE_S,
@@ -95,21 +97,6 @@ MOCK_JOINT_TO_MOTOR_RATIO = 0.007
 
 LEGACY_KEY = "legacy_files"
 """hand.yaml key: older per-hand files found when the folder was created, until dismissed."""
-
-KEPT_KEY = "board_calibration_kept"
-"""hand.yaml key: the board/computer stamps whose difference the user chose to keep."""
-
-
-def _instant(stamp: str):
-    """A ``calibrated_at`` stamp as something comparable."""
-    try:
-        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return (0, str(stamp))
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return (1, when.timestamp())
-
 
 # joint_ranges_info while the model's ranges are in force.
 _MODEL_RANGES_INFO = {"source": "model", "measured_at": None, "joints": [],
@@ -222,6 +209,12 @@ class OrcaHand(BaseHand):
         self._configured_port: str | None = None
         self._resolved_port: str | None = None
         self._board_store = None
+        # The store whose joint ranges are the board's: the one read, or the copy last read.
+        self._board_ranges_store = None
+        # Per unit (motor, ranges): which version is in force and the dates of both.
+        self._units: dict = {}
+        # The board's motor calibration while it is the one in force (nothing copied).
+        self._motor_board_doc: dict | None = None
         # Hardware version: what the board reported, what the operator chose for
         # this session (never saved), and a pin written into config.yaml.
         self._board_hardware_version: int | None = None
@@ -309,12 +302,14 @@ class OrcaHand(BaseHand):
     # ------------------------------------------------------------------
 
     def _take_board_store(self, folder: str, blob: bytes | None, unread: bool = False) -> None:
-        """Keep what the board held at connect, and on first contact with this
-        hand on this computer make the board's calibration this computer's.
+        """Keep what the board held at connect (and a copy of it, ``board.bin``).
+        Nothing is copied from it: per unit, the newest chosen version is in
+        force (:mod:`orca_core.hand_units`), the board's applied from its store.
 
         ``unread``: the board holds a store that could not be read now; the
         joint ranges in the copy last read (``board.bin``) stay in force."""
         self._board_store = None
+        self._board_ranges_store = None
         self._board_joint_ranges = None
         self._board_asked_for = self._hand_id
         self._board_store_source = {"source": "connect", "copy_from": None}
@@ -329,19 +324,13 @@ class OrcaHand(BaseHand):
                            "by this orca_core (%s); it is not used", exc)
             self._keep_last_board_ranges(folder)
             return
-        self._board_store = store
+        self._board_store = self._board_ranges_store = store
         self._board_joint_ranges = store.joint_ranges
         self._write_board_cache(folder, blob)
-        path = os.path.join(folder, hand_store.CALIBRATION_FILE)
-        if self._explicit_calibration or os.path.exists(path) \
-                or not store.calibration.get("motor_limits"):
-            return
-        calibration_store.adopt(path, store.calibration, source="board", keep_sequence=True)
-        logger.info("first contact with this hand here: its calibration was copied from "
-                    "its board into %s", path)
 
     def _keep_last_board_ranges(self, folder: str) -> None:
         last = self._last_board_store(folder)
+        self._board_ranges_store = last
         self._board_joint_ranges = last.joint_ranges if last else None
         self._board_store_source = {"source": "unreadable",
                                     "copy_from": self._board_copy_date(folder) if last else None}
@@ -365,69 +354,107 @@ class OrcaHand(BaseHand):
 
     def _remember_board_store(self, blob: bytes) -> None:
         """The board now holds ``blob`` (it was just written)."""
-        self._board_store = board_store.unpack(blob)
+        self._board_store = self._board_ranges_store = board_store.unpack(blob)
         self._board_joint_ranges = self._board_store.joint_ranges
         self._board_store_source = {"source": "written", "copy_from": None}
         if self.hand_dir:
             self._write_board_cache(self.hand_dir, blob)
+            self._use_folder(self.hand_dir, reload=True)
 
-    def _board_and_computer_stamps(self):
-        store = self._board_store
-        if store is None:
-            return None
-        board = calibration_store.stamp_of(store.calibration)
-        if not board["calibrated_at"]:
-            return None
-        return {"board": board, "computer": dict(self._calibration_doc_stamp)}
+    def _board_choices(self) -> dict:
+        """The board versions chosen on this computer (hand.yaml)."""
+        if not self.hand_dir:
+            return {}
+        choices = hand_store.read_hand(self.hand_dir).get(hand_units.BOARD_CHOICES_KEY)
+        return choices if isinstance(choices, dict) else {}
 
-    def board_calibration_newer(self) -> dict | None:
-        """Whether the hand's board holds a newer calibration than this computer.
+    def _board_versions(self) -> dict:
+        """Per unit, the dates of the board's version (``None``: it holds none)."""
+        choices = self._board_choices()
+        out = hand_units.board_versions(self._board_store, choices)
+        out[RANGES] = hand_units.board_versions(self._board_ranges_store, choices)[RANGES]
+        return out
 
-        Answers from what the board held at connect; never talks to the board.
-        Returns ``{"board": {"sequence", "calibrated_at"}, "computer": {...}}``
-        when the board's ``calibrated_at`` is later than the computer's (or the
-        computer has none), else ``None``. Also ``None`` while
-        :meth:`keep_computer_calibration` has been chosen for exactly this pair.
-        """
-        stamps = self._board_and_computer_stamps()
-        if stamps is None:
-            return None
-        computer_at = stamps["computer"]["calibrated_at"]
-        if computer_at and _instant(stamps["board"]["calibrated_at"]) <= _instant(computer_at):
-            return None
-        if self.hand_dir and hand_store.read_hand(self.hand_dir).get(KEPT_KEY) == stamps:
-            return None
-        return stamps
+    def _touch_versions(self) -> tuple:
+        """(this computer's touch zero, its version, the board's version, which is in force)."""
+        path = self._calibration_file()
+        zero, computer, _ = hand_units.read_touch_zero(path or None)
+        board = self._board_versions()[TOUCH] if path else None
+        return zero, computer, board, hand_units.winner(computer, board)
 
-    def keep_computer_calibration(self) -> dict | None:
-        """Stop :meth:`board_calibration_newer` reporting this board calibration
-        until either side's calibration changes. Saves the pair of stamps in
-        ``hand.yaml`` and returns it (``None`` when the board has none)."""
-        stamps = self._board_and_computer_stamps()
-        if stamps is None or not self.hand_dir:
-            return None
-        hand_store.update_hand(self.hand_dir, **{KEPT_KEY: stamps})
-        return stamps
+    def touch_zero_in_force(self) -> dict:
+        """The tactile zero in force: ``{"zero": {sensor_offsets, resultant_offsets,
+        taxel_noise_gates}, "in_force": "computer" | "board" | None, "path"}`` --
+        this computer's ``touch_zero.yaml`` (or the touch keys an older
+        calibration.yaml kept) or the board's, whichever was chosen later (a
+        cleared zero is a choice too: nothing). Never talks to the board."""
+        zero, _, _, in_force = self._touch_versions()
+        if in_force == BOARD:
+            zero = dict(hand_units.board_contents(self._board_store)[TOUCH] or {})
+        path = self._calibration_file() or None
+        return {"zero": zero if in_force else {}, "in_force": in_force,
+                "path": hand_units.touch_zero_path(path) if path else None}
 
-    def adopt_board_calibration(self) -> dict:
-        """Make the calibration the board held at connect this computer's; the
-        one it replaces becomes the previous calibration. Returns
-        :attr:`calibration_info`.
+    @property
+    def units_info(self) -> dict:
+        """Per unit (``motor``, ``touch``, ``ranges``): ``in_force`` (``"computer"``,
+        ``"board"`` or ``None`` with neither) and the dates of this computer's
+        and the board's version (``{"measured_at", "chosen_at", "how"}``, ``None``
+        where there is none). Never talks to the board."""
+        out = {}
+        for unit in (MOTOR, RANGES):
+            u = self._units.get(unit) or {}
+            out[unit] = hand_units.describe(u.get("computer"), u.get("board"), u.get("in_force"))
+        _, computer, board, in_force = self._touch_versions()
+        out[TOUCH] = hand_units.describe(computer, board, in_force)
+        return out
+
+    def choose_version(self, unit: str, version: str) -> dict:
+        """Make this computer's (``"computer"``) or the board's (``"board"``)
+        version of ``unit`` the one in force: it is chosen now, so it wins at
+        every connect until another is chosen. The board's is applied from its
+        store, never copied. It is put in force now, or, while the joint loop
+        runs (which keeps the map it started with), at the next connect.
+        Returns :attr:`units_info`.
 
         Raises:
-            RuntimeError: the board held no calibration at connect, or a task
-                or the joint loop is running.
+            ValueError: an unknown unit or version.
+            RuntimeError: there is no such version, the hand's folder is not
+                known, or a task is running.
         """
-        self._refuse_while_busy("adopt_board_calibration")
-        store = self._board_store
-        if store is None or not store.calibration.get("motor_limits"):
-            raise RuntimeError("this hand's board held no calibration when it connected")
-        path = self._calibration_file(create=True)
-        calibration_store.adopt(path, store.calibration, source="board")
-        self._load_calibration(path)
-        self._sanity_check()
-        logger.info("the board's calibration is now this hand's, in %s", path)
-        return self.calibration_info
+        if self.task_running:
+            raise RuntimeError("choose_version() while a task is running is not supported; stop the task first")
+        if unit not in UNITS or version not in (COMPUTER, BOARD):
+            raise ValueError(f"choose {COMPUTER!r} or {BOARD!r} for one of {UNITS}")
+        if not self.hand_dir:
+            raise RuntimeError("connect the hand first: its folder is not known yet")
+        units = self.units_info
+        if version == BOARD:
+            store = self._board_ranges_store if unit == RANGES else self._board_store
+            choice = hand_units.board_choice(store, unit)
+            rival = hand_units.instant((units[unit]["computer"] or {}).get("chosen_at"))
+            if rival is not None and hand_units.instant(choice["at"]) <= rival:
+                # Chosen now: later than this computer's, even within its second.
+                choice["at"] = datetime.fromtimestamp(rival + 1, timezone.utc).isoformat(
+                    timespec="seconds").replace("+00:00", "Z")
+            hand_store.update_hand(self.hand_dir, **{
+                hand_units.BOARD_CHOICES_KEY: {**self._board_choices(), unit: choice}})
+        elif units[unit]["computer"] is None:
+            raise RuntimeError(f"this computer holds no {hand_units.LABELS[unit]} for the hand")
+        elif unit == MOTOR:
+            calibration_store.choose(self._calibration_file(), hand_units.HOW_KEPT)
+        elif unit == TOUCH:
+            hand_units.choose_touch_zero(self._calibration_file(), hand_units.HOW_KEPT)
+        else:
+            hand_units.choose_joint_ranges(self.hand_dir, hand_units.HOW_KEPT)
+        logger.info("the %s in force for this hand is now %s's", hand_units.LABELS[unit],
+                    "the board" if version == BOARD else "this computer")
+        try:
+            self._refuse_routine_while_loop_runs("choose_version")
+        except RuntimeError:
+            return self.units_info              # in force at the next connect
+        self._use_folder(self.hand_dir, reload=True)
+        return self.units_info
 
     @property
     def board_store_known(self) -> bool:
@@ -567,19 +594,26 @@ class OrcaHand(BaseHand):
         return {**info, "joints": list(info["joints"])}
 
     def _read_joint_ranges(self, folder: str) -> None:
-        """The ranges in force: ``joint_ranges.yaml`` in ``folder``, else the
-        board's. The board's are applied from its store, never written to a file."""
-        doc = hand_store.read_joint_ranges(folder, self.config.joint_ids)
-        origin = {"stored_on": "file",
-                  "path": os.path.join(folder, hand_store.JOINT_RANGES_FILE)}
-        if not doc and self._board_joint_ranges:
-            doc = hand_store.applicable_joint_ranges(
-                self._board_joint_ranges, self.config.joint_ids, "this hand's board store",
-                unknown_joints_level=logging.DEBUG)
-            origin = {"stored_on": "board", "path": None}
+        """The ranges in force: ``joint_ranges.yaml`` in ``folder`` or the
+        board's, whichever was chosen later (a tie: the file's). The board's are
+        applied from its store, never written to a file."""
+        path = os.path.join(folder, hand_store.JOINT_RANGES_FILE)
+        file_doc = hand_store.read_joint_ranges(folder, self.config.joint_ids)
+        board_doc = hand_store.applicable_joint_ranges(
+            self._board_joint_ranges, self.config.joint_ids, "this hand's board store",
+            unknown_joints_level=logging.DEBUG) if self._board_joint_ranges else {}
+        computer = hand_units.file_version(file_doc, "measured_at", path) if file_doc else None
+        board = self._board_versions()[RANGES] if board_doc else None
+        in_force = hand_units.winner(computer, board)
+        self._units = {**self._units, RANGES: {"in_force": in_force, "computer": computer, "board": board}}
+        doc, origin = file_doc, {"stored_on": "file", "path": path}
+        if in_force == BOARD:
+            doc, origin = board_doc, {"stored_on": "board", "path": None}
+        version = board if in_force == BOARD else computer
         self._joint_ranges = doc.get("joint_roms") or {}
         self._joint_ranges_origin = (
-            {"measured_at": doc.get("measured_at"), **origin} if doc else {})
+            {"measured_at": doc.get("measured_at"),
+             "chosen_at": version.chosen_at if version else None, **origin} if doc else {})
 
     def _model_name(self) -> str:
         config_path = self.config.config_path or ""
@@ -686,7 +720,7 @@ class OrcaHand(BaseHand):
         that hand's board itself. Returns the folder."""
         folder = str(hand_store.hand_dir(hand_id))
         if self._board_asked_for != hand_id:
-            self._board_store = self._last_board_store(folder)
+            self._board_store = self._board_ranges_store = self._last_board_store(folder)
             self._board_joint_ranges = (
                 self._board_store.joint_ranges if self._board_store else None)
             self._board_store_source = ({"source": "copy", "copy_from": self._board_copy_date(folder)}
@@ -735,6 +769,7 @@ class OrcaHand(BaseHand):
         calibration = self.config.calibration_path if self._explicit_calibration else ""
         self.config = dataclasses.replace(self.config, hand_dir="", calibration_path=calibration)
         self._board_store = None
+        self._board_ranges_store = None
         self._board_joint_ranges = None
         self._board_asked_for = None
         self._board_store_source = None
@@ -846,15 +881,63 @@ class OrcaHand(BaseHand):
         self._wrap_offsets_dict = None
 
     def _load_calibration(self, path: str | None) -> None:
-        """Make the calibration document at ``path`` (none: empty) the stored
-        calibration, and derive the one in force from it. A document whose
-        values are not a calibration's is set aside like an unreadable one."""
+        """Make the calibration in force the stored calibration, and derive the
+        one in force from it: the document at ``path`` (none: empty), or the
+        board's when it was chosen later (never for a calibration file the
+        caller named). A document whose values are not a calibration's is set
+        aside like an unreadable one."""
         doc = calibration_store.read_document(path)
+        doc = {k: v for k, v in doc.items() if k not in hand_units.TOUCH_ZERO_KEYS}
+        computer = calibration_store.version_of(doc) if doc.get(MOTOR_LIMITS_DICT) else None
+        board, board_doc = None, None
+        if path and not self._explicit_calibration and self._board_store is not None:
+            board_doc = hand_units.board_contents(self._board_store)[MOTOR]
+            board = self._board_versions()[MOTOR] if board_doc else None
+        in_force = hand_units.winner(computer, board)
+        self._units = {**self._units, MOTOR: {"in_force": in_force, "computer": computer, "board": board}}
+        self._motor_board_doc = None
+        if in_force == BOARD:
+            try:
+                self._take_calibration_document({**board_doc, calibration_store.SOURCE: "board"})
+                self._motor_board_doc = dict(board_doc)
+                return
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+                logger.warning("the calibration on this hand's board is not one (%s); this "
+                               "computer's is used", exc)
+                self._units = {**self._units, MOTOR: {"in_force": COMPUTER if computer else None,
+                                                      "computer": computer, "board": None}}
         try:
             self._take_calibration_document(doc)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
             hand_store._set_aside(path, f"not a calibration: {exc}")
+            self._units = {**self._units, MOTOR: {"in_force": None, "computer": None, "board": None}}
             self._take_calibration_document({})
+
+    def _board_calibration_as_previous(self) -> dict:
+        """The board's calibration in force, as a calibration file keeps it (the
+        undo target of a new calibration made while it was in force)."""
+        board = (self._units.get(MOTOR) or {}).get("board")
+        doc = {**self._motor_board_doc, calibration_store.SOURCE: "board"}
+        if board is not None and board.chosen_at:
+            doc[hand_units.CHOSEN] = hand_units.mark(board.measured_at, board.how or hand_units.HOW_BOARD,
+                                                     board.chosen_at)
+        return doc
+
+    def _copy_board_calibration(self, path: str) -> None:
+        """The board's calibration in force becomes this computer's file, to be
+        changed (chosen now); the computer's own becomes the previous."""
+        calibration_store.adopt(path, self._motor_board_doc, source="board",
+                                how=hand_units.HOW_CHANGED, keep_sequence=True)
+        logger.info("the calibration in force, the board's, is now kept in %s to be changed", path)
+        self._motor_board_doc = None
+
+    def _note_calibration_file(self, doc: dict) -> None:
+        """This computer's file now holds ``doc``, the calibration in force."""
+        self._calibration_doc_stamp = calibration_store.stamp_of(doc)
+        board = (self._units.get(MOTOR) or {}).get("board")
+        self._units = {**self._units, MOTOR: {"in_force": COMPUTER, "board": board,
+                                              "computer": calibration_store.version_of(doc)}}
+        self._motor_board_doc = None
 
     def _take_calibration_document(self, doc: dict) -> None:
         self._calibration_doc_stamp = calibration_store.stamp_of(doc)
@@ -913,12 +996,20 @@ class OrcaHand(BaseHand):
         if result is self._calibration:
             # The hand's own: written with the dropped limits it left alone.
             result, fingerprint = self._stored_calibration, self._stored_fingerprint
+        previous = None
+        if self._motor_board_doc is not None:
+            # The board's is in force: a new calibration keeps it as the one to go back
+            # to; a change to it is made on a copy here.
+            if start_run:
+                previous = self._board_calibration_as_previous()
+            else:
+                self._copy_board_calibration(path)
         doc = calibration_store.save(
             path, result, include_encoder=include_encoder,
             fingerprint=fingerprint,
-            start_run=start_run, stamp=stamp, in_progress=in_progress,
+            start_run=start_run, stamp=stamp, in_progress=in_progress, previous=previous,
         )
-        self._calibration_doc_stamp = calibration_store.stamp_of(doc)
+        self._note_calibration_file(doc)
         return path
 
     @property
@@ -930,10 +1021,19 @@ class OrcaHand(BaseHand):
         computer), ``calibrated_at`` (UTC ISO, ``None`` if never), and
         ``previous``: the ``{sequence, calibrated_at}`` that
         :meth:`restore_previous_calibration` would bring back, or ``None``.
+        ``stored_on``: where the calibration in force is kept, ``"file"``
+        (``path``) or ``"board"`` (the hand's board, chosen later than this
+        computer's file; nothing copied), ``None`` with none; ``chosen_at``:
+        when it was last chosen (:mod:`orca_core.hand_units`).
         """
         path = self._calibration_file() or None
         previous = calibration_store.previous_stamp(path) if path else None
-        return {"path": path, **self._calibration_doc_stamp, "previous": previous}
+        motor = self._units.get(MOTOR) or {}
+        in_force = motor.get("in_force")
+        version = motor.get("board") if in_force == BOARD else motor.get("computer")
+        return {"path": path, **self._calibration_doc_stamp, "previous": previous,
+                "stored_on": {COMPUTER: "file", BOARD: "board"}.get(in_force),
+                "chosen_at": version.chosen_at if version is not None else None}
 
     def restore_previous_calibration(self) -> dict:
         """Put the previous calibration back in force (and keep the one it
@@ -1021,12 +1121,16 @@ class OrcaHand(BaseHand):
             self._update_calibration_file({ROM_FRAME_KEY: mode})
 
     def _update_calibration_file(self, values: dict) -> None:
-        """Set top-level keys of this hand's calibration file, atomically."""
+        """Set top-level keys of this hand's calibration file, atomically (the
+        board's in force is copied here first: :meth:`_copy_board_calibration`)."""
         path = self._calibration_file(create=True)
         calibration_store.check_writable(path)
+        if self._motor_board_doc is not None:
+            self._copy_board_calibration(path)
         doc = calibration_store.read_document(path)
         doc.update(values)
-        write_doc(path, doc)
+        write_doc(path, hand_units.move_legacy_touch(path, doc))
+        self._note_calibration_file(doc)
 
     @property
     def calibrated(self) -> bool:
@@ -1157,6 +1261,7 @@ class OrcaHand(BaseHand):
         "_measured_range_joints", "_board_joint_ranges", "_board_asked_for", "_board_store_source",
         "_stored_calibration", "_stored_fingerprint", "_derived_for", "_calibration",
         "_calibration_doc_stamp", "_rom_frame", "_wrap_offsets_dict", "_config",
+        "_board_ranges_store", "_units", "_motor_board_doc",
     )
 
     def _identity_state(self) -> dict:
@@ -2365,8 +2470,8 @@ class OrcaHand(BaseHand):
             # Only dropped for this config (a changed mapping): the file is right.
             return
         self._stored_calibration = dataclasses.replace(stored, calibrated=False)
-        if not self._persist_calibration:
-            return
+        if not self._persist_calibration or self._motor_board_doc is not None:
+            return                      # the board's in force: no file here to correct
         calibration_path = self._calibration_file()
         if not calibration_path or not calibration_store.read_document(
                 calibration_path).get(CALIBRATED):

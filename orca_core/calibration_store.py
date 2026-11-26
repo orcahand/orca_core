@@ -6,18 +6,22 @@
 # See the LICENSE file at the root of this repository for full license information.
 # ==============================================================================
 
-"""``calibration.yaml``: what a calibration measured, and which one it was.
+"""``calibration.yaml``: what a motor calibration measured, and which one it was.
 
 The file holds measurements only: motor limits, measured travel and drive
 currents, encoder anchors and measured spans, plus whatever other routines keep
-there (tactile zero). The joint-to-motor ratio is derived when the file is
+there. The tactile zero is a unit of its own (``touch_zero.yaml``,
+:mod:`orca_core.hand_units`): touch keys an older orca_core kept here are moved
+out the next time the file is written. The joint-to-motor ratio is derived when the file is
 loaded, from the limits and the joint ranges in force then, so a calibration
 taken under other ranges still maps correctly. Each joint's ``fingerprint``
 says which motor and directions its limits were taken against.
 
 ``sequence`` counts calibrations of this hand on this computer and
-``calibrated_at`` says when the last one ran. A new calibration first moves the
-file it replaces to ``calibration.previous.yaml``, the one step of undo.
+``calibrated_at`` says when the last one ran (its ``measured_at``); ``chosen``
+when it was last made current on purpose (:func:`orca_core.hand_units.mark`).
+A new calibration first moves the file it replaces to
+``calibration.previous.yaml``, the one step of undo.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import logging
 import os
 from typing import Any, Dict, Mapping, Optional
 
+from . import hand_units
 from .calibration import FINGERPRINT, CalibrationResult, joint_encoder_calibration_to_yaml
 from .constants import (
     CALIBRATED,
@@ -64,27 +69,41 @@ CALIBRATION_KEYS = frozenset({
     MOTOR_LIMITS_DICT, WRIST_CALIBRATED, CALIBRATED, MOTOR_TRAVEL_MEASURED,
     DRIVE_CURRENT_MEASURED, JOINT_ENCODER_CALIBRATION, JOINT_ROMS_MEASURED,
     JOINT_TO_MOTOR_RATIOS, FINGERPRINT, SEQUENCE, CALIBRATED_AT, SOURCE, IN_PROGRESS,
-    ROM_FRAME,
+    ROM_FRAME, hand_units.CHOSEN,
 })
-# The tactile zero: the results of one zero run on this computer, kept or replaced whole.
-TACTILE_ZERO_KEYS = ("sensor_offsets", "resultant_offsets", "taxel_noise_gates")
+# The tactile zero, a unit of its own (touch_zero.yaml); an older file kept it here.
+TACTILE_ZERO_KEYS = hand_units.TOUCH_ZERO_KEYS
 
 
 def _not_calibration(doc: Mapping[str, Any]) -> Dict[str, Any]:
-    """What other routines keep in the file (the tactile zero): this computer's,
-    so restoring or adopting a calibration never changes it."""
-    return {k: v for k, v in doc.items() if k not in CALIBRATION_KEYS and k != SCHEMA_KEY}
+    """What other routines keep in the file: this computer's, so restoring or
+    adopting a calibration never changes it. Not the touch zero (its own unit)."""
+    return {k: v for k, v in doc.items()
+            if k not in CALIBRATION_KEYS and k != SCHEMA_KEY and k not in TACTILE_ZERO_KEYS}
 
 
 def _kept_here(path: str) -> Dict[str, Any]:
-    """:func:`_not_calibration` of the file at ``path``. From a newer orca_core's
-    file only the tactile zero, whose format does not change with the schema."""
+    """:func:`_not_calibration` of the file at ``path``; nothing from a newer orca_core's."""
     if not os.path.exists(path):
         return {}
     doc = _read(path)
     if schema_of(doc) > SCHEMA:
-        return {k: doc[k] for k in TACTILE_ZERO_KEYS if k in doc}
+        return {}
     return _not_calibration(doc)
+
+
+def version_of(doc: Mapping[str, Any], where: str = "this computer's calibration") -> "hand_units.Version":
+    """The dates of the calibration ``doc``: measured at ``calibrated_at``, chosen at its mark."""
+    return hand_units.file_version(doc, CALIBRATED_AT, where)
+
+
+def _measured(doc: Mapping[str, Any]) -> Optional[str]:
+    return str(doc[CALIBRATED_AT]) if doc.get(CALIBRATED_AT) else None
+
+
+def _write(path: str, doc: Dict[str, Any]) -> None:
+    """Write a calibration document, its touch keys moved to touch_zero.yaml first."""
+    write_doc(path, hand_units.move_legacy_touch(path, doc))
 
 
 def previous_path(path: str) -> str:
@@ -210,14 +229,17 @@ def save(
     start_run: bool = False,
     stamp: bool = False,
     in_progress: Optional[bool] = None,
+    previous: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Write ``result``'s measurements to ``path`` in one atomic replace.
 
     Keys this module does not own are kept. ``start_run`` marks the first
     write of a new calibration: the file it replaces becomes
-    ``calibration.previous.yaml`` and ``sequence`` goes up by one, except a
-    run that stopped before it finished, which is replaced and not kept.
-    ``stamp`` (implied by ``start_run``) sets ``calibrated_at`` to now.
+    ``calibration.previous.yaml`` (``previous``: this document instead, the
+    board's calibration that was in force) and ``sequence`` goes up by one,
+    except a run that stopped before it finished, which is replaced and not kept.
+    ``stamp`` (implied by ``start_run``) sets ``calibrated_at`` to now, and
+    chooses it then.
     ``in_progress`` sets or clears the mark of a run still writing (``None``
     leaves it). Returns the document written.
 
@@ -230,11 +252,18 @@ def save(
         check_writable(path)
     doc = read_document(path)
     if start_run:
-        _keep_as_previous(path, doc)
-        doc[SEQUENCE] = stamp_of(doc)["sequence"] + 1
+        if previous is not None:
+            write_doc(previous_path(path), dict(previous))
+            sequence = max(stamp_of(doc)["sequence"], stamp_of(previous)["sequence"])
+        else:
+            _keep_as_previous(path, doc)
+            sequence = stamp_of(doc)["sequence"]
+        doc[SEQUENCE] = sequence + 1
         doc.pop(SOURCE, None)
     if start_run or stamp:
         doc[CALIBRATED_AT] = now_iso()
+        doc[hand_units.CHOSEN] = hand_units.mark(doc[CALIBRATED_AT], hand_units.HOW_MEASURED,
+                                                 doc[CALIBRATED_AT])
     doc.pop(JOINT_TO_MOTOR_RATIOS, None)
     doc.update(measurements(result, include_encoder=include_encoder))
     if fingerprint is not None:
@@ -243,8 +272,8 @@ def save(
         doc[IN_PROGRESS] = True
     elif in_progress is not None:
         doc.pop(IN_PROGRESS, None)
-    write_doc(path, doc)
-    return doc
+    _write(path, doc)
+    return {k: v for k, v in doc.items() if k not in TACTILE_ZERO_KEYS}
 
 
 def _keep_as_previous(path: str, current: Mapping[str, Any]) -> None:
@@ -257,40 +286,55 @@ def _keep_as_previous(path: str, current: Mapping[str, Any]) -> None:
 
 
 def adopt(
-    path: str, document: Mapping[str, Any], *, source: str, keep_sequence: bool = False
+    path: str, document: Mapping[str, Any], *, source: str,
+    how: str = hand_units.HOW_BOARD, keep_sequence: bool = False,
 ) -> Dict[str, Any]:
     """Make ``document`` (a whole calibration from elsewhere, e.g. a hand's board)
     the calibration at ``path``, keeping the one it replaces as previous.
 
-    Its ``calibrated_at`` is kept, and its ratios dropped. Keys of the file
-    here that a calibration does not own (a tactile zero) are kept. The
-    document's tactile zero is taken, whole, only when there is no file here
-    yet (first contact): never after a Reset Zero, never mixed with one here.
-    ``sequence`` counts on from the higher of the two, or is kept as it is
-    with ``keep_sequence`` (a first copy, where there is nothing here to count
-    on from).
+    Its ``calibrated_at`` is kept, it is chosen now (``how``), and its ratios
+    and touch zero (a unit of its own) are dropped. Keys of the file here that
+    a calibration does not own are kept. ``sequence`` counts on from the higher
+    of the two, or is kept as it is with ``keep_sequence``.
     """
     _refuse_packaged(path)
     current = read_document(path)
-    # Checked after the read, which finishes a restore that was cut short.
-    first_contact = not os.path.exists(path)
     doc = {k: v for k, v in document.items()
            if k not in (JOINT_TO_MOTOR_RATIOS, SCHEMA_KEY, *TACTILE_ZERO_KEYS)}
-    if first_contact:
-        doc.update({k: document[k] for k in TACTILE_ZERO_KEYS if k in document})
     doc.update(_kept_here(path))
     _keep_as_previous(path, current)
+    if os.path.exists(path):
+        hand_units.move_legacy_touch(path, current)
     theirs = stamp_of(document)["sequence"]
     doc[SEQUENCE] = theirs if keep_sequence else max(stamp_of(current)["sequence"], theirs) + 1
     doc[SOURCE] = source
-    write_doc(path, doc)
+    doc[hand_units.CHOSEN] = hand_units.mark(_measured(document), how)
+    _write(path, doc)
+    return doc
+
+
+def choose(path: str, how: str = hand_units.HOW_KEPT) -> Dict[str, Any]:
+    """The calibration at ``path``, as it is, chosen now (``how``). Returns it.
+
+    Raises:
+        FileNotFoundError: there is no calibration at ``path``.
+        NewerCalibrationError: a newer orca_core wrote it.
+    """
+    check_writable(path)
+    doc = read_document(path)
+    if not doc.get(MOTOR_LIMITS_DICT):
+        raise FileNotFoundError(f"no calibration kept in {path}")
+    doc[hand_units.CHOSEN] = hand_units.mark(_measured(doc), how)
+    _write(path, doc)
     return doc
 
 
 def restore_previous(path: str) -> Dict[str, Any]:
     """Swap the calibration at ``path`` with its previous one, so restoring
-    twice gets back where it started. Keys a calibration does not own (a
-    tactile zero) stay as they were in force. Returns the stamp now in force.
+    twice gets back where it started; the one brought back is chosen now.
+    Keys a calibration does not own stay as they were in force, and a touch
+    zero an older file kept here stays the one in force (moved to
+    touch_zero.yaml). Returns the stamp now in force.
 
     Raises:
         FileNotFoundError: there is no previous calibration to restore.
@@ -300,6 +344,8 @@ def restore_previous(path: str) -> Dict[str, Any]:
     if not os.path.exists(previous):
         raise FileNotFoundError(f"no previous calibration kept beside {path}")
     kept = _kept_here(path)
+    if os.path.exists(path):
+        hand_units.move_legacy_touch(path, _read(path))   # its format never changed with the schema
     # Three renames, each atomic: every state in between is whole, and
     # recover_swap puts an interrupted one right on the next read.
     if os.path.exists(path):
@@ -308,7 +354,9 @@ def restore_previous(path: str) -> Dict[str, Any]:
     if os.path.exists(swap_path(path)):
         os.replace(swap_path(path), previous)
     restored = read_document(path)
-    if restored and _not_calibration(restored) != kept:
-        # The zero in force before the swap stays in force, in one atomic replace.
-        write_doc(path, {**{k: v for k, v in restored.items() if k in CALIBRATION_KEYS}, **kept})
+    if restored:
+        # The keys in force before the swap stay in force, in one atomic replace.
+        doc = {**{k: v for k, v in restored.items() if k in CALIBRATION_KEYS}, **kept}
+        doc[hand_units.CHOSEN] = hand_units.mark(_measured(restored), hand_units.HOW_RESTORED)
+        write_doc(path, doc)
     return stamp_of(read_document(path))

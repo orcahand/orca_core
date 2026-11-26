@@ -50,6 +50,21 @@ def test_with_several_the_hand_must_be_named(config_path):
     assert cli.load_stored_calibration(OrcaHand(config_path=config_path), "ser-0002") == "ser-0002"
 
 
+def test_a_hand_calibrated_only_on_its_board_is_used(config_path, capsys):
+    """Nothing is copied from a board: its calibration, in force from board.bin, is the hand's."""
+    from orca_core.board_store import BoardIdentity, pack
+    hand = OrcaHand(config_path=config_path)
+    limits = {m: [0.0, 1.0] for m in hand.config.motor_ids}
+    blob = pack({"calibrated": True, "motor_limits": limits, "sequence": 2, "calibrated_at": "2026-11-20T00:00:00Z"},
+                identity=BoardIdentity(side="right", serial="ser-0003"))
+    hand._settle_identity(board_sync.BoardContact(info=OrcaBoardInfo(role="motor", serial="ser-0003"), store=blob))
+    assert not os.path.exists(hand.config.calibration_path)
+    fresh = OrcaHand(config_path=config_path)
+    assert cli.load_stored_calibration(fresh) == "ser-0003"
+    assert fresh.calibrated and fresh.calibration_info["stored_on"] == "board"
+    assert "its board, as last read" in capsys.readouterr().out
+
+
 def test_a_hand_without_a_calibration_is_refused(config_path):
     with pytest.raises(ValueError):
         cli.load_stored_calibration(OrcaHand(config_path=config_path), "ser-0009")

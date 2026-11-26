@@ -1,8 +1,9 @@
-"""The calibration kept on a hand's own board, and how it meets this computer's.
+"""What a hand's own board keeps, and how it meets this computer's files.
 
-The rule: on first contact, a computer with no calibration for the hand copies
-the board's; after that the computer's copy wins. A newer board calibration is
-offered (board_calibration_newer), never taken silently.
+The rule (orca_core.hand_units): per unit -- the motor calibration, the touch
+zero, the joint ranges -- the version chosen later is in force, this
+computer's or the board's; a tie goes to this computer. Nothing is copied from
+the board: a version in force from it is applied from its store.
 """
 
 import logging
@@ -37,22 +38,6 @@ class BoardedHand(MockOrcaHand):
         return type(self).contact
 
 
-def board_blob(config, *, calibrated_at="2026-11-10T08:00:00Z", sequence=3, limit=0.4,
-               ratios=None, joint_ranges=None):
-    """What a board calibrated elsewhere holds for this hand."""
-    from orca_core.calibration import joint_fingerprints
-
-    limits = {m: [0.1, 0.1 + limit] for m in config.motor_ids}
-    return pack({
-        "calibrated": True, "wrist_calibrated": True,
-        "motor_limits": limits,
-        "joint_to_motor_ratios": ratios or {m: 99.0 for m in config.motor_ids},
-        "sequence": sequence, "calibrated_at": calibrated_at,
-        "fingerprint": joint_fingerprints(config),
-    }, identity=BoardIdentity(side="right", hw_version=210, serial="ser-0000"), sequence=9,
-        joint_ranges=joint_ranges)
-
-
 @pytest.fixture
 def model_dir(tmp_path):
     folder = tmp_path / "orcahand-right"
@@ -78,15 +63,46 @@ def config(model_dir):
     return hand.config
 
 
+def board_blob(config, *, calibrated_at="2026-11-10T08:00:00Z", sequence=3, limit=0.4,
+               ratios=None, joint_ranges=None, units=None, zero=None):
+    """What a board calibrated elsewhere holds for this hand (``units``: its section 17)."""
+    from orca_core.calibration import joint_fingerprints
+
+    limits = {m: [0.1, 0.1 + limit] for m in config.motor_ids}
+    return pack({
+        "calibrated": True, "wrist_calibrated": True,
+        "motor_limits": limits,
+        "joint_to_motor_ratios": ratios or {m: 99.0 for m in config.motor_ids},
+        "sequence": sequence, "calibrated_at": calibrated_at,
+        "fingerprint": joint_fingerprints(config), **(zero or {}),
+    }, identity=BoardIdentity(side="right", hw_version=210, serial="ser-0000"), sequence=9,
+        joint_ranges=joint_ranges, units=units)
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """Make "now" ``stamp`` for what this computer writes from here on."""
+    def at(stamp):
+        monkeypatch.setattr(hand_store, "now_iso", lambda: stamp)
+        monkeypatch.setattr("orca_core.calibration_store.now_iso", lambda: stamp)
+    return at
+
+
+ZERO = {"sensor_offsets": {"thumb": [[1.0, 2.0, 3.0]]}, "resultant_offsets": {"thumb": [0.5, 0.5, 0.5]},
+        "taxel_noise_gates": {"thumb": [0.25]}}
+
+
 class TestFirstContact:
-    def test_a_computer_with_nothing_for_the_hand_copies_the_board_s(self, connect, config):
+    def test_the_board_s_calibration_is_in_force_and_nothing_is_copied(self, connect, config):
         hand = connect(board_blob(config))
-        doc = read_yaml(hand.config.calibration_path)
-        assert doc["source"] == "board"
-        assert doc["sequence"] == 3 and doc["calibrated_at"] == "2026-11-10T08:00:00Z"
-        assert "joint_to_motor_ratios" not in doc
+        assert not os.path.exists(hand.config.calibration_path), "nothing copied"
+        info = hand.calibration_info
+        assert (info["stored_on"], info["sequence"], info["calibrated_at"]) == ("board", 3, "2026-11-10T08:00:00Z")
+        assert info["chosen_at"] == "2026-11-10T08:00:00Z", "a board without dates: chosen when measured"
         assert hand.calibrated
-        assert hand.board_calibration_newer() is None
+        units = hand.units_info
+        assert units["motor"]["in_force"] == "board" and units["motor"]["computer"] is None
+        assert units["ranges"]["in_force"] is None and units["touch"]["in_force"] is None
 
     def test_the_board_s_ratios_are_never_trusted(self, connect, config):
         hand = connect(board_blob(config))
@@ -99,17 +115,23 @@ class TestFirstContact:
         hand = connect(blob)
         assert (hand_store.hand_dir("ser-0000") / "board.bin").read_bytes() == blob
 
-    def test_afterwards_the_computer_s_copy_wins(self, connect, config):
+    def test_a_calibration_here_wins_and_keeps_the_board_s_as_the_one_to_go_back_to(self, connect, config):
         first = connect(board_blob(config))
         first.calibrate(persist=True)
         mine = dict(first.motor_limits_dict)
-        again = connect(board_blob(config, calibrated_at="2026-11-12T08:00:00Z", limit=0.9))
-        assert again.motor_limits_dict == mine
+        info = first.calibration_info
+        assert info["stored_on"] == "file" and info["previous"] == {"sequence": 3,
+                                                                    "calibrated_at": "2026-11-10T08:00:00Z"}
+        again = connect(board_blob(config, limit=0.9))
+        assert again.motor_limits_dict == mine and again.units_info["motor"]["in_force"] == "computer"
+        again.restore_previous_calibration()
+        assert again.calibration_info["calibrated_at"] == "2026-11-10T08:00:00Z"
+        assert again.units_info["motor"]["computer"]["how"] == "restored"
 
     def test_a_board_with_no_store_changes_nothing(self, connect):
         hand = connect(None)
         assert not os.path.exists(hand.config.calibration_path)
-        assert hand.board_calibration_newer() is None
+        assert hand.units_info["motor"]["in_force"] is None
 
     def test_a_store_this_version_cannot_read_is_not_used(self, connect, caplog):
         hand = connect(b"OHC1" + b"\x00" * 40)
@@ -121,127 +143,180 @@ class TestFirstContact:
 
         hand = connect(_store((4, 1, b"\x01\x00\x00")))
         assert hand.is_connected()
-        assert hand.board_calibration_newer() is None
+        assert hand.calibration_info["stored_on"] is None
         assert not os.path.exists(hand.config.calibration_path)
         assert "cannot be read" in caplog.text
 
 
-class TestTheBanner:
-    def computer_calibrated(self, connect, config, board_at):
+class TestNewestChosenWins:
+    def computer_calibrated(self, connect, config, at, when="2026-11-15T00:00:00Z"):
         hand = connect(board_blob(config, calibrated_at="2026-11-01T00:00:00Z"))
-        hand.calibrate(persist=True)          # the computer's now, sequence 4
-        return connect(board_blob(config, calibrated_at=board_at, limit=0.9))
+        at(when)
+        hand.calibrate(persist=True)          # the computer's, measured and chosen at `when`
+        return hand
 
-    def test_a_newer_board_calibration_is_reported_with_both_stamps(self, connect, config):
-        hand = self.computer_calibrated(connect, config, "2099-01-01T00:00:00Z")
-        newer = hand.board_calibration_newer()
-        assert newer["board"] == {"sequence": 3, "calibrated_at": "2099-01-01T00:00:00Z"}
-        assert newer["computer"]["sequence"] == 4
-        assert newer["computer"]["calibrated_at"] == hand.calibration_info["calibrated_at"]
+    def test_a_board_calibration_chosen_later_is_in_force_with_both_versions_said(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
+        motor = hand.config.motor_ids[0]
+        assert hand.motor_limits_dict[motor] == pytest.approx([0.1, 1.0])
+        u = hand.units_info["motor"]
+        assert u["in_force"] == "board"
+        assert u["board"] == {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z",
+                              "how": None}
+        assert u["computer"] == {"measured_at": "2026-11-15T00:00:00Z", "chosen_at": "2026-11-15T00:00:00Z",
+                                 "how": "measured"}
+        assert hand.calibration_info["calibrated_at"] == "2026-11-20T00:00:00Z"
+        assert read_yaml(hand.config.calibration_path)["calibrated_at"] == "2026-11-15T00:00:00Z", "not copied"
 
-    def test_an_older_board_calibration_is_not(self, connect, config):
-        hand = self.computer_calibrated(connect, config, "2020-01-01T00:00:00Z")
-        assert hand.board_calibration_newer() is None
+    def test_an_older_board_calibration_is_not(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-02T00:00:00Z", limit=0.9))
+        assert hand.units_info["motor"]["in_force"] == "computer"
 
-    def test_it_never_talks_to_the_board(self, connect, config, monkeypatch):
-        hand = self.computer_calibrated(connect, config, "2099-01-01T00:00:00Z")
+    def test_a_tie_goes_to_this_computer(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-15T00:00:00Z", limit=0.9))
+        assert hand.units_info["motor"]["in_force"] == "computer"
+
+    def test_the_board_s_dates_say_when_it_was_chosen(self, connect, config, at):
+        """Section 17: a board calibration measured before this computer's but chosen after it wins."""
+        self.computer_calibrated(connect, config, at)
+        units = {"motor": {"measured_at": "2026-11-02T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z",
+                           "source": "restored"}}
+        hand = connect(board_blob(config, calibrated_at="2026-11-02T00:00:00Z", limit=0.9, units=units))
+        assert hand.units_info["motor"]["in_force"] == "board"
+        assert hand.units_info["motor"]["board"]["how"] == "restored"
+        stale = {"motor": {**units["motor"], "measured_at": "2026-10-01T00:00:00Z"}}
+        hand = connect(board_blob(config, calibrated_at="2026-11-02T00:00:00Z", limit=0.9, units=stale))
+        assert hand.units_info["motor"]["in_force"] == "computer", "dates of another calibration: not believed"
+
+    def test_a_date_in_the_future_is_not_believed(self, connect, config, at, caplog):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2099-01-01T00:00:00Z", limit=0.9))
+        u = hand.units_info["motor"]
+        assert u["in_force"] == "computer" and u["board"]["chosen_at"] is None
+        assert "ahead of this computer's clock" in caplog.text
+
+    def test_it_never_talks_to_the_board(self, connect, config, at, monkeypatch):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
         import serial
 
         monkeypatch.setattr(serial, "Serial", lambda *a, **k: pytest.fail("opened a port"))
         monkeypatch.setattr(board_sync, "contact_board", lambda *a, **k: pytest.fail("asked"))
-        assert hand.board_calibration_newer() is not None
-        assert hand.board_calibration_newer() is not None
+        assert hand.units_info["motor"]["in_force"] == "board"
+        assert hand.touch_zero_in_force()["in_force"] is None
 
-    def test_adopting_makes_the_board_s_calibration_this_computer_s(self, connect, config):
-        hand = self.computer_calibrated(connect, config, "2099-01-01T00:00:00Z")
-        before = hand.calibration_info
-        info = hand.adopt_board_calibration()
-        assert info["calibrated_at"] == "2099-01-01T00:00:00Z"
-        assert info["sequence"] == before["sequence"] + 1
-        assert info["previous"] == {"sequence": before["sequence"],
-                                    "calibrated_at": before["calibrated_at"]}
-        motor = hand.config.motor_ids[0]
-        assert hand.motor_limits_dict[motor] == pytest.approx([0.1, 1.0])
-        assert hand.board_calibration_newer() is None
-        # And it can be taken back.
+    def test_keeping_this_computer_s_chooses_it_now(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
+        at("2026-11-21T00:00:00Z")
+        units = hand.choose_version("motor", "computer")
+        assert units["motor"]["in_force"] == "computer"
+        assert units["motor"]["computer"] == {"measured_at": "2026-11-15T00:00:00Z",
+                                              "chosen_at": "2026-11-21T00:00:00Z", "how": "kept over the board's"}
+        again = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
+        assert again.units_info["motor"]["in_force"] == "computer", "it sticks"
+
+    def test_using_the_board_s_chooses_it_without_copying_it(self, connect, config, at):
+        hand = self.computer_calibrated(connect, config, at, when="2026-11-25T00:00:00Z")
+        blob = board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9)
+        hand = connect(blob)
+        assert hand.units_info["motor"]["in_force"] == "computer"
+        units = hand.choose_version("motor", "board")
+        assert units["motor"]["in_force"] == "board" and units["motor"]["board"]["how"] == "chosen from the board"
+        assert read_yaml(hand.config.calibration_path)["calibrated_at"] == "2026-11-25T00:00:00Z", "not copied"
+        assert connect(blob).units_info["motor"]["in_force"] == "board", "it sticks"
+        other = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.7))
+        assert other.units_info["motor"]["in_force"] == "computer", "chosen for that version only"
+
+    def test_using_the_board_s_with_nothing_on_it_is_refused(self, connect):
+        with pytest.raises(RuntimeError, match="held no motor calibration"):
+            connect(None).choose_version("motor", "board")
+
+    def test_changing_the_board_s_calibration_keeps_a_copy_here(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        hand = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
+        hand.set_rom_frame("centered", persist=True)
+        doc = read_yaml(hand.config.calibration_path)
+        assert doc["calibrated_at"] == "2026-11-20T00:00:00Z" and doc["rom_frame"] == "centered"
+        assert doc["chosen"]["how"] == "changed from the board's"
+        assert hand.calibration_info["previous"]["calibrated_at"] == "2026-11-15T00:00:00Z"
+        assert hand.units_info["motor"]["in_force"] == "computer"
+
+    def test_undo_chooses_the_one_it_brings_back(self, connect, config, at):
+        self.computer_calibrated(connect, config, at)
+        at("2026-11-16T00:00:00Z")
+        connect(None).calibrate(persist=True)
+        at("2026-11-21T00:00:00Z")
+        hand = connect(board_blob(config, calibrated_at="2026-11-20T00:00:00Z", limit=0.9))
+        assert hand.units_info["motor"]["in_force"] == "board"
         hand.restore_previous_calibration()
-        assert hand.calibration_info["calibrated_at"] == before["calibrated_at"]
+        u = hand.units_info["motor"]
+        assert u["in_force"] == "computer"
+        assert u["computer"] == {"measured_at": "2026-11-15T00:00:00Z", "chosen_at": "2026-11-21T00:00:00Z",
+                                 "how": "restored"}
 
-    def test_adopting_keeps_this_computer_s_tactile_zero(self, connect, config):
-        hand = self.computer_calibrated(connect, config, "2099-01-01T00:00:00Z")
-        path = hand.config.calibration_path
-        doc = read_yaml(path)
-        doc["sensor_offsets"] = {"thumb": [[1.0, 2.0, 3.0]]}
-        hand_store.write_doc(path, doc)
-        hand.adopt_board_calibration()
-        assert read_yaml(path)["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
-        assert "drive_current_measured" not in read_yaml(path), "the calibration is the board's"
+    def test_a_file_an_older_orca_core_rewrote_is_chosen_when_it_was_measured(self, connect, config, at):
+        hand = self.computer_calibrated(connect, config, at)
+        doc = read_yaml(hand.config.calibration_path)
+        doc["calibrated_at"] = "2026-11-18T00:00:00Z"   # main 0.14 recalibrated, keeping our mark
+        hand_store.write_doc(hand.config.calibration_path, doc)
+        hand = connect(None)
+        assert hand.units_info["motor"]["computer"]["chosen_at"] == "2026-11-18T00:00:00Z"
 
-    def test_adopting_over_a_stopped_run_keeps_the_last_complete_one_as_previous(
+
+class TestTheTouchZero:
+    def test_the_board_s_zero_is_in_force_with_none_here(self, connect, config):
+        hand = connect(board_blob(config, zero=ZERO))
+        zero = hand.touch_zero_in_force()
+        assert zero["in_force"] == "board" and zero["zero"] == ZERO
+        assert hand.units_info["touch"]["board"] == {"measured_at": None, "chosen_at": None, "how": None}
+        assert not os.path.exists(os.path.join(hand.hand_dir, "touch_zero.yaml")), "nothing copied"
+
+    def test_a_zero_here_wins_over_the_board_s_undated_one(self, connect, config):
+        from orca_core import hand_units
+        hand = connect(board_blob(config, zero=ZERO))
+        mine = {"sensor_offsets": {"thumb": [[0.0, 0.0, 9.0]]}}
+        hand_units.write_touch_zero(hand.config.calibration_path, mine)
+        assert hand.touch_zero_in_force() == {"zero": mine, "in_force": "computer",
+                                              "path": os.path.join(hand.hand_dir, "touch_zero.yaml")}
+        hand_units.write_touch_zero(hand.config.calibration_path, None, how="cleared")
+        cleared = hand.touch_zero_in_force()
+        assert cleared["in_force"] == "computer" and cleared["zero"] == {}, "a cleared zero is a choice too"
+
+    def test_a_board_zero_chosen_later_wins(self, connect, config, at):
+        from orca_core import hand_units
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        at("2026-11-15T00:00:00Z")
+        hand_units.write_touch_zero(str(folder / "calibration.yaml"), {"sensor_offsets": {"thumb": [[9.0, 9.0, 9.0]]}})
+        units = {"touch": {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z",
+                           "source": "measured"}}
+        hand = connect(board_blob(config, zero=ZERO, units=units))
+        assert hand.touch_zero_in_force()["zero"] == ZERO
+
+    def test_an_old_calibration_s_touch_keys_are_an_undated_zero_moved_out_on_the_next_write(
             self, connect, config):
-        hand = self.computer_calibrated(connect, config, "2099-01-01T00:00:00Z")
-        complete = hand.calibration_info
-
-        def stop_after_a_step(event):
-            if event["event"] == "step_done":
-                hand._task_stop_event.set()
-
-        hand.calibrate(persist=True, progress_callback=stop_after_a_step)
-        hand._task_stop_event.clear()
-        assert read_yaml(hand.config.calibration_path)["in_progress"] is True
-        info = hand.adopt_board_calibration()
-        assert info["previous"] == {"sequence": complete["sequence"],
-                                    "calibrated_at": complete["calibrated_at"]}
-
-    def test_adopting_with_nothing_on_the_board_is_refused(self, connect):
-        with pytest.raises(RuntimeError):
-            connect(None).adopt_board_calibration()
-
-
-class TestKeepingTheComputersCalibration:
-    """'Don't ask again until a calibration changes' saves the pair; a change on
-    either side brings the banner back."""
-
-    def kept(self, connect, config):
-        hand = connect(board_blob(config, calibrated_at="2026-11-01T00:00:00Z"))
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        hand_store.write_doc(folder / "calibration.yaml", {"sensor_offsets": ZERO["sensor_offsets"]})
+        hand = connect(None)
+        assert hand.touch_zero_in_force()["zero"] == {"sensor_offsets": ZERO["sensor_offsets"]}
+        assert hand.units_info["touch"]["computer"] == {"measured_at": None, "chosen_at": None, "how": None}
         hand.calibrate(persist=True)
-        hand = connect(board_blob(config, calibrated_at="2099-01-01T00:00:00Z"))
-        pair = hand.board_calibration_newer()
-        assert hand.keep_computer_calibration() == pair
-        assert hand_store.read_hand(hand.hand_dir)["board_calibration_kept"] == pair
-        return hand
+        assert "sensor_offsets" not in read_yaml(folder / "calibration.yaml")
+        assert read_yaml(folder / "touch_zero.yaml")["sensor_offsets"] == ZERO["sensor_offsets"]
+        assert hand.touch_zero_in_force()["zero"] == {"sensor_offsets": ZERO["sensor_offsets"]}
 
-    def test_the_banner_stays_away_across_connects_while_nothing_changes(self, connect, config):
-        self.kept(connect, config)
-        again = connect(board_blob(config, calibrated_at="2099-01-01T00:00:00Z"))
-        assert again.board_calibration_newer() is None
-
-    def test_a_new_board_calibration_brings_it_back(self, connect, config):
-        self.kept(connect, config)
-        again = connect(board_blob(config, calibrated_at="2099-06-01T00:00:00Z", sequence=5))
-        assert again.board_calibration_newer()["board"]["calibrated_at"] == "2099-06-01T00:00:00Z"
-
-    def test_a_new_computer_calibration_brings_it_back(self, connect, config, monkeypatch):
-        hand = self.kept(connect, config)
-        # A calibration here that is still older than the board's.
-        monkeypatch.setattr(hand_store, "now_iso", lambda: "2098-01-01T00:00:00Z")
-        monkeypatch.setattr("orca_core.calibration_store.now_iso", lambda: "2098-01-01T00:00:00Z")
-        hand.calibrate(persist=True, joints=["index_mcp"])
-        newer = hand.board_calibration_newer()
-        assert newer is not None
-        assert newer["computer"]["calibrated_at"] == "2098-01-01T00:00:00Z"
-
-    def test_both_sides_changing_brings_it_back(self, connect, config, monkeypatch):
-        hand = self.kept(connect, config)
-        monkeypatch.setattr("orca_core.calibration_store.now_iso", lambda: "2098-01-01T00:00:00Z")
-        hand.calibrate(persist=True, joints=["index_mcp"])
-        again = connect(board_blob(config, calibrated_at="2099-06-01T00:00:00Z", sequence=5))
-        newer = again.board_calibration_newer()
-        assert newer["board"]["calibrated_at"] == "2099-06-01T00:00:00Z"
-        assert newer["computer"]["calibrated_at"] == "2098-01-01T00:00:00Z"
-
-    def test_with_no_board_calibration_there_is_nothing_to_keep(self, connect):
-        assert connect(None).keep_computer_calibration() is None
+    def test_an_undated_zero_loses_to_a_dated_one_on_the_board(self, connect, config):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        hand_store.write_doc(folder / "calibration.yaml", {"sensor_offsets": {"thumb": [[7.0, 7.0, 7.0]]}})
+        units = {"touch": {"measured_at": "2026-11-20T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z",
+                           "source": "measured"}}
+        hand = connect(board_blob(config, zero=ZERO, units=units))
+        assert hand.touch_zero_in_force()["in_force"] == "board"
+        hand.choose_version("touch", "computer")
+        assert hand.touch_zero_in_force()["zero"] == {"sensor_offsets": {"thumb": [[7.0, 7.0, 7.0]]}}
 
 
 BOARD_RANGES = {"measured_at": "2026-11-20T09:30:00Z", "source": "camera rig, run2",
@@ -257,6 +332,7 @@ class TestTheBoardsJointRanges:
         assert hand.config.joint_roms_dict["index_mcp"] == [-12.5, 91.25]
         assert hand.config.joint_roms_dict["wrist"] == [-40.0, 30.0]
         assert hand.joint_ranges_info == {"source": "measured", "measured_at": "2026-11-20T09:30:00Z",
+                                          "chosen_at": "2026-11-20T09:30:00Z",
                                           "joints": ["index_mcp", "wrist"],
                                           "stored_on": "board", "path": None}
 
@@ -270,7 +346,7 @@ class TestTheBoardsJointRanges:
         motor = hand.config.joint_to_motor_map["index_mcp"]
         assert hand.joint_to_motor_ratios_dict[motor] == pytest.approx(0.4 / (91.25 + 12.5))
 
-    def test_this_computer_s_file_wins(self, connect, config):
+    def test_the_file_chosen_later_wins(self, connect, config):
         hand_store.write_joint_ranges(
             hand_store.open_hand_folder("ser-0000")[0], {"index_pip": [0.0, 95.0]},
             source="camera rig", measured_at="2026-11-21T00:00:00Z", joint_ids=config.joint_ids)
@@ -279,8 +355,19 @@ class TestTheBoardsJointRanges:
         assert hand.config.joint_roms_dict["index_pip"] == [0.0, 95.0]
         assert hand.config.joint_roms_dict["index_mcp"] == model
         assert hand.joint_ranges_info == {
-            "source": "measured", "measured_at": "2026-11-21T00:00:00Z", "joints": ["index_pip"],
-            "stored_on": "file", "path": os.path.join(hand.hand_dir, "joint_ranges.yaml")}
+            "source": "measured", "measured_at": "2026-11-21T00:00:00Z", "chosen_at": "2026-11-21T00:00:00Z",
+            "joints": ["index_pip"], "stored_on": "file", "path": os.path.join(hand.hand_dir, "joint_ranges.yaml")}
+
+    def test_the_board_s_chosen_later_win_and_a_tie_goes_to_the_file(self, connect, config):
+        folder = hand_store.open_hand_folder("ser-0000")[0]
+        for measured_at, stored_on in (("2026-11-19T00:00:00Z", "board"), ("2026-11-20T09:30:00Z", "file")):
+            hand_store.write_joint_ranges(folder, {"index_pip": [0.0, 95.0]}, source="camera rig",
+                                          measured_at=measured_at, joint_ids=config.joint_ids)
+            hand = connect(board_blob(config, joint_ranges=BOARD_RANGES))
+            assert hand.joint_ranges_info["stored_on"] == stored_on
+        hand.choose_version("ranges", "board")
+        assert connect(board_blob(config, joint_ranges=BOARD_RANGES)).joint_ranges_info["stored_on"] == "board"
+        assert os.path.exists(folder / "joint_ranges.yaml"), "the file is kept, only not in force"
 
     def test_a_file_with_no_range_to_apply_leaves_the_board_s_in_force(self, connect, config):
         hand_store.write_doc(hand_store.open_hand_folder("ser-0000")[0] / "joint_ranges.yaml",
@@ -567,10 +654,12 @@ class TestWritingTheBoard:
         assert sent.calibration["calibrated_at"] == doc["calibrated_at"]
         assert sent.calibration["fingerprint"] == doc["fingerprint"]
         assert sent.calibration["joint_to_motor_ratios"], "older readers still get ratios"
-        # What the board now holds is remembered, so no banner for our own write.
+        # What the board now holds is remembered, with each unit's dates (section 17).
         assert (hand_store.hand_dir("ser-0000") / "board.bin").read_bytes() == \
             (firmware / "sent.bin").read_bytes()
-        assert hand.board_calibration_newer() is None
+        assert sent.units == {"motor": {"measured_at": doc["calibrated_at"], "chosen_at": doc["calibrated_at"],
+                                        "source": "measured"}}
+        assert hand.units_info["motor"]["in_force"] == "computer"
 
     RIG_RANGES = {"measured_at": "2026-11-20T09:30:00Z", "source": "camera rig, run2",
                   "joint_roms": {"index_mcp": [-12.5, 91.25], "wrist": [-40.0, 30.0]}}
@@ -683,6 +772,30 @@ class TestWritingTheBoard:
         assert hand.board_joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}, \
             "the hand knows what its board holds now"
         assert hand.board_store_source == {"source": "written", "copy_from": None}
+        written = sent.units["ranges"]
+        assert written["measured_at"] == "2026-11-19T00:00:00Z" and written["source"] == \
+            "written over newer ones on the board"
+        assert read_yaml(os.path.join(hand.hand_dir, "joint_ranges.yaml"))["chosen"]["at"] == written["chosen_at"], \
+            "chosen now, here as on the board"
+        assert hand.joint_ranges_info["stored_on"] == "file"
+
+    def test_a_unit_in_force_from_the_board_goes_back_with_its_own_dates(self, connect, config, firmware,
+                                                                         board):
+        units = {"motor": {"measured_at": "2026-11-10T08:00:00Z", "chosen_at": "2026-11-12T00:00:00Z",
+                           "source": "restored"},
+                 "touch": {"measured_at": "2026-11-11T00:00:00Z", "chosen_at": "2026-11-11T00:00:00Z",
+                           "source": "measured"}}
+        board.store = board_blob(config, units=units, zero=ZERO, joint_ranges=self.RIG_RANGES)
+        hand = connect(board.store)
+        hand.disconnect()
+        assert hand.units_info["motor"]["in_force"] == "board"
+        assert board_push.push_for_hand(hand).written
+        sent = board_store.unpack((firmware / "sent.bin").read_bytes())
+        assert sent.calibration["motor_limits"] == board_store.unpack(board_blob(config)).calibration["motor_limits"]
+        assert sent.calibration["sensor_offsets"] == {"thumb": [[1.0, 2.0, 3.0]]}
+        assert sent.units == {**units, "ranges": {"measured_at": "2026-11-20T09:30:00Z",
+                                                  "chosen_at": "2026-11-20T09:30:00Z", "source": None}}
+        assert not os.path.exists(hand.config.calibration_path), "still nothing copied"
 
     def test_replace_newer_changes_nothing_when_the_board_is_not_newer(self, connect, config,
                                                                        firmware):
@@ -698,11 +811,21 @@ class TestWritingTheBoard:
         ("2026-11-20T09:30:00Z", "2026-11-20T09:30:00Z", False),
         ("2026-11-20T09:30:00+01:00", "2026-11-20T09:00:00Z", False),
         (None, "2026-11-19T00:00:00Z", False),
-        ("2026-11-20T09:30:00Z", None, False),
+        ("2026-11-20T09:30:00Z", None, True),       # an undated file is older than any dated version
     ])
     def test_which_ranges_are_newer(self, board_at, file_at, newer):
-        assert board_push.newer_on_board({"measured_at": board_at}, {"measured_at": file_at}) is newer
-        assert board_push.newer_on_board(None, {"measured_at": file_at}) is False
+        roms = {"joint_roms": {"index_mcp": [0.0, 90.0]}}
+        assert board_push.newer_on_board({"measured_at": board_at, **roms},
+                                         {"measured_at": file_at, **roms}) is newer
+        assert board_push.newer_on_board(None, {"measured_at": file_at, **roms}) is False
+
+    def test_ranges_chosen_on_the_board_later_are_newer(self):
+        roms = {"joint_roms": {"index_mcp": [0.0, 90.0]}}
+        board = {"measured_at": "2026-11-18T00:00:00Z", **roms}
+        mine = {"measured_at": "2026-11-19T00:00:00Z", **roms}
+        later = {"ranges": {"measured_at": "2026-11-18T00:00:00Z", "chosen_at": "2026-11-20T00:00:00Z"}}
+        assert not board_push.newer_on_board(board, mine)
+        assert board_push.newer_on_board(board, mine, later)
 
     def test_with_ranges_nowhere_the_board_holds_none(self, connect, config, firmware):
         hand = self.calibrated(connect, config)
