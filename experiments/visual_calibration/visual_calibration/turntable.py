@@ -387,6 +387,9 @@ class Turntable:
             off = abs(self._motor() - goal)
             behind = behind + 1 if off > lag else 0
             if behind >= STALL_TICKS:
+                self._check_abort()                # stopped meanwhile: not a stall, nothing measured
+                if not self.torque:                # released from elsewhere: the goal ran on, the plate did not
+                    raise TurntableError("the torque went off during the motion: nothing measured")
                 self._hold()
                 if stop_on_stall:
                     return True
@@ -404,6 +407,7 @@ class Turntable:
             raise TurntableError(f"no hard stop within {reach:g}°: is the fin or the arm missing, "
                                  "or the motor slipping on the plate?")
         time.sleep(0.0 if self.mock else 0.3)
+        self._check_abort()
         return self._motor()
 
     def _back_off(self, at: float, direction: float) -> None:
@@ -416,9 +420,10 @@ class Turntable:
         return self.state()
 
     def _home(self) -> None:
-        self.zero = self._to_stop(-1.0)
-        self.zero_from = "homing"
-        self._back_off(self.zero, -1.0)
+        """The zero changes only once a stall with the torque on, not stopped, found the stop."""
+        zero = self._to_stop(-1.0)
+        self.zero, self.zero_from = zero, "homing"
+        self._back_off(zero, -1.0)
 
     def move(self, angle: float, settle_s: float = 0.0, hold: bool | None = None,
              abort: Callable[[], object] | None = None) -> TurntableState:
@@ -438,8 +443,9 @@ class Turntable:
             self.client.wait_for_motion_complete(timeout=3.0)
             time.sleep(settle_s)
 
-    def calibrate(self, save: bool = True) -> dict:
-        return self._op(self._calibrate, save, hold=False)
+    def calibrate(self, save: bool = True, abort: Callable[[], object] | None = None) -> dict:
+        """abort: see _op (E-STOP ends it within a tick: no zero, travel or file from a stopped run)."""
+        return self._op(self._calibrate, save, hold=False, abort=abort)
 
     def _calibrate(self, save: bool) -> dict:
         """Which motor position is which plate angle: home `repeats` times, run to the

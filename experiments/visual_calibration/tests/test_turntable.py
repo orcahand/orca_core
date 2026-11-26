@@ -1,4 +1,6 @@
 """The turntable driver on the mock Dynamixel with the rig's hard stop."""
+import time
+
 import numpy as np
 import pytest
 
@@ -261,3 +263,37 @@ def test_a_hot_or_faulted_motor_is_said_and_a_hot_one_holds_nothing():
     with pytest.raises(TurntableError, match="hardware error: overload"):
         t.move(45.0)
     assert not t.torque
+
+
+def test_a_stop_or_a_released_torque_mid_homing_measures_nothing(monkeypatch):
+    """calibrate() took no abort, so an E-STOP did not end it; and a torque released from elsewhere
+    (E-STOP's release, the watchdog) mid-homing let the goal run on while the plate stayed: that read
+    as the hard stop, and the zero moved to wherever the plate happened to be."""
+    import threading
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    zero = t.zero
+    t.move(100.0)
+    write = t.client.write_desired_pos
+
+    def powered(ids, pos):                                             # a free motor does not follow its goal
+        if t.client._torque_enabled[t.motor_id]:
+            write(ids, pos)
+    monkeypatch.setattr(t.client, "write_desired_pos", powered)
+    ticks = []
+    ramp_goal = t._goal
+
+    def goal(rad):
+        ticks.append(rad)
+        if len(ticks) == 20:
+            threading.Thread(target=t.release).start()                 # E-STOP's release, not under the lock
+            time.sleep(0.05)
+        ramp_goal(rad)
+    monkeypatch.setattr(t, "_goal", goal)
+    with pytest.raises(TurntableError, match="torque went off"):
+        t.home()
+    assert t.zero == zero and not t.torque
+    ticks.clear()
+    with pytest.raises(TurntableError, match="stopped"):
+        t.calibrate(save=False, abort=lambda: len(ticks) > 10)
+    assert t.zero == zero and len(ticks) <= 12 and not t.torque
