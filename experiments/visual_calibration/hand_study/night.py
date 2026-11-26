@@ -522,14 +522,15 @@ class Night:
             raise Abort(f"a solve worker died: see {', '.join(dead)}")
 
     def ranges(self, step: dict) -> None:
-        """The hand's own hard stops from the short block (hardstops), recorded as its joint_ranges.yaml
-        in its folder on this computer (in force at its next connect); proposed/ keeps the fit."""
+        """The hand's own hard stops from the short block (hardstops), staged as its next
+        joint_ranges.yaml in proposed/ beside the fit: run_hand makes them the hand's (in force at its
+        next connect) only once the whole run succeeded."""
         from hand_study import hardstops
         sessions = [Path(s) for s in step["from"]]
         self.wait_for_solves(sessions, "ranges")
         res = hardstops.main(sessions, step["run"], hand_id=self.spec["hand"])
         self.log(f"{res['n']} poses: {hardstops.ranges_summary(res['joint_ranges'])}")
-        self.note(f"joint ranges recorded for {self.spec['hand']}: {', '.join(res['joint_ranges']['recorded']) or 'none'}")
+        self.note(f"joint ranges staged for {self.spec['hand']}: {', '.join(res['joint_ranges']['recorded']) or 'none'}")
 
     def accuracy(self, step: dict) -> None:
         """The hand's accuracy on the validation block before and after the ranges step's stops

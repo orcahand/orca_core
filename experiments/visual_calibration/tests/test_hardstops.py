@@ -21,21 +21,42 @@ def test_identifiable_stops_go_to_the_hand_s_joint_ranges(tmp_path, monkeypatch)
     hand_store.hand_dir("ser-0001").mkdir(parents=True)
     stops = {"index_mcp": {"new": [-12.0, 95.5], "identifiable": True},
              "index_pip": {"new": [-15.0, 107.0], "identifiable": False}}
-    rec = hardstops.record_ranges("ser-0001", stops, "camera rig, sessions s1, calibration run2")
-    doc = hand_store.read_doc(rec["path"], "joint_ranges")
-    assert rec["path"] == str(hand_store.hand_dir("ser-0001") / "joint_ranges.yaml") and rec["recorded"] == ["index_mcp"]
+    stage = tmp_path / "run" / "proposed"
+    rec = hardstops.record_ranges("ser-0001", stops, "camera rig, sessions s1, calibration run2", stage=stage)
+    target = hand_store.hand_dir("ser-0001") / "joint_ranges.yaml"
+    assert rec["path"] == str(target) and rec["recorded"] == ["index_mcp"]
+    assert rec["staged"] == str(stage / "joint_ranges.yaml") and not target.exists(), "staged, not the hand's yet"
+    doc = hand_store.read_doc(rec["staged"], "joint_ranges")
     assert doc["joint_roms"] == {"index_mcp": [-12.0, 95.5]} and doc["source"].startswith("camera rig")
-    assert hardstops.record_ranges("ser-0001", {"index_pip": stops["index_pip"]}, "x")["path"] is None
+    assert hardstops.record_ranges("ser-0001", {"index_pip": stops["index_pip"]}, "x", stage=tmp_path)["path"] is None
 
 
-def test_a_fit_that_is_not_a_range_is_left_out_and_the_file_says_what_it_lost(capsys):
+def test_staged_ranges_become_the_hand_s_whole_and_unchanged(tmp_path):
+    folder = hand_store.hand_dir("ser-0001")
+    folder.mkdir(parents=True)
+    hand_store.write_joint_ranges(folder, {"ring_mcp": [-20.0, 100.0]}, source="before")
+    before = (folder / "joint_ranges.yaml").read_bytes()
+    assert hardstops.promote_ranges(tmp_path / "run", "ser-0001") is None, "nothing staged"
+    assert (folder / "joint_ranges.yaml").read_bytes() == before
+    hardstops.record_ranges("ser-0001", {"index_mcp": {"new": [-12.0, 95.5], "identifiable": True}},
+                            "camera rig rig-1, run r1", stage=tmp_path / "run" / "proposed")
+    assert (folder / "joint_ranges.yaml").read_bytes() == before
+    assert hardstops.promote_ranges(tmp_path / "run", "ser-0001") == folder / "joint_ranges.yaml"
+    assert (folder / "joint_ranges.yaml").read_bytes() == (tmp_path / "run" / "proposed" / "joint_ranges.yaml").read_bytes()
+    assert [p.name for p in folder.iterdir()] == ["joint_ranges.yaml"], "no temp file left"
+
+
+def test_a_fit_that_is_not_a_range_is_left_out_and_the_file_says_what_it_lost(capsys, tmp_path):
     """lo >= hi would make orca_core refuse the whole file: that joint is left out with a warning.
     The file is replaced whole, and the joints it no longer holds are named."""
     hand_store.hand_dir("ser-0001").mkdir(parents=True)
     hardstops.record_ranges("ser-0001", {"index_mcp": {"new": [-12.0, 95.5], "identifiable": True},
-                                         "ring_mcp": {"new": [-20.0, 100.0], "identifiable": True}}, "first")
+                                         "ring_mcp": {"new": [-20.0, 100.0], "identifiable": True}}, "first",
+                            stage=tmp_path / "first" / "proposed")
+    hardstops.promote_ranges(tmp_path / "first", "ser-0001")
     rec = hardstops.record_ranges("ser-0001", {"index_mcp": {"new": [-10.0, 90.0], "identifiable": True},
-                                               "wrist": {"new": [30.0, 30.0], "identifiable": True}}, "second")
+                                               "wrist": {"new": [30.0, 30.0], "identifiable": True}}, "second",
+                                  stage=tmp_path / "second" / "proposed")
     assert rec["recorded"] == ["index_mcp"] and list(rec["rejected"]) == ["wrist"] and rec["gone"] == ["ring_mcp"]
     assert "wrist left out" in capsys.readouterr().err
     summary = hardstops.ranges_summary(rec)
@@ -55,7 +76,7 @@ def test_gone_counts_the_ranges_in_force_before_the_run_from_the_board_too(tmp_p
     before = hardstops.ranges_before("q1")
     assert before == {"ring_mcp": [-1.0, 50.0]} and hardstops.ranges_before("q2") is None
     rec = hardstops.record_ranges("ser-0001", {"index_mcp": {"new": [-10.0, 90.0], "identifiable": True}}, "x",
-                                  before=before)
+                                  before=before, stage=tmp_path / "proposed")
     assert rec["gone"] == ["ring_mcp"]
 
 
@@ -91,7 +112,8 @@ def test_the_fitted_stops_become_the_hand_s_joint_ranges(orca_home, monkeypatch)
     monkeypatch.setattr(hardstops, "STUDY", run)
     monkeypatch.setattr(hardstops, "OUT", run / "proposed")
     out = hardstops.main([session], "q1", hand_id="ser-0001")
-    doc = hand_store.read_doc(folder / "joint_ranges.yaml", "joint_ranges")
+    assert not (folder / "joint_ranges.yaml").exists(), "staged in the run until it succeeded"
+    doc = hand_store.read_doc(run / "proposed" / "joint_ranges.yaml", "joint_ranges")
     assert doc["joint_roms"]["index_mcp"] == [-15.0, 95.0] and out["joint_ranges"]["path"] == str(folder / "joint_ranges.yaml")
     saved = json.loads((run / "proposed" / "hardstops.json").read_text())
     assert saved["joint_ranges"]["recorded"] == out["joint_ranges"]["recorded"]
@@ -108,6 +130,7 @@ def test_the_fitted_stops_become_the_hand_s_joint_ranges(orca_home, monkeypatch)
     assert res["joints"]["index_mcp"] == {**res["joints"]["index_mcp"], "old": [-22.75, 103.69], "new": [-15.0, 95.0],
                                           "measured": True}
     assert res["min_span"] == hardstops.MIN_SPAN and res["accuracy"]["after"]["all"]["rms"] < 0.1
-    assert (res["hand"], res["rig"], res["joint_ranges"]) == ("ser-0001", "rig-1", str(folder / "joint_ranges.yaml"))
+    assert (res["hand"], res["rig"], res["staged"]) == ("ser-0001", "rig-1", str(run / "proposed" / "joint_ranges.yaml"))
+    assert res["joint_ranges"] is None and not res["outcome"]["successful"], "a run that did not end is no one's"
     assert {j for j, s in res["joints"].items() if s["measured"]} == set(out["joint_ranges"]["recorded"])
     assert res["gone"] == []

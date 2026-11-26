@@ -16,8 +16,10 @@ STOPS = {"index_mcp": {**FIT, "old": [-20.0, 100.0], "new": [-15.0, 95.0], "iden
          "thumb_dip": {**FIT, "old": [0.0, 90.0], "new": [0.0, 90.0], "identifiable": False, "uncalibrated": True}}
 
 
-def measured(state: dict | None = None, recorded=("index_mcp",), protocol=run_hand.MEASURE) -> "paths.Path":
-    """A measurement run of HAND on the rig, its night ended as `state`, its fit recording `recorded`."""
+def measured(state: dict | None = None, recorded=("index_mcp",), protocol=run_hand.MEASURE,
+             returncode: int | None = 0) -> "paths.Path":
+    """A measurement run of HAND on the rig, its night ended as `state` with exit code `returncode`
+    (None: the run has not ended), its fit recording `recorded`."""
     run = paths.new_run(RigConfig.load(), HAND, protocol=protocol, tag="t")
     (run / "night").mkdir()
     (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": []}))
@@ -26,12 +28,15 @@ def measured(state: dict | None = None, recorded=("index_mcp",), protocol=run_ha
     (run / "proposed").mkdir()
     rec = {"path": "/h/joint_ranges.yaml" if recorded else None, "recorded": list(recorded), "rejected": {}, "gone": []}
     (run / "proposed" / "hardstops.json").write_text(json.dumps({"n": 70, "stops": STOPS, "joint_ranges": rec}))
+    if returncode is not None:
+        run_hand.finish(run, returncode)
     return run
 
 
 def test_a_run_succeeds_only_when_it_finished_and_recorded_a_joint():
     ok = run_hand.outcome(measured())
-    assert ok == {"successful": True, "why": None, "recorded": ["index_mcp"], "missing": ["thumb_dip", "wrist"]}
+    assert ok == {"successful": True, "why": None, "recorded": ["index_mcp"], "missing": ["thumb_dip", "wrist"],
+                  "in_force": "/h/joint_ranges.yaml"}
     cases = {"the run failed: Abort('no hand')": {"state": "aborted", "error": "Abort('no hand')", "done": {}},
              "the run did not finish: it was stopped, or is still running": {"state": "running", "done": {}},
              "the run reached its deadline before accuracy": {"state": "done", "cut_short": "accuracy", "done": {}}}
@@ -40,6 +45,58 @@ def test_a_run_succeeds_only_when_it_finished_and_recorded_a_joint():
         assert (o["successful"], o["why"]) == (False, why)
     o = run_hand.outcome(measured(recorded=()))
     assert not o["successful"] and "no joint passed" in o["why"] and len(o["missing"]) == 3
+    o = run_hand.outcome(measured(returncode=None))
+    assert (o["successful"], o["why"]) == (False, "the run has not ended: it is still running, or was stopped or killed")
+
+
+def test_a_night_that_says_done_but_exits_non_zero_is_not_successful_anywhere():
+    """One verdict, recorded at the run's end (run_hand.finish, run.yaml): every reader requires it."""
+    good = measured()
+    bad = measured(returncode=1)
+    assert paths.run_info(bad)["successful"] is False and paths.run_info(bad)["why"] == "the night exited with 1"
+    assert paths.run_info(good)["successful"] is True and paths.run_info(good)["why"] is None
+    o = run_hand.outcome(bad)
+    assert (o["successful"], o["why"], o["in_force"]) == (False, "the night exited with 1", None)
+    assert run_hand.results(bad)["outcome"]["successful"] is False and run_hand.results(bad)["joint_ranges"] is None
+    assert run_hand.latest_successful(HAND) == good, "the newer one exited non-zero"
+    why = run_hand.ranges_run(HAND, ranges_file(bad))[1]
+    assert f"{bad.name}, did not succeed: the night exited with 1" in why, "Write to board refuses it"
+    check = paths.new_run(RigConfig.load(), HAND, protocol=run_hand.CHECK, tag="c", check_of=str(good))
+    (check / "night").mkdir()
+    (check / "night" / "c.json").write_text(json.dumps({"tag": "c", "steps": []}))
+    (check / "night" / "c.state.json").write_text(json.dumps({"state": "done", "done": {}}))
+    (check / "proposed").mkdir()
+    (check / "proposed" / "check.json").write_text(json.dumps({"n": 5, "poses": 6, "min_solved": 4, "ok": True}))
+    assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
+    assert run_hand.finish(check, 2) == {"successful": False, "why": "the night exited with 2"}
+
+
+def test_a_failed_run_leaves_the_hand_s_ranges_and_a_successful_one_makes_its_own_the_hand_s():
+    from hand_study import hardstops
+    folder = hand_store.hand_dir(HAND)
+    folder.mkdir(parents=True, exist_ok=True)
+    hand_store.write_joint_ranges(folder, {"ring_mcp": [-20.0, 100.0]}, source="an earlier run")
+    before = (folder / hand_store.JOINT_RANGES_FILE).read_bytes()
+
+    def staged(state, returncode):
+        run = measured(state, returncode=None)
+        hardstops.record_ranges(HAND, {"index_mcp": STOPS["index_mcp"]}, f"camera rig "
+                                f"{paths.run_info(run)['rig']}, run {run.name}, sessions t-N07-short",
+                                stage=run / "proposed")
+        rec = {**json.loads((run / "proposed" / "hardstops.json").read_text())}
+        rec["joint_ranges"]["staged"] = str(run / "proposed" / hand_store.JOINT_RANGES_FILE)
+        (run / "proposed" / "hardstops.json").write_text(json.dumps(rec))
+        return run, run_hand.finish(run, returncode)
+
+    for state, rc in (({"state": "aborted", "error": "Abort('a solve worker died')", "done": {}}, 1),
+                      ({"state": "done", "done": {}}, 1)):
+        run, o = staged(state, rc)
+        assert not o["successful"] and (folder / hand_store.JOINT_RANGES_FILE).read_bytes() == before
+    run, o = staged({"state": "done", "done": {}}, 0)
+    assert o["successful"] and o["in_force"] == "/h/joint_ranges.yaml"
+    now = folder / hand_store.JOINT_RANGES_FILE
+    assert now.read_bytes() == (run / "proposed" / hand_store.JOINT_RANGES_FILE).read_bytes()
+    assert run_hand.ranges_run(HAND, read_yaml(now)) == (run, None), "the source names the run: writable"
 
 
 def test_checks_are_not_measurements():
@@ -159,6 +216,8 @@ def test_a_check_succeeds_when_it_finished_with_enough_poses_solved():
     (check / "proposed").mkdir()
     res = {"n": 5, "n_all": 5, "poses": 6, "min_solved": 4, "ok": True, "accuracy": {}, "measured_after": None}
     (check / "proposed" / "check.json").write_text(json.dumps(res))
+    assert run_hand.check_outcome(check)["why"].startswith("the run has not ended")
+    assert run_hand.finish(check, 0) == {"successful": True, "why": None}
     assert run_hand.check_outcome(check) == {"successful": True, "why": None}
     assert run_hand.check_results(check)["of"] == str(of) and run_hand.check_results(check)["check"] == str(check)
     (check / "proposed" / "check.json").write_text(json.dumps({**res, "n": 3, "ok": False}))

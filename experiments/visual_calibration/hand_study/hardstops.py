@@ -10,6 +10,10 @@ config (it recomputes the ratio); without one only the offset moves.
     python -m hand_study.hardstops SESSION... [--run run2]    # proposed/ stops + diff + accuracy
         [--hand-id ID]     # and the hand's joint_ranges.yaml on this computer (in force at its next connect)
 
+Within a run the ranges are staged in its proposed/joint_ranges.yaml; run_hand makes them the hand's
+(promote_ranges) only once the run succeeded. With --hand-id from the command line they are made
+the hand's at once.
+
 Run with the run's STUDY_RUN (hand_study.paths), so the archived calibration and proposed/ are the
 run's own. A run archived from orca_core 0.14 holds no config.yaml: the stops are the result, and
 proposed/config.yaml is written only for an older run's full config.
@@ -163,11 +167,13 @@ def proposed_config(config: Path, stops: dict[str, dict]) -> tuple[str, list[str
 
 
 def record_ranges(hand_id: str, stops: dict[str, dict], source: str,
-                  before: dict[str, list[float]] | None = None) -> dict:
-    """The fitted stops as the hand's joint_ranges.yaml in its orca_core folder, replacing the whole
-    file. Returns {path (None: nothing to record), recorded, rejected: {joint: why}, gone: the joints
-    with a measured range in force before (`before`: the run's, from its file or its board; default
-    the file's) that the new file does not hold: they are back to the model's range}."""
+                  before: dict[str, list[float]] | None = None, *, stage: Path) -> dict:
+    """The fitted stops staged as the hand's next joint_ranges.yaml, in `stage` (the run's proposed/):
+    `promote_ranges` makes them the hand's, replacing its whole file, once the run succeeded; until
+    then the hand's file is untouched. Returns {path: the hand's file they are for (None: nothing to
+    record), staged: the staged file, recorded, rejected: {joint: why}, gone: the joints with a
+    measured range in force before (`before`: the run's, from its file or its board; default the
+    file's) that the new file does not hold: they go back to the model's range}."""
     # TODO(quality gate): which joints may be recorded is not decided yet; until it is, every
     # joint the fit identifies (motor span >= MIN_SPAN) is, unless its fit is not a range.
     roms, rejected = {}, {}
@@ -184,9 +190,24 @@ def record_ranges(hand_id: str, stops: dict[str, dict], source: str,
     if before is None:
         before = (read_yaml(folder / hand_store.JOINT_RANGES_FILE) or {}).get("joint_roms") or {}
     before = set(before)
-    path = hand_store.write_joint_ranges(folder, roms, source=source) if roms else None
-    return {"path": str(path) if path else None, "recorded": sorted(roms), "rejected": rejected,
-            "gone": sorted(before - set(roms)) if path else []}
+    Path(stage).mkdir(parents=True, exist_ok=True)
+    staged = hand_store.write_joint_ranges(stage, roms, source=source) if roms else None
+    return {"path": str(folder / hand_store.JOINT_RANGES_FILE) if staged else None,
+            "staged": str(staged) if staged else None, "recorded": sorted(roms), "rejected": rejected,
+            "gone": sorted(before - set(roms)) if staged else []}
+
+
+def promote_ranges(run: Path, hand_id: str) -> Path | None:
+    """The ranges run `run` staged (record_ranges, its proposed/joint_ranges.yaml) made the hand's
+    joint_ranges.yaml, whole and at once (the same bytes: its source names the rig and the run).
+    None when the run staged none: the hand's file is left as it is."""
+    from orca_core.utils.utils import write_bytes_atomic
+    staged = Path(run) / "proposed" / hand_store.JOINT_RANGES_FILE
+    if not staged.is_file():
+        return None
+    target = hand_folder(hand_id) / hand_store.JOINT_RANGES_FILE
+    write_bytes_atomic(str(target), staged.read_bytes())
+    return target
 
 
 def ranges_before(run: str) -> dict[str, list[float]] | None:
@@ -201,7 +222,8 @@ def ranges_summary(rec: dict) -> str:
     """One line for the operator: what joint_ranges.yaml holds now and what it no longer holds."""
     if not rec["path"]:
         return "no joint ranges recorded" + (f" (left out: {', '.join(rec['rejected'])})" if rec["rejected"] else "")
-    return (f"joint ranges recorded in {rec['path']} for {', '.join(rec['recorded'])}"
+    return (f"joint ranges recorded for {', '.join(rec['recorded'])} (staged in {rec.get('staged')}; "
+            f"they replace {rec['path']} once the run succeeded)"
             + (f"; left out: {', '.join(rec['rejected'])}" if rec["rejected"] else "")
             + (f"; no longer in the file (back to the model's): {', '.join(rec['gone'])}" if rec["gone"] else ""))
 
@@ -243,7 +265,7 @@ def main(sessions: list[Path], run: str, lut_path: Path | None = None, hand_id: 
     paths.write_json(OUT / "hardstops.json", out)
     if hand_id:
         source = f"{measured_by()}, sessions {', '.join(s.name for s in sessions)}, calibration {run}"
-        out["joint_ranges"] = record_ranges(hand_id, stops, source, before=ranges_before(run))
+        out["joint_ranges"] = record_ranges(hand_id, stops, source, before=ranges_before(run), stage=OUT)
         paths.write_json(OUT / "hardstops.json", out)
     return out
 
@@ -262,3 +284,5 @@ if __name__ == "__main__":
     print("\n".join(o["diff"]))
     if a.hand_id:
         print(ranges_summary(o["joint_ranges"]))
+        if paths.RUN_ENV not in os.environ:     # on its own: the operator's run, made the hand's now
+            print(f"now the hand's: {promote_ranges(STUDY, a.hand_id)}")

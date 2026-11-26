@@ -1,8 +1,8 @@
 """The quick visual recalibration of a hand (STUDY.md): preflight (the hand named is the one
 connected), its calibration archived from its folder, a baseline pose that fixes the mount, the
 short block (4 points per joint + 6 random) and the validation set, with no tactile, Kapandji or
-SAC; then the hard stops fitted on the short block recorded as the hand's joint_ranges.yaml, and the
-hand's accuracy on the validation set with its ranges before and after (proposed/accuracy.json). Plans
+SAC; then the hard stops fitted on the short block staged as the hand's next joint_ranges.yaml (made
+its own by run_hand once the run succeeded), and the hand's accuracy on the validation set with its ranges before and after (proposed/accuracy.json). Plans
 span the hand's own config ROM (STUDY_ROM_CONFIG, set before import). hand_study.run_hand makes
 the run folder and that config and runs it all.
 
