@@ -243,10 +243,11 @@ def test_a_torque_off_the_motor_did_not_take_still_says_the_torque_is_on(monkeyp
     assert len([r for r in caplog.records if "torque-off write failed" in r.message]) == 1   # said once
 
 
-def test_a_hot_or_faulted_motor_is_said_and_a_hot_one_holds_nothing():
+def test_a_hot_or_faulted_motor_is_said_and_a_hot_one_holds_nothing(monkeypatch):
     """Nothing read the plate motor's temperature while hand runs hold it for minutes at a stop: a
     held move above MAX_HOLD_TEMP_C waits for it to cool (a move that releases still runs); a
     latched hardware error is said by name before anything is asked of the motor."""
+    monkeypatch.setattr(tt, "HEALTH_EVERY_S", 0.0)                     # every reading fresh
     t = Turntable.open(cfg(), mock=True)
     t.home()
     s = t.state().as_dict()
@@ -297,3 +298,18 @@ def test_a_stop_or_a_released_torque_mid_homing_measures_nothing(monkeypatch):
     with pytest.raises(TurntableError, match="stopped"):
         t.calibrate(save=False, abort=lambda: len(ticks) > 10)
     assert t.zero == zero and len(ticks) <= 12 and not t.torque
+
+
+def test_a_poll_reads_the_motor_s_health_at_most_every_few_seconds(monkeypatch):
+    """state() read the temperature and hardware error on every poll (the page polls four times a
+    second), holding the turntable's lock long enough for a move to find it busy."""
+    t = Turntable.open(cfg(), mock=True)
+    reads = []
+    read = t.client.read_temperature
+    monkeypatch.setattr(t.client, "read_temperature", lambda: (reads.append(1), read())[1])
+    for _ in range(40):
+        assert t.state().temperature_c == 35.0
+    assert len(reads) <= 1
+    t._health_at -= tt.HEALTH_EVERY_S                                  # 5 s later
+    t.state()
+    assert len(reads) <= 2 and reads

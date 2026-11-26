@@ -56,6 +56,7 @@ IN_TURN_TOL_DEG = 2.0          # an angle this far past either end still counts 
 STALL_TICKS = 3                # lag on this many ticks in a row: a stall (one bad read is not)
 PROBE_TRIES, PROBE_TIMEOUT_S = 3, 0.5     # the motor CDC sometimes misses the first ORCA_ID?
 MAX_HOLD_TEMP_C = 60.0         # a move that holds the plate is refused above this (Present Temperature)
+HEALTH_EVERY_S = 5.0           # temperature and hardware error read at most this often (a poll holds the bus)
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,7 @@ class Turntable:
         self._off_failed = False                              # a torque-off write not taken: logged once
         self.temperature_c: float | None = None               # the motor's last health reading (state())
         self.hardware_error: list[str] | None = None
+        self._health_at = float("-inf")                      # when they were last read (monotonic)
         self._last_motor: float | None = None
         self._abort: Callable[[], object] | None = None
 
@@ -285,8 +287,16 @@ class Turntable:
         if self._abort is not None and self._abort():
             raise TurntableError("stopped")
 
+    def _health_due(self) -> bool:
+        return time.monotonic() - self._health_at >= HEALTH_EVERY_S
+
     def _read_health(self) -> None:
-        """The motor's temperature and latched hardware error, read now (the bus must be free)."""
+        """The motor's temperature and latched hardware error, read now if the last reading is
+        HEALTH_EVERY_S old (the bus must be free): a poll four times a second would otherwise hold
+        the turntable's lock long enough for a move to find it busy."""
+        if not self._health_due():
+            return
+        self._health_at = time.monotonic()
         try:
             temp = float(np.asarray(self.client.read_temperature(), dtype=float).ravel()[0])
             self.temperature_c = temp if np.isfinite(temp) else None
@@ -327,7 +337,7 @@ class Turntable:
         belongs to the move)."""
         busy = self.lock.locked()
         angle = self.peek_angle()
-        if self.lock.acquire(blocking=False):
+        if self._health_due() and self.lock.acquire(blocking=False):
             try:
                 self._read_health()
             finally:
