@@ -29,8 +29,10 @@ console hides "Write to board", and everything else works.
 
 ## What changed from your branch
 
-- Adapted to orca_core 0.14 / orca_ui 0.6. The ranges in force come from orca_core (hand file > board >
-  package), with no copy of the hand's config.
+- Adapted to orca_core 0.14 / orca_ui 0.6. The ranges in force come from orca_core, with no copy of the
+  hand's config: per unit (motor calibration, touch zero, joint ranges) the version chosen later, this
+  computer's file or the hand's board (nothing copied from the board), else the package's
+  (`orca_core.hand_units`; the rig's archive of a hand uses `hand_units.stored_in_force`).
 - **The rig's own files moved out of the repo** into `~/.orca/rigs/<rig id>/`: `calibration.yaml`,
   `turntable_calibration.yaml`, photo sessions and hand runs (`runs/<hand id>/<YYYYMMDD-HHMMSS>/`). The rig
   id is the rig board's rig ID, else its USB serial. A file still in `rigs/v1/camera-rig/` is read, with
@@ -70,8 +72,10 @@ console hides "Write to board", and everything else works.
   hand aside. No re-run of missing joints. `run_hand` exits 0 only for a successful run.
 - **Write to board** writes only ranges a successful run of this hand recorded (`joint_ranges.yaml`'s
   source names the rig and the run; the run's files must say it succeeded and hold exactly those
-  ranges). A hand with no measured ranges here writes its calibration only. Ranges on the board measured
-  after this computer's are replaced only when the operator confirms the warning. The line under the
+  ranges). A hand with no measured ranges here writes its calibration only. Ranges on the board chosen
+  after this computer's (they are the ones in force) are replaced only when the operator confirms the
+  warning; the ranges written then are chosen now, on the board and in the file. Every write puts each
+  unit's dates on the board (section 17). The line under the
   button says what the board held when last read and where that comes from: read at this connect, the
   copy last read (`board.bin`, with its date), or unreadable at connect (the write reads it first); the
   board is never asked while the hand holds its port. `scripts/calibrate.py` writes the calibration
@@ -151,14 +155,15 @@ console hides "Write to board", and everything else works.
    - the one button's write → the read-back confirms;
    - Write to board again on its own: the line under it says what the board holds;
    - unplug and replug: the ranges are still in force;
-   - start orca-ui with a fresh `ORCA_HOME` (a new folder): the board's calibration is copied on
-     first contact, and the hand menu says the ranges come from the board.
+   - start orca-ui with a fresh `ORCA_HOME` (a new folder): nothing is copied; the hand menu says the
+     calibration and the ranges are in force from the board, with their dates; "use this computer's"
+     appears only once this computer has its own (e.g. after Calibrate).
 
 **Note:** a run makes its ranges the hand's `~/.orca/hands/<hand id>/joint_ranges.yaml` on this computer
 only when it succeeded; a failed run leaves the hand's file as it was (its ranges stay in the run's
 `proposed/joint_ranges.yaml`). They are in force from the next connect (the console reconnects the
-hand after a successful run). Move the file away to go back to the previous ranges. Only a successful
-run's ranges go onto the board.
+hand after a successful run) unless the board's were chosen later. Only a successful run's ranges go
+onto the board.
 
 ## Please confirm or report back
 

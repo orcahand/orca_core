@@ -7,11 +7,12 @@ about, one physical hand is kept in that hand's own folder on your computer:
 ~/.orca/                              (set ORCA_HOME to put it elsewhere)
   hands/<hand id>/
     hand.yaml                         which hand this is: id, serials and board ids seen, model, nickname, first and last seen
-    calibration.yaml                  what the last calibration measured, when, and its sequence number
+    calibration.yaml                  the motor calibration: what the last one measured, when, and its sequence number
     calibration.previous.yaml         the calibration before it, so one calibration can be undone
+    touch_zero.yaml                   the tactile zero (optional; older versions kept it in calibration.yaml)
     joint_ranges.yaml                 joint ranges measured on this hand (optional)
     setup.yaml                        the latest setup record of each kind (slack test, sweep, travel baseline, ...)
-    board.bin                         the calibration store last read off the hand's board
+    board.bin                         the store last read off the hand's board (what it holds, in force where it wins)
     archive/<kind>/<name>.yaml        older setup records and every sweep's full data, one file per record
 ```
 
@@ -44,16 +45,40 @@ changed since, those joints read as uncalibrated until you calibrate them again.
 A new calibration keeps the one it replaces as `calibration.previous.yaml`, unless that one is a run stopped before it
 finished, which is simply replaced. `hand.restore_previous_calibration()` swaps
 the two back, and `hand.calibration_info` gives the file in use, its `calibrated_at` and `sequence`, and the previous
-one's. A calibration run says which file it wrote. The tactile zero kept in the same file belongs to this computer:
-restoring the previous calibration or taking the board's leaves the zero in force as it is.
+one's. A calibration run says which file it wrote. The tactile zero is a unit of its own, in `touch_zero.yaml`:
+restoring the previous calibration leaves the zero in force as it is. A zero an older version kept in
+`calibration.yaml` is used as an undated zero (older than any dated one) and moved to `touch_zero.yaml` the next
+time either file is written.
 
-## The hand's board
+## Which version is in force: the newest chosen
 
-A hand's board can keep a copy of its calibration. The first time a computer meets a hand it has no calibration for,
-it copies the board's; after that the computer's copy is the one used. If the board later holds a newer calibration
-(made on another computer), `hand.board_calibration_newer()` says so, and `hand.adopt_board_calibration()` takes it.
-The board is written only at the end of a finished `scripts/calibrate.py` run on a real hand, on a computer with an
-`orca_firmware` checkout (set `ORCA_FIRMWARE_REPO`, or keep it beside `orca_core`).
+A hand has three units, each measured and replaced whole: the motor calibration (`calibration.yaml`), the touch zero
+(`touch_zero.yaml`) and the joint ranges (`joint_ranges.yaml`). Each version of a unit has two dates: when it was
+measured, and when it was last *chosen*: measured, restored by an undo, kept over the board's, chosen from the board,
+or written over a newer one on the board. A file keeps them as its own measured date and `chosen: {at, measured_at,
+how}`; a file without that mark, or one whose mark names another measurement (an older orca_core rewrote the file),
+was chosen when it was measured.
+
+The hand's board keeps one version of each unit too, with their dates (store section 17). A board written by an older
+orca_core dates its calibration by when it was made and its ranges by when they were measured; its touch zero is
+undated.
+
+When the hand connects, per unit, the version chosen later is in force: this computer's or the board's. A version beats
+none, a dated one beats an undated one, and a tie goes to this computer. Nothing is copied from the board: a version in
+force from the board is used from its store (`board.bin` is the copy last read), and copied into this computer's file
+only when it is changed (for example its ROM frame). A date more than a day ahead of this computer's clock is not
+believed: it is logged and that version counts as undated.
+
+`hand.units_info` says per unit which version is in force (`"computer"` or `"board"`) and the dates of both, and
+`hand.choose_version(unit, "computer" | "board")` makes one of them the one in force by choosing it now (the board's
+is remembered in `hand.yaml` for exactly that version, never copied). `hand.calibration_info["stored_on"]` and
+`hand.joint_ranges_info["stored_on"]` say `"file"` or `"board"`; `hand.touch_zero_in_force()` gives the zero to apply.
+A new calibration made while the board's was in force keeps the board's as the one `restore_previous_calibration()`
+brings back.
+
+The board is written at the end of a finished `scripts/calibrate.py` run on a real hand, and by the rig console's
+guarded write, on a computer with an `orca_firmware` checkout (set `ORCA_FIRMWARE_REPO`, or keep it beside
+`orca_core`). Each unit goes on the board as the version in force here, with its dates.
 
 ## Hardware version
 
@@ -74,6 +99,10 @@ Older versions kept `calibration.yaml`, `setup.yaml`, `local_config.yaml` and te
 in `hand.legacy_files` until a front-end has shown the notice (`hand.dismiss_legacy_files()`).
 
 So the first time you use a hand after upgrading, it is uncalibrated: its new folder has no calibration yet (unless its
-board holds one, which is copied). Calibrate it once. Anything that calls `hand.init_joints()`, orca_teleop included,
+board holds one, which is then in force). Calibrate it once.
+
+A hand used with this version and then with orca_core 0.14: 0.14 finds no tactile zero in `calibration.yaml` (it
+moved to `touch_zero.yaml`), so zero the hand again there; 0.14 ignores the `chosen` marks and the board's section 17,
+and a hand that has no `calibration.yaml` here gets the board's copied on its first connect, as 0.14 always did. Anything that calls `hand.init_joints()`, orca_teleop included,
 does this on its own: `init_joints()` runs a calibration whenever the hand is not calibrated, so expect the hand to
 move through its calibration the first time you start it.
