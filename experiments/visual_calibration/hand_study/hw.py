@@ -565,6 +565,17 @@ class Hand:
 
 
 class Turntable:
+    """The plate through orca-ui. hold (the default): every move asks for the torque to stay on at
+    its stop, so the plate holds through the photo: released, the hand's cables pulled it up to 15°
+    off its stop before the photo (2026-11-26); held, 0 of 35 views were off by more than MISS_DEG
+    (max 1.0°), same pose time, motor 34-35 °C. The console's hold lease drops the torque once the
+    moves stop coming (orca-ui's HOLD_LEASE_S, the run gone or hung); off() drops it at once (the
+    run's end, its abort), as do the console's Stop and E-STOP. turntable.yaml's hold_after_move
+    stays false: a manual move releases."""
+
+    def __init__(self, hold: bool = True):
+        self.hold = hold
+
     def state(self) -> dict:
         return call(TT)
 
@@ -581,7 +592,7 @@ class Turntable:
                 time.sleep(wait)
             PLATE_MOVING[0] = time.time() + 30.0
             try:
-                call(TT + "/move", {"angle": round(cur + (angle - cur) * k / n, 3)})
+                call(TT + "/move", {"angle": round(cur + (angle - cur) * k / n, 3), "hold": self.hold})
             finally:
                 PLATE_MOVING[0] = 0.0
         got = float(self.state()["angle"])

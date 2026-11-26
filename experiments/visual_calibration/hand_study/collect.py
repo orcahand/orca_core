@@ -1,6 +1,7 @@
 """Run a plan of hand configurations: the hand moves (plate still), then the plate visits each
-stop (hand still) and every camera takes a photo (through orca-ui, which owns the cameras). Torque: the plate is released after every
-move; the hand holds during one configuration's photos and is released at the end.
+stop (hand still) and every camera takes a photo (through orca-ui, which owns the cameras). Torque: the plate holds
+at each stop through its photos (hw.Turntable: the hand's cables pull a free plate off its stop), the
+hand during one configuration's photos; both are released at the end, however it ends.
 
     python -m hand_study.collect SESSION_DIR [--limit N]
 """

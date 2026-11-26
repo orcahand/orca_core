@@ -225,7 +225,7 @@ async def tt_move(req: Request):
     if fault("plate"):
         S["stuck"] = 3.0                     # a stall: off by 3° until the torque goes off
     S["angle"] = float(body["angle"]) + S.get("stuck", 0.0)
-    S["tt_torque"] = True
+    S["tt_torque"] = bool(body.get("hold"))  # as orca-ui with turntable.yaml's hold_after_move: false
     S["plate_moves"] += 1
     S["plate_t"] = time.time()
     return tt()

@@ -298,3 +298,111 @@ def test_the_mount_check_goes_by_the_suspect_kinds_not_their_wording(monkeypatch
     old = ["10°: 16% of the mask not hand (rods, cables, shadow?)"]                # an older est.json: text only
     assert night.Night.mount_suspect({"suspect": old}) == (old, [])
     assert analysis.suspect_texts(sus + old) == [sus[0]["text"], sus[1]["text"], old[0]]
+
+
+# ---- the plate through a hand run's photos (hand_study.hw.Turntable, hand_study.collect)
+
+class PlateConsole:
+    """orca-ui's turntable endpoints as the rig's turntable.yaml has them (hold_after_move: false):
+    a move holds the torque only when it asks to; `miss`: the next move stops this far off."""
+
+    def __init__(self):
+        from hand_study import hw
+        self.tt, self.calls, self.angle, self.torque, self.miss = hw.TT, [], 0.0, False, 0.0
+
+    def __call__(self, path, body=None, timeout=120.0):
+        self.calls.append((path, body))
+        if path == self.tt + "/move":
+            self.angle, self.torque, self.miss = body["angle"] + self.miss, body.get("hold") is True, 0.0
+        elif path == self.tt + "/torque-off":
+            self.torque = False
+        return {"angle": self.angle, "torque": self.torque, "busy": False}
+
+    def moves(self) -> list[dict]:
+        return [b for p, b in self.calls if p == self.tt + "/move"]
+
+    def last(self) -> str:
+        return [p for p, _ in self.calls if p != self.tt][-1]
+
+
+def test_a_hand_run_holds_the_plate_through_each_photo(monkeypatch):
+    """Released after a move, the hand's cables pulled the plate up to 15° off its stop before the
+    photo (2026-11-26); held, at most 1°. Every step of a move asks for the hold, a retry too."""
+    from hand_study import hw
+    console = PlateConsole()
+    monkeypatch.setattr(hw, "call", console)
+    monkeypatch.setattr(hw.time, "sleep", lambda s: None)
+    plate = hw.Turntable()
+    assert plate.move(40.0)["torque"] and console.angle == 40.0
+    assert [m["angle"] for m in console.moves()] == [13.333, 26.667, 40.0]
+    assert all(m["hold"] is True for m in console.moves())
+    console.calls.clear()
+    console.miss = 3.0                                                  # a missed stop: torque off, smaller steps
+    assert plate.move(50.0, log=lambda *a: None)["torque"]
+    assert (console.tt + "/torque-off", {}) in console.calls and all(m["hold"] is True for m in console.moves())
+    plate.off()
+    assert not console.torque
+    console.calls.clear()
+    hw.Turntable(hold=False).move(60.0)                                 # turntable.yaml's default: released
+    assert not console.torque and all(m["hold"] is False for m in console.moves())
+
+
+class _Hand:
+    target = None
+
+    def __init__(self, stream):
+        pass
+
+    def torque(self, on):
+        self.target = {} if on else None
+
+    def guard(self):
+        pass
+
+    def move(self, q, speed=30.0):
+        self.target = dict(q)
+
+    def sample(self):
+        return {"temp_c": [34.0]}
+
+
+@pytest.mark.parametrize("ending", ["done", "error", "ctrl-c"])
+def test_the_plate_is_released_however_the_collection_ends(tmp_path, monkeypatch, ending):
+    """A hand run's poses (hand_study.collect): the plate holds at each stop through its photos and is
+    released at the end, on an error and on a Ctrl-C (run_hand from the command line); a run killed
+    outright is left to the console (its hold lease, Stop, E-STOP: orca_ui's tests)."""
+    from hand_study import collect, hw
+    console = PlateConsole()
+    monkeypatch.setattr(hw, "call", console)
+    monkeypatch.setattr(collect, "call", console)
+    shots = []
+
+    class Camera:
+        names = ["a", "b"]
+
+        def shots(self):
+            assert console.torque, "a photo of a plate the hand's cables can pull off its stop"
+            shots.append(console.angle)
+            if ending != "done" and len(shots) == 3:
+                raise KeyboardInterrupt() if ending == "ctrl-c" else RuntimeError("a camera went away")
+            return {"a": b"jpg", "b": b"jpg"}
+
+        def close(self):
+            pass
+    monkeypatch.setattr(collect, "Camera", Camera)
+    monkeypatch.setattr(collect, "Hand", _Hand)
+    monkeypatch.setattr(collect, "Stream", lambda: type("S", (), {"close": lambda self: None})())
+    monkeypatch.setattr(collect, "SETTLE_S", 0.0)
+    monkeypatch.setattr(collect, "PLATE_SETTLE_S", 0.0)
+    session = tmp_path / "S01"
+    session.mkdir()
+    (session / "plan.json").write_text(json.dumps({"angles": [0.0, 30.0], "calibration": "none",
+                                                   "configs": [{"id": "c1", "q": {}}, {"id": "c2", "q": {}}]}))
+    if ending == "done":
+        collect.run(session, log=lambda *a: None)
+        assert shots == [0.0, 30.0, 30.0, 0.0]
+    else:
+        with pytest.raises(KeyboardInterrupt if ending == "ctrl-c" else RuntimeError):
+            collect.run(session, log=lambda *a: None)
+    assert all(m["hold"] is True for m in console.moves())
+    assert console.last() == console.tt + "/torque-off" and not console.torque
