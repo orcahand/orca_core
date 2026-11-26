@@ -309,6 +309,9 @@ def move_legacy_touch(calibration_path: str, doc: Dict[str, Any]) -> Dict[str, A
     legacy = _zero_of(doc)
     if not legacy:
         return doc
+    # TODO(decision): with a touch_zero.yaml already here, the legacy keys lose (undated) and are
+    # dropped -- also a zero orca_core 0.14 wrote there after this version moved the zero out.
+    # Keeping them as touch_zero.previous.yaml would let that be undone.
     path = touch_zero_path(calibration_path)
     if any(legacy.values()) and not os.path.exists(path):
         hand_store.write_doc(path, {"measured_at": None, **legacy})
