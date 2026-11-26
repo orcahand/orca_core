@@ -18,6 +18,7 @@ cameras:
     autofocus: false
     stabilization: false
     index: 0                 # unused on the rig: the OpenCV index is found from uvc.device.serial (only --mock reads it)
+    image_up: "+x"           # the raw image's side the rig's up points to (+x -x +y -y): portrait BRIO (26 Nov); rig.yaml may differ
     # The mount (calibration_rig, Shea 2026-11-06; lowered 30 mm, re-tilted). Set distance and height to the
     # holes the camera is bolted in; the CAD pose below follows from them.
     mount:
@@ -68,6 +69,7 @@ cameras:
     diagonal_fov_deg: 90.0
     autofocus: false
     stabilization: false
+    image_up: "+x"           # as camera a's (portrait); a rig's rig.yaml may differ
     mount:
       azimuth: 90.0            # deg about the axis from cam A's +x (rig frame); cam A holds the gauge
       distance: 220.0          # axis to lens, mm (side rail: lens r 200..240)

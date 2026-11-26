@@ -2,6 +2,7 @@
 import logging
 import shutil
 
+import numpy as np
 import pytest
 import yaml
 
@@ -110,6 +111,20 @@ def test_the_one_rig_yaml_here_does_not_beat_the_board_turntable_yaml_pins(orca_
     assert doctor.check_rig_local(doctor.Probe(rig=RigConfig.load))["status"] == "ok"
     assert doctor.check_rig_local(doctor.Probe(rig=lambda: RigConfig.load(rig_id="rig-9")))["status"] == "ok", \
         "a rig named is never second-guessed"
+
+
+def test_a_rig_sets_its_cameras_image_up_in_its_rig_yaml(orca_home):
+    """Review 26 Nov: config.yaml had no image_up, so a rig.yaml's was refused as a key it lacks."""
+    from visual_calibration.overlay import camera_model
+    base = RigConfig.load(rig_id="rig-6")
+    assert {c: base.cameras[c]["image_up"] for c in ("a", "b")} == {"a": "+x", "b": "+x"}
+    folder = rig_home.rig_dir("rig-6")
+    folder.mkdir(parents=True)
+    (folder / "rig.yaml").write_text(yaml.safe_dump({"cameras": {"b": {"image_up": "-x"}}}))
+    rig = RigConfig.load(rig_id="rig-6")
+    assert rig.cameras["b"]["image_up"] == "-x" and rig.cameras["a"]["image_up"] == "+x"
+    turned, plain = camera_model(rig, "b")[1].rotation, camera_model(base, "b")[1].rotation
+    assert np.allclose(turned[:, 2], plain[:, 2]) and np.allclose(turned[:, 0], -plain[:, 0]), "rolled half a turn"
 
 
 @pytest.mark.parametrize("local, match", [
