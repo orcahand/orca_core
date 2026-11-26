@@ -8,7 +8,7 @@ overlay is a sanity check before calibrating (the object's mounting not yet foun
 hole or camera mode) and a proof after it: everything rigid must line up.
 
 Pixels are in the raw camera image (as the camera sends it, before the page
-rotates it for display); lengths mm.
+rotates it for display), so nothing here depends on the page's turn; lengths mm.
 """
 from __future__ import annotations
 
@@ -28,25 +28,30 @@ from visual_calibration.rig_calibration import (
 from visual_calibration.rig_config import DEFAULT_CAMERA, RigConfig
 
 
-def _roll(eye: np.ndarray, target: np.ndarray, lens: Lens, display_rotation: float) -> Transform:
-    """The nominal camera pose, rolled about its axis so that the rig's up shows
-    as up once the page turns the raw image by `display_rotation` (clockwise)."""
-    r = np.radians(display_rotation)
-    turn = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]])    # clockwise on screen (y down)
+IMAGE_UP = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
+DEFAULT_IMAGE_UP = "+x"     # the BRIOs stand portrait: the rig's up is the raw image's +x (26 Nov photos, both)
+
+
+def _roll(eye: np.ndarray, target: np.ndarray, lens: Lens, up: str = DEFAULT_IMAGE_UP) -> Transform:
+    """The nominal camera pose, rolled about its axis (one of four quarter turns) so that the rig's
+    up runs along `up` in the raw image (IMAGE_UP): how the camera is mounted, whatever turn the
+    page shows the image at."""
+    want = np.array(IMAGE_UP[up])
     base = look_at(eye, target, up=(0.0, 0.0, 1.0))
     best, score = base, -np.inf
     for k in range(4):
         R = base.rotation @ _rot(np.array([0.0, 0.0, 90.0 * k]))
         pose = Transform.from_rotation_translation(R, base.translation)
         uv = lens.project(pose.inverse().apply_to_points(np.array([target, target + [0, 0, 50.0]])))
-        d = turn @ (uv[1] - uv[0])
-        if -d[1] / np.linalg.norm(d) > score:
-            best, score = pose, -d[1] / np.linalg.norm(d)
+        d = uv[1] - uv[0]
+        if d @ want / np.linalg.norm(d) > score:
+            best, score = pose, d @ want / np.linalg.norm(d)
     return best
 
 
-def camera_model(rig: RigConfig, display_rotation: float = 90.0, cam: str = DEFAULT_CAMERA) -> tuple[Lens, Transform, dict]:
-    """Camera `cam`'s lens and pose (in the rig frame), solved where calibration.yaml has them."""
+def camera_model(rig: RigConfig, cam: str = DEFAULT_CAMERA) -> tuple[Lens, Transform, dict]:
+    """Camera `cam`'s lens and pose (in the rig frame), solved where calibration.yaml has them; the
+    CAD pose from its mount, rolled as config.yaml cameras.<c>.image_up says (default +x), until then."""
     cal = rig.load_calibration()
     cam_cfg = rig.cameras[cam]
     size = tuple(cam_cfg.get("resolution", (3840, 2160)))
@@ -57,7 +62,8 @@ def camera_model(rig: RigConfig, display_rotation: float = 90.0, cam: str = DEFA
     calibrated_pose = pose is not None
     if not calibrated_pose:
         n = rig.nominal_of(cam)
-        pose = _roll(np.array(n["position"], float), np.array(n["look_at"], float), lens, display_rotation)
+        pose = _roll(np.array(n["position"], float), np.array(n["look_at"], float), lens,
+                     cam_cfg.get("image_up", DEFAULT_IMAGE_UP))
     return lens, pose, {"lens": "calibrated" if calibrated_lens else "nominal",
                         "camera": "calibrated" if calibrated_pose else "nominal"}
 
@@ -96,8 +102,8 @@ def object_in_plate(rig: RigConfig) -> Transform:
     return Transform.from_rotation_translation(_rz(np.array([yaw]))[0], np.zeros(3))
 
 
-def overlay(rig: RigConfig, angle_deg: float, display_rotation: float = 90.0, camera: str = DEFAULT_CAMERA) -> dict:
-    lens, cam, source = camera_model(rig, display_rotation, camera)
+def overlay(rig: RigConfig, angle_deg: float, camera: str = DEFAULT_CAMERA) -> dict:
+    lens, cam, source = camera_model(rig, camera)
     plate = plate_in_rig(rig, angle_deg)
     cam_from_plate = cam.inverse() @ plate
     cam_from_object = cam_from_plate @ object_in_plate(rig)

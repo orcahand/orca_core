@@ -148,11 +148,11 @@ class View:
 class LiveHandFit:
     def __init__(self, rig, model: HandModel | None = None, side: str = "right", spacing: float = SPACING_MM):
         self.rig, self.model = rig, model or HandModel.load(side)
-        self.lens, self.cam, self.source = camera_model(rig, 270)
+        self.lens, self.cam, self.source = camera_model(rig)
         self.cameras = {DEFAULT_CAMERA: (self.lens, self.cam)}
         for c in rig.cameras:
             if c != DEFAULT_CAMERA and rig.cameras[c].get("enabled", True):
-                lens, pose, src = camera_model(rig, 270, c)
+                lens, pose, src = camera_model(rig, c)
                 if src["camera"] == "calibrated":           # an uncalibrated camera's views would only mislead
                     self.cameras[c] = (lens, pose)
         self.base = hand_in_plate(rig)

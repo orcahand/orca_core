@@ -246,6 +246,9 @@ class RigConfig:
         for name, cam in self.cameras.items():
             mount = cam.get("mount") or {}
             where = "camera" if "cameras" not in self.raw else f"cameras.{name}"
+            if cam.get("image_up", "+x") not in ("+x", "-x", "+y", "-y"):
+                raise RigConfigError(f"{where}.image_up {cam['image_up']!r}: the raw image's direction of the rig's "
+                                     "up, one of +x, -x, +y, -y")
             for key, o in (mount.get("options") or {}).items():
                 v = float(mount[key])
                 k = (v - o["min"]) / o["step"]
