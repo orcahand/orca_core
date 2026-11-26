@@ -232,8 +232,28 @@ def test_camera_prior_from_the_cad():
     c, t = r.camera.translation, cam.translation                         # a weak prior does not drag it,
     assert abs(np.hypot(*c[:2]) - np.hypot(*t[:2])) < 0.3 and abs(c[2] - t[2]) < 0.3
     assert abs(np.arctan2(c[1], c[0]) - np.arctan2(*near["position"][1::-1])) < 1e-6   # but sets the yaw gauge
-    with pytest.raises(ValueError, match="from where the rig config puts it"):
-        calibrate_rig(obj, photos, SIZE, camera_prior={**near, "position": (cam.translation + [0, 0, 60.0]).tolist()})
+
+
+
+def test_a_camera_far_from_its_mount_is_solved_with_a_warning_when_the_fit_is_good():
+    """Decided 26 Nov: a camera far from its config mount is a warning, not a refusal, when the fit is
+    good: it is fitted without the mount's prior (which would drag it); a bad fit still refuses."""
+    obj, photos, cam, *_ = synthetic(np.random.default_rng(8))
+    far = {"position": (cam.translation + [0, 0, 60.0]).tolist(), "look_at": [0.0, 0.0, 245.0], "sigma_mm": 10.0,
+           "bound_mm": 20.0}
+    r = calibrate_rig(obj, photos, SIZE, camera_prior=far)
+    assert r.rms_px < 0.35 and np.linalg.norm(r.camera.translation - cam.translation) < 0.5, "not dragged to the mount"
+    assert set(r.camera_far) == {"a"} and r.camera_far["a"]["mm"] == pytest.approx(60.0, abs=2.0)
+    assert "from where the rig config puts it" in r.camera_far["a"]["message"]
+    from visual_calibration.checks import solve_warnings
+    said = [w for w in solve_warnings(RigConfig.load(), "rotation", {"camera_far": r.camera_far}, photos)
+            if w["code"] == "camera_far_from_config"]
+    assert said and said[0]["severity"] == "warning" and said[0]["values"]["camera"] == "a"
+    near = {**far, "position": (cam.translation + [3.0, -2.0, 4.0]).tolist()}
+    assert calibrate_rig(obj, photos, SIZE, camera_prior=near).camera_far == {}
+    _, noisy, *_ = synthetic(np.random.default_rng(8), noise_px=3.0)
+    with pytest.raises(ValueError, match="from where the rig config puts it.*the fit is .* px, over 1.6 px"):
+        calibrate_rig(obj, noisy, SIZE, camera_prior=far)
 
 
 def test_held_out_photos():

@@ -170,6 +170,8 @@ class Session:
                                    mountings=mountings, fixed_lens=hold,
                                    tile_poses=tile_poses_from_calibration(c) if hold else None)
             out = result.to_calibration()
+            if result.camera_far:
+                out["camera_far"] = result.camera_far
             if cam is not None:
                 out["camera_session"] = cam.id
             else:

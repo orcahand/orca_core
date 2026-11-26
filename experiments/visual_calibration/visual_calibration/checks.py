@@ -99,6 +99,12 @@ def solve_warnings(rig: RigConfig, step: str, result: Mapping, photos: Sequence)
         out.append(warning("stop_angle", "warning", f"Stop {worst:g}° is {corr[worst]:+.2f}° off its motor angle.",
                            "Check the motor holds the plate (PWM cap, backlash) and that the plate turns freely.",
                            worst_stop=worst, correction_deg=_r(corr[worst], 3)))
+    for k, far in (result.get("camera_far") or {}).items():
+        out.append(warning("camera_far_from_config", "warning",
+                           f"Camera {k} is {far['mm']:.0f} mm and {far['deg']:.0f}° from where config.yaml puts its "
+                           "mount: solved without the mount, the fit stands.",
+                           f"Set cameras.{k}.mount (distance, height, tilt) in config.yaml to the holes the camera is in.",
+                           camera=k, mm=far["mm"], deg=far["deg"]))
     for k in [DEFAULT_CAMERA, *(result.get("cameras") or {})]:
         cam, nominal = (result if k == DEFAULT_CAMERA else result["cameras"][k]).get("camera"), rig.nominal_of(k)
         if not (cam and cam.get("translation") is not None and nominal):
