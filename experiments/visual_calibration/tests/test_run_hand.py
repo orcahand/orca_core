@@ -127,7 +127,8 @@ def test_the_fit_residual_is_followed_over_the_run_warn_only(monkeypatch):
     pose(blocks[0], "p0", 4, 30.0, suspect=["only 2 views show the whole hand"])
     pose(blocks[0], "p1", 5, None)                                     # taken, not solved yet
     d = run_hand.progress(run)["drift"]
-    assert d == {"poses": 4, "window": 3, "baseline_px": 8.2, "current_px": 8.4, "ratio": 1.02, "warning": None}
+    assert d == {"poses": 4, "window": 3, "baseline_px": 8.2, "current_px": 8.4, "ratio": 1.02, "warning": None,
+                 "fits": [8.0, hardstops.RMS_MAX_PX + 5, 8.4, 8.2, None]}, "the fit line: every solved pose, a suspect one null"
     for t0, rms in ((6, 12.0), (7, 13.0), (8, 12.5)):
         pose(blocks[1], f"v{t0}", t0, rms)
     d = run_hand.drift(run)

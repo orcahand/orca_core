@@ -492,9 +492,11 @@ def drift(run: Path, spec: dict | None = None) -> dict | None:
     """How the run's fit residual (each solved pose's est.json rms_px, in the order the poses were
     taken) moves while it runs: `baseline_px` the median of its first DRIFT_POSES good poses
     (hardstops.good), `current_px` the median of the last DRIFT_POSES solved; suspect poses left
-    out. `warning` (rig_check.drift_warning) is None while the thresholds are off; it is never
-    acted on: the run is not stopped or slowed. None before a pose is solved. A pose's est.json and
-    meta.json are read once it is solved (the console polls this every few seconds)."""
+    out (`poses` counts the others). `fits`: every solved pose's rms_px in the order taken, None
+    for a suspect one (the console's fit line). `warning` (rig_check.drift_warning) is None while
+    the thresholds are off; it is never acted on: the run is not stopped or slowed. None before a
+    pose is solved. A pose's est.json and meta.json are read once it is solved (the console polls
+    this every few seconds)."""
     from hand_study.hardstops import RMS_MAX_PX
     from visual_calibration.rig_check import DRIFT_POSES, drift_warning
     spec = night_files(run)[0] if spec is None else spec
@@ -509,18 +511,17 @@ def drift(run: Path, spec: dict | None = None) -> dict | None:
                     continue                      # not solved yet (or est.json half written): next poll
                 t0 = float(read_json(d / "meta.json").get("t0") or 0.0)
                 _SOLVED[str(d)] = (t0, None if est.get("suspect") else float(est["rms_px"]))
-            t0, rms = _SOLVED[str(d)]
-            if rms is not None:
-                poses.append((t0, str(d), rms))
+            poses.append((*_SOLVED[str(d)], str(d)))
     if not poses:
         return None
-    rms = [p[2] for p in sorted(poses)]
+    fits = [p[1] for p in sorted(poses, key=lambda p: (p[0], p[2]))]
+    rms = [r for r in fits if r is not None]
     good = [r for r in rms if r <= RMS_MAX_PX][:DRIFT_POSES]
     baseline = round(statistics.median(good), 2) if len(good) == DRIFT_POSES else None
     current = round(statistics.median(rms[-DRIFT_POSES:]), 2) if len(rms) >= DRIFT_POSES else None
     return {"poses": len(rms), "window": DRIFT_POSES, "baseline_px": baseline, "current_px": current,
             "ratio": round(current / baseline, 2) if baseline and current else None,
-            "warning": drift_warning(baseline, current)}
+            "warning": drift_warning(baseline, current), "fits": fits}
 
 
 def last_photos(run: Path, spec: dict) -> dict[str, str]:
