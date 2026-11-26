@@ -317,14 +317,18 @@ class Night:
         hand's folder (orca_core 0.14 keeps them in <ORCA_HOME>/hands/<id>/; the config is the
         packaged model's and holds no hand's numbers)."""
         import yaml
-        from hand_study.mapping import HAND_FILES, HAND_MAP, hand_map
+        from hand_study.mapping import HAND_FILES, HAND_MAP, hand_map, stored_in_force
         m = hand_map(call("/hand/info"))
-        if not m["folder"] or not (Path(m["folder"]) / "calibration.yaml").exists():
+        held = stored_in_force(Path(m["folder"]), m["model"]) if m["folder"] else {}
+        if not (held.get("motor") or {}).get("doc"):
             raise Abort(f"no calibration on file for the connected hand ({m['hand']}, folder {m['folder']})")
         out.mkdir(parents=True, exist_ok=True)
         for f in HAND_FILES:
             if (Path(m["folder"]) / f).exists():
                 shutil.copy2(Path(m["folder"]) / f, out / f)
+        if held["motor"]["in_force"] == "board":       # in force from the board: archived as it is in force
+            (out / "calibration.yaml").write_text(yaml.safe_dump({**held["motor"]["doc"], "source": "board"},
+                                                                 sort_keys=False))
         (out / HAND_MAP).write_text(yaml.safe_dump(m, sort_keys=False))
 
     def check_archive(self, out: Path) -> None:

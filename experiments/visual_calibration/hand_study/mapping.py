@@ -55,19 +55,16 @@ def orca_core_config(model: str, joint_ranges: dict | None = None):
     return config.with_measured_ranges(joint_ranges) if joint_ranges else config
 
 
+def stored_in_force(folder: Path, model: str) -> dict:
+    """What the hand filed in `folder` has in force, as orca_core picks it per unit (hand_units:
+    its files or what its board held when last read, board.bin, whichever was chosen later)."""
+    from orca_core import hand_units
+    return hand_units.stored_in_force(folder, orca_core_config(model).joint_ids)
+
+
 def stored_ranges(folder: Path, model: str) -> dict[str, list[float]]:
-    """The measured ranges the hand filed in `folder` has in force, as orca_core picks them: its
-    joint_ranges.yaml, else those its board held when last read (board.bin)."""
-    from orca_core import board_store, hand_store
-    ids = orca_core_config(model).joint_ids
-    doc = hand_store.read_joint_ranges(folder, ids)
-    if not doc:
-        try:
-            held = board_store.unpack((Path(folder) / hand_store.BOARD_STORE_FILE).read_bytes()).joint_ranges
-        except (OSError, board_store.BoardStoreError):
-            held = None
-        doc = hand_store.applicable_joint_ranges(held, ids, "the board store last read")
-    return doc.get("joint_roms") or {}
+    """The measured ranges the hand filed in `folder` has in force (`stored_in_force`)."""
+    return (stored_in_force(folder, model)["ranges"]["doc"] or {}).get("joint_roms") or {}
 
 
 def measured_in_force(ran: dict) -> dict[str, list[float]]:
@@ -113,10 +110,12 @@ class LinearMap:
 
     @classmethod
     def of_hand(cls, folder: Path, model: str) -> LinearMap:
-        """The map a hand of `model` filed in `folder` runs with: its calibration.yaml, the ranges in force."""
+        """The map a hand of `model` filed in `folder` runs with: the calibration and the ranges in force."""
         self = cls.__new__(cls)
         folder = Path(folder)
-        self._in_force(_read(folder / "calibration.yaml"), orca_core_config(model, stored_ranges(folder, model)))
+        held = stored_in_force(folder, model)
+        self._in_force(held["motor"]["doc"] or {},
+                       orca_core_config(model, (held["ranges"]["doc"] or {}).get("joint_roms") or {}))
         return self
 
     def _in_force(self, cal: dict, config, joints: list[str] | None = None) -> None:

@@ -96,6 +96,31 @@ def test_ranges_held_on_the_board_are_the_frame(tmp_path):
         assert max(abs(mine[j] - runtime[j]) for j in runtime) < 1e-9
 
 
+def test_a_calibration_in_force_from_the_board_is_the_hand_s_map(tmp_path):
+    """A hand whose calibration is in force only from its board (nothing copied to this computer):
+    the hand's own map is the board's, as orca_core puts it in force."""
+    import numpy as np
+    from orca_core import board_store, hand_store
+    from orca_core.board_store import BoardIdentity
+    from orca_core.hardware_hand import MockOrcaHand
+    from hand_study.mapping import stored_in_force
+    folder, limits = _stored_hand("ser-0002")
+    doc = yaml.safe_load((folder / "calibration.yaml").read_text())
+    (folder / hand_store.BOARD_STORE_FILE).write_bytes(board_store.pack(
+        doc, identity=BoardIdentity(side="right", serial="ser-0002")))
+    (folder / "calibration.yaml").unlink()
+    hand = MockOrcaHand(model_name=MODEL)
+    hand._use_stored_hand("ser-0002")
+    hand._wrap_offsets_dict = {}
+    assert hand.calibration_info["stored_on"] == "board"
+    assert stored_in_force(folder, MODEL)["motor"]["in_force"] == "board"
+    ids = hand.config.motor_ids
+    pos = np.array([limits[m][0] + 0.4 * (limits[m][1] - limits[m][0]) for m in ids])
+    runtime = hand._motor_to_joint_pos(pos)
+    mine = LinearMap.of_hand(folder, MODEL).joints_of(ids, list(pos))
+    assert max(abs(mine[j] - runtime[j]) for j in runtime) < 1e-9
+
+
 def test_an_old_archive_s_ratios_come_from_orca_core_too(tmp_path):
     """A run archived before 0.14 (full config.yaml): the ratios it stored are not read."""
     (tmp_path / "calibration.yaml").write_text(yaml.safe_dump({"motor_limits": {3: [1.0, 4.0], 7: [-2.0, 0.5]},
