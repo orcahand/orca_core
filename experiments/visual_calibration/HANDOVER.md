@@ -1,4 +1,4 @@
-# Handover: testing the rig's hand measurement (2026-11-25)
+# Handover: testing the rig's hand measurement (2026-11-26)
 
 For Clemens, or the coding agent he works with. Paste this file as the prompt, or read it as a checklist.
 
@@ -8,9 +8,10 @@ Your `visual-calibration` branches, carried on as `internal/rig-calibration` in 
 (internal, not for main). The goal is that in-house assemblers measure each right hand's joint ranges
 on your two-camera turntable rig from orca-ui, and get per-hand accuracy numbers.
 
-**Status: built and tested in software only (orca_core 2389 tests, experiments 165, orca_ui 595; the
-setup below was rehearsed from fresh clones), never run on the real rig, cameras or a hand.** Expect bugs
-on hardware. That is what this test is for.
+**Status: built and tested in software (orca_core 2425 tests, experiments 174, orca_ui 612; the setup
+below was rehearsed from fresh clones). Tested on a real hand's board on 26 Nov: firmware bench A1–A7 and
+board-store B1–B5 passed; the port-held bug B4 found is fixed. Not yet run end to end on the rig.** Expect
+bugs on hardware. That is what this test is for.
 
 **Not in these branches:** what Clemens and Leander pushed to `visual-calibration` after 23 Nov
 (orca_core `joint_map.yaml`, the rig results snapshot; orca_ui's "0 · Setup" step). Don't merge
@@ -23,9 +24,15 @@ on hardware. That is what this test is for.
 - Stop and report before anything that could damage a board, a hand or the rig.
 
 **Writing to the hand's board is optional for this test.** It needs the firmware branch
-`internal/board-calibration-store` (its `HANDOVER.md`), with the board flashed to FW 4. Without
-`ORCA_FIRMWARE_REPO` pointing at that checkout, the one button skips the write (and says so), the
-console hides "Write to board", and everything else works.
+`internal/board-calibration-store` (its `HANDOVER.md`), with the board flashed to FW 4. Without an
+orca_firmware checkout found (beside orca_core, or `ORCA_FIRMWARE_REPO`), or on a board before FW 4, the
+one button skips the write and ends BOARD NOT WRITTEN, saying how to fix it; Write to board says it is
+not offered and why. Everything else works.
+
+**Each hand's files** (`~/.orca/hands/<hand id>/`), one per unit, each with when it was measured and
+when it was chosen: `calibration.yaml` (the motor calibration), `touch_zero.yaml` (the touch zero) and
+`joint_ranges.yaml` (the measured ranges). At connect the version chosen later is in force, this
+computer's or the board's.
 
 ## What changed from your branch
 
@@ -57,7 +64,8 @@ console hides "Write to board", and everything else works.
   end, about a second). Every step works on the hand the chain was started for: another hand connected
   ends it. The motor calibration must calibrate every finger joint. After the measurement the hand
   reconnects, so its new ranges are in force. A hand passes only with every joint measured and its
-  board written: a skipped write ends with "Measured, but the board was not written" and how to fix it.
+  board written. The window at the end says PASSED, SET ASIDE (joints not measured), BOARD NOT WRITTEN
+  (the write was skipped; how to fix it), FAILED (which step, why) or STOPPED.
   Each step also has its own button after the one button: Calibrate, Measure, Results, Write to
   board, Check with the cameras. While a run is active, the rig controls it doesn't use answer 409.
 - **A successful run** (for now): it finished (not stopped, no error, not cut by its deadline, its night
@@ -110,16 +118,12 @@ console hides "Write to board", and everything else works.
    green; the hardware checks only turn green once the cameras, turntable and hand are plugged in.
    **Every `python` below means orca_ui's `.venv/bin/python`, run from `orca_core/experiments/visual_calibration`.**
    Running `uv sync` in orca_ui removes the rig extra: re-run `setup_rig.sh` after it.
-4. **Cameras:** plug both in, close any camera app such as Logi Tune, then run
-   `python -m visual_calibration.sweep --assign-cameras`. It writes each camera's USB identity into
-   `rigs/v1/camera-rig/config.yaml` (a tracked file). Two cameras that report the same serial (the rig
-   Mac's two "USB 2.0 Camera" units, 0c45:6361, both `SN20221220`) are told apart by their USB port
-   only: label both ports and both cables, and keep each camera in its port. Which is A and which B is
-   a guess until "Check cameras" passes with the tower on the plate; if it says the cameras are swapped,
-   run `... --assign-cameras --swap`. Two such cameras swapped later (their cables traded between the
-   ports) pass the hand run's camera check and show only in the accuracy numbers.
-   config.yaml's resolution and UVC controls are a Logitech BRIO's: for any other camera
-   `--assign-cameras` warns and the doctor's `camera_identity` stays an error until they are adapted.
+4. **Cameras:** two Logitech BRIOs (046d:085e), each with its own serial. Plug both in, close any
+   camera app such as Logi Tune, then run `python -m visual_calibration.sweep --assign-cameras`. It
+   writes each camera's serial into `rigs/v1/camera-rig/config.yaml` (a tracked file). Which is A and
+   which B is a guess until "Check cameras" passes with the tower on the plate; if it says the cameras
+   are swapped, run `... --assign-cameras --swap`. Each camera must show USB 3 (5 Gb/s) in the doctor's
+   `usb_cameras` check: a USB-C cable that only carries USB 2 gives 480 Mb/s — swap it.
 5. **Start the console:** `experiments/visual_calibration/rig-console.sh` (orca-ui with the rig's paths
    set). The banner's `core` line must show the local checkout.
 6. **The tube:** check the J/K tile letters. orca_files `set.yaml` and the rig config disagree on which
@@ -151,7 +155,7 @@ console hides "Write to board", and everything else works.
      written and read back as written);
    - check: `python -m hand_study.run_hand --check [RUN_FOLDER]` (default: the hand's newest
      successful run).
-8. With the board on FW 4 and `ORCA_FIRMWARE_REPO` set, then orca-ui restarted:
+8. With the board on FW 4 and an orca_firmware checkout found, then orca-ui restarted:
    - the one button's write → the read-back confirms;
    - Write to board again on its own: the line under it says what the board holds;
    - unplug and replug: the ranges are still in force;
@@ -173,13 +177,10 @@ onto the board.
   Diego still decides the real gate.
 - Unverified on the rig:
   - OpenCV's camera order with the MacBook's own camera present;
-  - two cameras with one serial, told apart by USB port (tested on fakes only);
-  - with the "USB 2.0 Camera" units instead of BRIOs: config.yaml's resolution (3840×2160) and UVC
-    controls (focus, exposure, white balance) are the BRIO's and may not fit them;
   - how long the preflight takes;
   - whether camera B sees enough tiles at the park angle;
   - how far the solves lag behind collection against the 3 h deadline.
-- The check's 6 poses and its minimum of 4 solved well: enough to tell, and about 5 minutes?
+- The check: 6 poses, all solved well (each retaken up to twice): enough, in about 5 minutes?
 - Send back the run folder's `proposed/accuracy.json`, `hardstops.json`, the check's run folder's
   `proposed/check.json` and the runs' logs.
 

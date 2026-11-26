@@ -53,8 +53,8 @@ its touch keys, as a copy for orca_core 0.14, which reads it there (`touch_zero_
 mirror). Touch keys that are not that copy were written by an older orca_core: in a file from before
 `touch_zero.yaml` they are an undated zero (older than any dated one); written after it (0.14 zeroing the hand
 again, or resetting its zero) they are dated by when `calibration.yaml` was written, and win or lose by the rule
-below. They become a version in `touch_zero.yaml` the next time the hand connects (keeping that date) or either file
-is written, never written over by the copy.
+below. Keys dated by the file move into `touch_zero.yaml` at the next connect, keeping that date; undated ones the next
+time either file is written. Neither is written over by the copy.
 
 ## Which version is in force: the newest chosen
 
