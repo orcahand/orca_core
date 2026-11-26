@@ -214,3 +214,28 @@ def test_an_abort_ends_the_motion_within_a_tick_and_releases_the_torque():
     assert not t.torque and not t.lock.locked()
     t.move(30.0)
     assert abs(t.angle() - 30.0) < 0.5, "the next move without one runs"
+
+
+def test_a_torque_off_the_motor_did_not_take_still_says_the_torque_is_on(monkeypatch, caplog):
+    """set_torque_enabled names the ids it could not set and does not raise: the flag stayed off
+    while the motor held the plate, and the console's watchdog (it skips a plate whose torque is
+    off) never tried again."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    set_torque = t.client.set_torque_enabled
+    fail = ["ids", "raise"]
+
+    def flaky(ids, on, *a, **kw):
+        if not on and fail:
+            if fail.pop(0) == "raise":
+                raise OSError("port gone")
+            return list(ids)
+        return set_torque(ids, on, *a, **kw)
+    monkeypatch.setattr(t.client, "set_torque_enabled", flaky)
+    t.move(30.0)                                                       # not held: the torque-off fails
+    assert t.torque and t.state().torque and t.client._torque_enabled[t.motor_id]
+    t.release()                                                        # the write raises: still on
+    assert t.torque
+    t.release()                                                        # taken at last
+    assert not t.torque and not t.client._torque_enabled[t.motor_id]
+    assert len([r for r in caplog.records if "torque-off write failed" in r.message]) == 1   # said once

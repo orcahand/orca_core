@@ -28,6 +28,7 @@ under one turn. Plate angles in degrees, positive away from the stop.
 """
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import threading
@@ -52,6 +53,8 @@ TICK_S = 0.05
 IN_TURN_TOL_DEG = 2.0          # an angle this far past either end still counts as at the stop
 STALL_TICKS = 3                # lag on this many ticks in a row: a stall (one bad read is not)
 PROBE_TRIES, PROBE_TIMEOUT_S = 3, 0.5     # the motor CDC sometimes misses the first ORCA_ID?
+
+logger = logging.getLogger(__name__)
 
 
 class TurntableError(RuntimeError):
@@ -182,6 +185,7 @@ class Turntable:
         self.zero_from: str | None = None
         self.lock = threading.Lock()
         self.torque = False
+        self._off_failed = False                              # a torque-off write not taken: logged once
         self._last_motor: float | None = None
         self._abort: Callable[[], object] | None = None
 
@@ -217,13 +221,27 @@ class Turntable:
         return t
 
     def _torque(self, on: bool) -> None:
-        """On: the PWM cap first, then torque, holding where the plate is."""
+        """On: the PWM cap first, then torque, holding where the plate is. Off: a write the motor did
+        not take (its id among the failed ones, or the write raising) leaves `torque` true, so whoever
+        drops a held plate (the console's watchdog, every second) tries again; logged once until it
+        succeeds."""
         if on and not self.torque:
             self.client.write_pwm_fraction([self.motor_id], float(self.cfg["pwm"]))
             self.client.set_torque_enabled([self.motor_id], True)
             self._hold()
         elif not on:
-            self.client.set_torque_enabled([self.motor_id], False)
+            try:
+                failed = self.client.set_torque_enabled([self.motor_id], False)
+            except Exception as e:
+                failed = e
+            if failed:
+                if not self._off_failed:
+                    logger.warning("turntable: the torque-off write failed (%s); the motor may still hold "
+                                   "the plate, trying again", failed)
+                self._off_failed = True
+                self.torque = True
+                return
+            self._off_failed = False
         self.torque = on
 
     def _op(self, fn, *a, hold: bool | None = None, abort: Callable[[], object] | None = None):
@@ -254,11 +272,12 @@ class Turntable:
             raise TurntableError("stopped")
 
     def release(self) -> None:
-        """Torque off (the plate turns freely; the multi-turn position, so the zero, is kept)."""
+        """Torque off (the plate turns freely; the multi-turn position, so the zero, is kept). A write
+        the motor did not take leaves `torque` true (_torque): the plate may still be held."""
         try:
             self._torque(False)
         except Exception:
-            self.torque = False
+            self.torque = True
 
     def close(self) -> None:
         try:
