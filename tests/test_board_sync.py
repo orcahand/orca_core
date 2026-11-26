@@ -583,6 +583,43 @@ class TestWritingTheBoard:
         assert not (firmware / "tool.log").exists()
         assert board.store == held
 
+    def test_the_operator_may_replace_newer_ranges_on_the_board(self, connect, config, firmware,
+                                                                board):
+        """Refused, the result names when the board's ranges were measured, so the operator can
+        be asked; replace_newer (their explicit choice) writes the file's over them."""
+        hand = self.calibrated(connect, config)
+        board.store = pack({}, identity=BoardIdentity(side="right", serial="ser-0000"),
+                           sequence=6, joint_ranges=self.RIG_RANGES)
+        hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
+                                      source="camera rig, run1", measured_at="2026-11-19T00:00:00Z",
+                                      joint_ids=hand.config.joint_ids)
+        refused = board_push.push_for_hand(hand)
+        assert not refused.written and refused.newer_on_board == "2026-11-20T09:30:00Z"
+        result = board_push.push_for_hand(hand, replace_newer=True)
+        assert result.written and result.newer_on_board == "2026-11-20T09:30:00Z"
+        sent = board_store.unpack((firmware / "sent.bin").read_bytes())
+        assert sent.joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}
+
+    def test_replace_newer_changes_nothing_when_the_board_is_not_newer(self, connect, config,
+                                                                       firmware):
+        hand = self.calibrated(connect, config)
+        hand_store.write_joint_ranges(hand.hand_dir, {"index_pip": [0.0, 95.0]},
+                                      source="camera rig", measured_at="2026-11-19T00:00:00Z",
+                                      joint_ids=hand.config.joint_ids)
+        result = board_push.push_for_hand(hand, replace_newer=True)
+        assert result.written and result.newer_on_board is None
+
+    @pytest.mark.parametrize("board_at, file_at, newer", [
+        ("2026-11-20T09:30:00Z", "2026-11-19T00:00:00Z", True),
+        ("2026-11-20T09:30:00Z", "2026-11-20T09:30:00Z", False),
+        ("2026-11-20T09:30:00+01:00", "2026-11-20T09:00:00Z", False),
+        (None, "2026-11-19T00:00:00Z", False),
+        ("2026-11-20T09:30:00Z", None, False),
+    ])
+    def test_which_ranges_are_newer(self, board_at, file_at, newer):
+        assert board_push.newer_on_board({"measured_at": board_at}, {"measured_at": file_at}) is newer
+        assert board_push.newer_on_board(None, {"measured_at": file_at}) is False
+
     def test_with_ranges_nowhere_the_board_holds_none(self, connect, config, firmware):
         hand = self.calibrated(connect, config)
         assert board_push.push_for_hand(hand).written

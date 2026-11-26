@@ -55,6 +55,9 @@ class PushResult:
     sequence: Optional[int] = None
     size: Optional[int] = None
     blob: Optional[bytes] = None
+    # When the board's ranges were measured, if after the file's: why a push was
+    # refused (``written`` False), or what an overriding push replaced.
+    newer_on_board: Optional[str] = None
 
 
 def firmware_tool() -> Optional[Path]:
@@ -170,13 +173,16 @@ def push(
     port: str,
     calibration: Mapping[str, Any],
     joint_ranges: Optional[Mapping[str, Any]] = None,
+    replace_newer: bool = False,
 ) -> PushResult:
     """Write ``calibration`` onto the board on ``port``, keyed as ``hand_id``.
 
     ``joint_ranges`` (what a ``joint_ranges.yaml`` holds) replaces the ranges
-    on the board, unless the board's were measured later; ``None`` keeps the
-    ones the board holds, unchanged, and refuses a board whose store cannot be
-    read, whose ranges would otherwise be lost.
+    on the board, unless the board's were measured later: then nothing is
+    written (``newer_on_board`` says when they were measured), unless
+    ``replace_newer``, the operator's explicit choice to replace them anyway.
+    ``None`` keeps the ones the board holds, unchanged, and refuses a board
+    whose store cannot be read, whose ranges would otherwise be lost.
 
     The port must be free: the tool opens it itself, so this runs once the hand
     has let go of it. Nothing here raises -- a hand whose board could not be
@@ -202,10 +208,13 @@ def push(
         return PushResult(
             False, f"the calibration store on the board on {port} could not be read, so the "
                    "joint ranges it may hold could not be kept; nothing was written")
-    # provisional: merge rule pending decision
-    refusal = _newer_on_board(held.joint_ranges, joint_ranges)
-    if refusal:
-        return PushResult(False, refusal)
+    newer = (held.joint_ranges or {}).get("measured_at") \
+        if newer_on_board(held.joint_ranges, joint_ranges) else None
+    if newer and not replace_newer:
+        return PushResult(False, _newer_on_board(held.joint_ranges, joint_ranges), newer_on_board=newer)
+    if newer:
+        logger.warning("replacing the joint ranges on the board on %s, measured %s, with older "
+                       "ones (%s): the operator chose to", port, newer, joint_ranges.get("measured_at"))
     sequence = held.sequence
     try:
         blob = board_store.pack(
@@ -237,25 +246,34 @@ def push(
     except Exception as exc:
         return PushResult(False, f"what the board holds now could not be read back ({exc})")
     if not served:
-        return PushResult(False, "the board does not serve the calibration just written")
-    return PushResult(True, sequence=sequence + 1, size=len(blob), blob=blob)
+        return PushResult(False, "the board does not serve the calibration just written",
+                          newer_on_board=newer)
+    return PushResult(True, sequence=sequence + 1, size=len(blob), blob=blob, newer_on_board=newer)
+
+
+def newer_on_board(on_board: Optional[Mapping[str, Any]],
+                   replacing: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the board's ranges ``on_board`` were measured after ``replacing``
+    (both as a ``joint_ranges.yaml`` holds them; a missing date is never newer)."""
+    from .hardware_hand import _instant
+
+    board_at = (on_board or {}).get("measured_at")
+    file_at = (replacing or {}).get("measured_at")
+    return bool(board_at and file_at and _instant(board_at) > _instant(file_at))
 
 
 def _newer_on_board(on_board: Optional[Mapping[str, Any]],
                     replacing: Optional[Mapping[str, Any]]) -> Optional[str]:
     """Why ``replacing`` may not replace the board's ranges: they were measured
-    later (provisional: merge rule pending decision)."""
-    from .hardware_hand import _instant
-
-    board_at = (on_board or {}).get("measured_at")
-    file_at = (replacing or {}).get("measured_at")
-    if not board_at or not file_at or _instant(board_at) <= _instant(file_at):
+    later. The operator may override it (``push(replace_newer=True)``)."""
+    if not newer_on_board(on_board, replacing):
         return None
-    return (f"the joint ranges on the board were measured {board_at}, after this computer's "
-            f"joint_ranges.yaml ({file_at}); nothing was written, so the newer ranges are kept")
+    return (f"the joint ranges on the board were measured {on_board['measured_at']}, after this "
+            f"computer's joint_ranges.yaml ({replacing['measured_at']}); nothing was written, so "
+            "the newer ranges are kept")
 
 
-def push_for_hand(hand) -> PushResult:
+def push_for_hand(hand, replace_newer: bool = False) -> PushResult:
     """Write what this hand's calibration file says onto this hand's board.
 
     Skipped, not failed, when there is nothing to write to: a hand on a plain
@@ -263,7 +281,7 @@ def push_for_hand(hand) -> PushResult:
     board copy carries the measurements, stamp and fingerprints, plus the
     ratios in force for readers that still expect them, and the ranges in the
     hand's ``joint_ranges.yaml`` (without one, the board keeps the ranges it has;
-    see :func:`push` for when a push is refused instead).
+    see :func:`push` for when a push is refused instead, and ``replace_newer``).
     """
     if not hand.board_hand_id:
         return PushResult(False, "this hand has no board to keep a calibration on")
@@ -278,7 +296,8 @@ def push_for_hand(hand) -> PushResult:
     document["joint_to_motor_ratios"] = dict(hand.calibration.joint_to_motor_ratios_dict)
     ranges = (hand_store.read_joint_ranges(hand.hand_dir, hand.config.joint_ids)
               if hand.hand_dir else {})
-    result = push(hand.hand_id, port, document, joint_ranges=ranges or None)
+    result = push(hand.hand_id, port, document, joint_ranges=ranges or None,
+                  replace_newer=replace_newer)
     if result.written:
         hand._remember_board_store(result.blob)
     return result
