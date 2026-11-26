@@ -22,6 +22,10 @@ whose index changed (a replug) reopened. A camera missing, a stream that does no
 blink, or a camera at the other's height: CameraIdentityError, and no still is handed out until a
 preflight passes. A capture reopened since (a replug) needs a new preflight, also when it
 happens while the stills are taken.
+
+The page's live view is each camera's `stream` (visual_calibration.preview): the newest frame
+scaled down and encoded once in a thread of its own, the stills untouched. Like `preview`, it needs
+no preflight and opens the cameras when none is open.
 """
 from __future__ import annotations
 
@@ -112,15 +116,27 @@ def _gray_mean(img: np.ndarray) -> float:
 
 
 class MockCamera:
-    """--mock: a flat grey frame at the camera's size, nothing opened."""
+    """--mock: a flat grey frame at the camera's size, nothing opened; MOCK_FPS frames a second."""
+
+    MOCK_FPS = 30
 
     def __init__(self, index: int, size: tuple[int, int]):
         self.index, self.size, self.opens, self.frames = index, tuple(size), 1, 0
         self._stopped = False
+        self._frame: np.ndarray | None = None
 
     def still(self, after: float | None = None, timeout: float = 10.0) -> np.ndarray:
         self.frames += 1
         return np.full((self.size[1], self.size[0], 3), 90 + 40 * self.index, np.uint8)
+
+    def latest(self, since: int = 0) -> tuple[int, np.ndarray] | None:
+        seq = int(time.monotonic() * self.MOCK_FPS)
+        if seq <= since or self._stopped:
+            return None
+        if self._frame is None:
+            self._frame = self.still()
+        self.frames += 1
+        return seq, self._frame
 
     def stats(self) -> dict:
         return {"index": self.index, "size": list(self.size), "opens": self.opens, "frames": self.frames, "open": True}
@@ -159,6 +175,8 @@ class RigCameras:
         self.verified: dict | None = None
         self._seen: dict = {}
         self.lock = threading.RLock()            # preflight, controls and stills never overlap (a blink)
+        self.streams: dict = {}                  # camera -> its preview.PreviewStream, made on first use
+        self._streams_lock = threading.Lock()
 
     # ---- config
     @property
@@ -396,16 +414,45 @@ class RigCameras:
         import cv2
         return cv2.resize(img, (round(img.shape[1] * s), round(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
 
+    def frame(self, cam: str, since=None):
+        """The newest frame of `cam` without waiting for another, if newer than `since` (a token
+        this returned): (token, frame) or None. Opens the cameras when one is not open, as
+        preview() does; no preflight needed."""
+        self._known(cam)
+        if not self.cams or not all(self._alive(x) for x in self.cams.values()):
+            self.open()
+        c = self.cams[cam]
+        got = c.latest(since[1] if since is not None and since[0] is c else 0)
+        return None if got is None else ((c, got[0]), got[1])
+
+    def stream(self, cam: str, busy: Callable[[], bool] | None = None, detect: Callable | None = None):
+        """The live preview of `cam` (preview.PreviewStream over frame()), made on first use with
+        `busy` and `detect`; the cameras opened as preview() does."""
+        from visual_calibration.preview import PreviewStream
+        self._known(cam)
+        self.open()
+        with self._streams_lock:
+            s = self.streams.get(cam)
+            if s is None:
+                s = self.streams[cam] = PreviewStream(lambda since: self.frame(cam, since), busy=busy, detect=detect,
+                                                      name=f"preview-{cam}")
+            return s
+
     def status(self) -> dict:
         names = self.names
         return {"cameras": [{"name": c, "index": self.indices.get(c), "serial": self.serial(c),
                              "location": self.device(c).get("location"),
                              "resolution": list(self.size(c)),
-                             "stats": self.cams[c].stats() if c in self.cams and hasattr(self.cams[c], "stats") else None}
+                             "stats": self.cams[c].stats() if c in self.cams and hasattr(self.cams[c], "stats") else None,
+                             "preview": self.streams[c].stats() if c in self.streams else None}
                             for c in names],
                 "checked": self.ok, "preflight": self.verified, "mock": self.mock}
 
     def close(self) -> None:
+        with self._streams_lock:
+            streams, self.streams = list(self.streams.values()), {}
+        for s in streams:                        # first: a stream asking for a frame would reopen the cameras
+            s.close()
         with self.lock:
             for cam in self.cams.values():
                 cam.close()
