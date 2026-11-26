@@ -45,6 +45,15 @@ calibration document; its record count is the number of joints:
       ..  1  source length s, then s ASCII bytes (cut to 255)
       ..     per joint: u8 index into the joint names, f64 lo, f64 hi
 
+Section 17 dates each unit the store carries (:mod:`orca_core.hand_units`):
+when it was measured, when it was last chosen, and how; a store without it
+dates the motor calibration by section 14 and the ranges by section 16, and
+leaves the touch zero undated. Its record count is the number of units:
+
+    section 17 body, per unit
+      0   1  unit: 1 motor calibration, 2 touch zero, 3 joint ranges
+      ..     measured_at, chosen_at, source: each u8 length, then ASCII bytes
+
 Values are float64, not because the hardware needs it — a 14-bit encoder step
 is ~4e-4 rad, some six orders coarser — but because space is not scarce here
 and an exact round-trip means the file mirrored from the board equals what
@@ -96,6 +105,11 @@ SEC_RESULTANT_OFFSETS = 13
 SEC_STAMP = 14
 SEC_FINGERPRINT = 15
 SEC_JOINT_RANGES = 16
+SEC_UNIT_STAMPS = 17
+
+# Section 17's unit codes, permanent like the section types.
+_UNIT_CODES = {"motor": 1, "touch": 2, "ranges": 3}
+_UNIT_NAMES = {code: name for name, code in _UNIT_CODES.items()}
 
 _ROM_FRAMES = {1: "anchor", 2: "centered"}
 _ROM_FRAME_CODES = {name: code for code, name in _ROM_FRAMES.items()}
@@ -138,12 +152,15 @@ class BoardIdentity:
 class BoardStore:
     """What a slot held: the calibration document, plus who the hand is, plus
     joint ranges measured on it (``{"measured_at", "source", "joint_roms"}``,
-    the shape of a ``joint_ranges.yaml``; ``None`` when the board holds none)."""
+    the shape of a ``joint_ranges.yaml``; ``None`` when the board holds none),
+    plus the dates of each unit (section 17: ``{unit: {"measured_at",
+    "chosen_at", "source"}}``; ``None`` for a store written without them)."""
 
     calibration: Dict[str, Any]
     identity: BoardIdentity
     sequence: int
     joint_ranges: Optional[Dict[str, Any]] = None
+    units: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 def _finger_order(calibration: Mapping[str, Any]) -> List[str]:
@@ -306,13 +323,16 @@ def pack(
     joints: Optional[Sequence[str]] = None,
     slot_bytes: int = SLOT_BYTES,
     joint_ranges: Optional[Mapping[str, Any]] = None,
+    units: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> bytes:
     """Encode a calibration document and an identity into one slot's bytes.
 
-    ``calibration`` is the mapping ``calibration.yaml`` holds. Sections the
-    hand does not have are left out rather than zero-filled, so the result is
-    as small as that hand's data. ``joint_ranges`` (the mapping a
-    ``joint_ranges.yaml`` holds) goes into section 16; ``None`` leaves it out.
+    ``calibration`` is the mapping ``calibration.yaml`` holds, with the touch
+    zero's keys. Sections the hand does not have are left out rather than
+    zero-filled, so the result is as small as that hand's data. ``joint_ranges``
+    (the mapping a ``joint_ranges.yaml`` holds) goes into section 16; ``None``
+    leaves it out. ``units`` (``{unit: {"measured_at", "chosen_at", "source"}}``)
+    goes into section 17; ``None`` leaves it out.
 
     Raises:
         BoardStoreError: when the result would not fit ``slot_bytes``. The
@@ -321,14 +341,14 @@ def pack(
             that is not ASCII, a motor ID above 255, a malformed value).
     """
     try:
-        return _pack(calibration, identity, sequence, joints, slot_bytes, joint_ranges)
+        return _pack(calibration, identity, sequence, joints, slot_bytes, joint_ranges, units)
     except BoardStoreError:
         raise
     except (struct.error, KeyError, TypeError, ValueError) as exc:
         raise BoardStoreError(f"this calibration cannot be packed ({exc})") from exc
 
 
-def _pack(calibration, identity, sequence, joints, slot_bytes, joint_ranges) -> bytes:
+def _pack(calibration, identity, sequence, joints, slot_bytes, joint_ranges, units=None) -> bytes:
     names = [str(j) for j in (joints if joints is not None
                               else _joint_order(calibration, joint_ranges))]
     motors = {int(m) for key in ("joint_to_motor_ratios", "motor_limits")
@@ -443,6 +463,12 @@ def _pack(calibration, identity, sequence, joints, slot_bytes, joint_ranges) -> 
                 + _short_text(joint_ranges.get("source")) + b"".join(records))
         sections.append(_section(SEC_JOINT_RANGES, len(records), body))
 
+    records = [struct.pack("<B", _UNIT_CODES[unit]) + _short_text(stamp.get("measured_at"))
+               + _short_text(stamp.get("chosen_at")) + _short_text(stamp.get("source"))
+               for unit, stamp in sorted((units or {}).items(), key=lambda kv: _UNIT_CODES[kv[0]])]
+    if records:
+        sections.append(_section(SEC_UNIT_STAMPS, len(records), b"".join(records)))
+
     flags = 0
     if calibration.get("calibrated"):
         flags |= FLAG_CALIBRATED
@@ -503,7 +529,7 @@ def unpack(blob: bytes) -> BoardStore:
 _DECODED = frozenset({
     SEC_RATIOS, SEC_MOTOR_LIMITS, SEC_TRAVEL, SEC_ENCODER_ANCHORS, SEC_ROMS_MEASURED,
     SEC_DRIVE_CURRENTS, SEC_ROM_FRAME, SEC_TAXEL_GATES, SEC_SENSOR_OFFSETS,
-    SEC_RESULTANT_OFFSETS, SEC_STAMP, SEC_FINGERPRINT, SEC_JOINT_RANGES,
+    SEC_RESULTANT_OFFSETS, SEC_STAMP, SEC_FINGERPRINT, SEC_JOINT_RANGES, SEC_UNIT_STAMPS,
 })
 
 
@@ -515,6 +541,7 @@ def _decode(payload: bytes, section_count: int, flags: int,
     }
     identity = BoardIdentity()
     joint_ranges: Optional[Dict[str, Any]] = None
+    units: Optional[Dict[str, Dict[str, Any]]] = None
     names: List[str] = []
     fingers: List[str] = []
     pending: List[Tuple[int, int, bytes]] = []
@@ -624,12 +651,15 @@ def _decode(payload: bytes, section_count: int, flags: int,
                 calibration["rom_frame"] = frame
         elif type_code == SEC_JOINT_RANGES:
             joint_ranges = _decode_joint_ranges(body, joint)
+        elif type_code == SEC_UNIT_STAMPS:
+            units = _decode_unit_stamps(body)
 
     return BoardStore(
         calibration=calibration,
         identity=identity,
         sequence=sequence,
         joint_ranges=joint_ranges,
+        units=units,
     )
 
 
@@ -651,3 +681,24 @@ def _decode_joint_ranges(body: bytes, joint) -> Optional[Dict[str, Any]]:
                            "the rest of the store is used without them", exc)
         return None
     return {"measured_at": measured_at or None, "source": source or None, "joint_roms": roms}
+
+
+def _decode_unit_stamps(body: bytes) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Section 17, or ``None`` when it does not hold what it should (the units
+    are then dated as without it); a unit this reader does not know is skipped."""
+    units: Dict[str, Dict[str, Any]] = {}
+    try:
+        cursor = 0
+        while cursor < len(body):
+            code = body[cursor]
+            measured_at, cursor = _read_short_text(body, cursor + 1)
+            chosen_at, cursor = _read_short_text(body, cursor)
+            source, cursor = _read_short_text(body, cursor)
+            if code in _UNIT_NAMES:
+                units[_UNIT_NAMES[code]] = {"measured_at": measured_at or None,
+                                            "chosen_at": chosen_at or None, "source": source or None}
+    except (IndexError, BoardStoreError) as exc:
+        logger.warning("the unit dates in this board store cannot be read (%s); the store is "
+                       "dated as one without them", exc)
+        return None
+    return units

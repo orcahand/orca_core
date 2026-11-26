@@ -319,6 +319,43 @@ class TestTheJointRanges:
         assert cost < SLOT_BYTES * 0.05
 
 
+class TestTheUnitStamps:
+    """Section 17: per unit, when it was measured, when it was chosen, and how."""
+
+    UNITS = {"motor": {"measured_at": "2026-11-10T08:00:00Z", "chosen_at": "2026-11-12T00:00:00Z",
+                       "source": "restored"},
+             "touch": {"measured_at": None, "chosen_at": None, "source": None},
+             "ranges": {"measured_at": "2026-11-20T09:30:00Z", "chosen_at": "2026-11-20T09:30:00Z",
+                        "source": "measured"}}
+
+    def test_they_round_trip(self):
+        store = unpack(pack(full_document(), joint_ranges=joint_ranges(), units=self.UNITS))
+        assert store.units == self.UNITS
+
+    def test_a_store_without_them_has_none_and_the_layout_stays_1(self):
+        assert unpack(pack(full_document())).units is None
+        assert pack(full_document(), units=self.UNITS)[4] == LAYOUT_VERSION == 1
+
+    def test_a_reader_that_does_not_know_them_sees_the_same_store(self):
+        """main 0.14 skips section 17: every other section decodes the same."""
+        doc = dict(full_document(), **tactile_document({"thumb": 2}))
+        blob = pack(doc, sequence=12, joint_ranges=joint_ranges(), units=self.UNITS)
+        with_them, without = unpack(blob), unpack(_without_section(blob, 17))
+        assert without.units is None
+        assert (with_them.calibration, with_them.joint_ranges, with_them.sequence) == \
+            (without.calibration, without.joint_ranges, without.sequence)
+
+    def test_an_unknown_unit_is_skipped_and_unreadable_ones_drop_only_the_dates(self, caplog):
+        unknown = struct.pack("<B", 9) + b"\x00\x00\x00" + struct.pack("<B", 1) + b"\x01a\x01b\x00"
+        assert unpack(_store((17, 2, unknown))).units == {"motor": {"measured_at": "a", "chosen_at": "b",
+                                                                     "source": None}}
+        names = (2, 1, b"\x09index_mcp")
+        travel = (5, 1, struct.pack("<Bd", 0, 131.5))
+        store = unpack(_store(names, travel, (17, 1, b"\x01\x05ab")))
+        assert store.units is None and store.calibration["motor_travel_measured"] == {"index_mcp": 131.5}
+        assert "unit dates in this board store cannot be read" in caplog.text
+
+
 class TestTheTactileSections:
     """A touch hand keeps its tactile calibration in the same document."""
 
