@@ -25,7 +25,10 @@ motor:
   stall_lag_deg: 3.5         # goal ahead of the plate by this much: blocked (homing: the stop)
   search_margin_deg: 20.0    # homing gives up after travel + this without a stop (no endless pushing)
   position_p_gain: 1200       # XC330-T288-T (2026-11-09): 400 left 1.5° droop; XC430 hunted at 700
-  hold_after_move: false     # torque off whenever the plate stops (only a sweep holds between its stops)
+  # false: a manual move (the console, the CLI) leaves the torque off once the plate stops. A sweep
+  # and a hand run ask for the hold at each stop and keep it through the photo (released, the hand's
+  # cables pull the plate off its stop); the console drops it ~20 s after their last move.
+  hold_after_move: false
 
 # Where the plate parks to swap the object for the hand (torque off after): the
 # connector's two rods side by side across the view, both reachable; mid travel.

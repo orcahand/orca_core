@@ -11,8 +11,8 @@ runs ahead of the motor. Homing ramps toward the hard stop until that happens;
 the stalled position is 0°; no stop within the travel + a margin is an error.
 The XC430-T240BB-T has no current control, so the defaults are slow and soft,
 and any error (or Ctrl-C) releases the torque. Whenever the plate stops, the
-torque goes off (motor.hold_after_move: false): only a sweep holds it between
-its stops (hold=True), and releases it at its end.
+torque goes off (motor.hold_after_move: false): only a sweep and a hand run hold
+it at their stops (hold=True) through the photos, and release it at their end.
 
 The motor cannot tell the two sides of the arm apart: with the direction
 (gear_ratio's sign) wrong, homing ends on the other side and the travel still
