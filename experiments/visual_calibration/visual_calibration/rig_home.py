@@ -64,7 +64,7 @@ def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
 def board_serials(doc: dict) -> set:
     """The rig board's USB serials a rig.yaml names: its own, and its turntable.board's."""
     over = (((doc.get("turntable") or {}).get("board") or {}) if isinstance(doc.get("turntable"), dict) else {}).get("usb_serial")
-    return {s for s in (doc.get("usb_serial"), over) if s}
+    return {s for s in (doc.get("usb_serial"), over) if s and isinstance(s, str)}
 
 
 def local_rig_id() -> str | None:

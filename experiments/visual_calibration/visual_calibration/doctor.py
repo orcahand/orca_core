@@ -334,11 +334,17 @@ def check_rosetta(p: Probe) -> dict:
 
 def check_rig_local(p: Probe) -> dict:
     """The rig's own values (its rig.yaml) over the checkout's config.yaml / turntable.yaml."""
-    from visual_calibration.rig_config import RigConfigError, flat
+    from visual_calibration.rig_config import RigConfigError, flat, local_rig_mismatch
     try:
         rig = p.rig_config()
     except RigConfigError as e:
         return _result(ERROR, f"the rig config does not load: {e}", "fix or remove the value it names")
+    found = not (rig.loaded.get("path") or rig.loaded.get("rig_id"))        # its folder found, not given
+    mismatch = local_rig_mismatch(rig.tracked) if found else None
+    if mismatch:
+        return _result(WARN, f"{mismatch} ({rig.home})",
+                       "connect the rig in orca-ui (it names the rig by its board), or set turntable.yaml "
+                       "board.usb_serial to this rig's board (null: any board)")
     if rig.home is None:
         return _result(WARN, "the rig has no id (no board pinned, no rig folder on this computer): its own values "
                              "cannot be read", "connect the rig in orca-ui once, or pin board.usb_serial")

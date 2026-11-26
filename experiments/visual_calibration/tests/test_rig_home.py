@@ -68,7 +68,7 @@ def test_a_rig_s_own_values_lie_over_the_checkout_s_config(orca_home):
     folder = rig_home.rig_dir(RIG_SERIAL)
     folder.mkdir(parents=True)
     (folder / "rig.yaml").write_text(yaml.safe_dump(LOCAL))
-    rig = RigConfig.load()                                       # no id given: the one rig with a rig.yaml here
+    rig = RigConfig.load(rig_id=RIG_SERIAL)
     assert rig.home == str(folder) and rig.local == LOCAL and rig.local_path == str(folder / "rig.yaml")
     a, b = rig.cameras["a"], rig.cameras["b"]
     assert (a["mount"]["distance"], a["mount"]["height"], a["mount"]["tilt"]) == (270.0, 260.0, 7.0)
@@ -84,6 +84,32 @@ def test_a_rig_s_own_values_lie_over_the_checkout_s_config(orca_home):
     (rig_home.rig_dir("rig-2") / "rig.yaml").write_text(yaml.safe_dump({"id": "rig-2", "usb_serial": "X"}))
     assert rig_home.local_rig_id() is None                                              # two rigs: named, or pinned
     assert RigConfig.load(rig_id=RIG_SERIAL).cameras["a"]["mount"]["distance"] == 270.0
+
+
+def test_the_one_rig_yaml_here_does_not_beat_the_board_turntable_yaml_pins(orca_home, monkeypatch):
+    """Review 26 Nov: with no id given the one rig folder on this computer was taken even when
+    turntable.yaml pins another rig's board. It is taken when nothing is pinned or it is the pinned
+    board's (its folder, its board_serials); else the pinned board's folder, and the doctor says why."""
+    from visual_calibration import doctor, rig_config
+    pin = RigConfig.load().raw["turntable"]["board"]["usb_serial"]
+    assert pin and pin != RIG_SERIAL
+    folder = rig_home.rig_dir(RIG_SERIAL)
+    folder.mkdir(parents=True)
+    (folder / "rig.yaml").write_text(yaml.safe_dump(LOCAL))           # names its own board, not the pinned one
+    rig = RigConfig.load()
+    assert rig.home == str(rig_home.rig_dir(pin)) and rig.local == {}
+    said = rig_config.local_rig_mismatch(rig.tracked)
+    assert said and RIG_SERIAL in said and pin in said
+    r = doctor.check_rig_local(doctor.Probe(rig=RigConfig.load))
+    assert r["status"] == "warn" and RIG_SERIAL in r["detail"] and "board.usb_serial" in r["fix"]
+    unpinned = {**rig.tracked, "turntable": {**rig.tracked["turntable"], "board": {"usb_serial": None}}}
+    assert rig_config._home_of(unpinned, None) == str(folder) and rig_config.local_rig_mismatch(unpinned) is None
+    (folder / "rig.yaml").write_text(yaml.safe_dump({**LOCAL, "turntable": {"board": {"usb_serial": pin}}}))
+    rig = RigConfig.load()                                             # the pinned board's rig: found here
+    assert rig.home == str(folder) and rig.cameras["a"]["mount"]["distance"] == 270.0
+    assert doctor.check_rig_local(doctor.Probe(rig=RigConfig.load))["status"] == "ok"
+    assert doctor.check_rig_local(doctor.Probe(rig=lambda: RigConfig.load(rig_id="rig-9")))["status"] == "ok", \
+        "a rig named is never second-guessed"
 
 
 @pytest.mark.parametrize("local, match", [

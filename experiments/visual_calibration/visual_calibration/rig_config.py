@@ -17,7 +17,8 @@ serial, a tuned focus or exposure) lives in the rig's folder, not the tracked fi
 (turntable.yaml under ``turntable:``), are laid over them at load (`RigConfig.local`). Every key must be one of the
 tracked files' (LOCAL_NEW_KEYS excepted), of the same kind, and the result must validate;
 `RigConfig.save_local` merges new values in. Without a rig id, the rig is the one this computer
-has a rig.yaml for (rig_home.local_rig_id), else the one turntable.yaml pins."""
+has a rig.yaml for (rig_home.local_rig_id) when turntable.yaml pins no board or that rig.yaml's
+board, else the one turntable.yaml pins (local_rig_mismatch says why, the doctor shows it)."""
 
 import copy
 import logging
@@ -52,13 +53,34 @@ class RigConfigError(ValueError):
     pass
 
 
+def pinned_board(tracked: Mapping) -> str | None:
+    """The rig board's USB serial the tracked turntable.yaml pins (board.usb_serial), None: any board."""
+    return ((tracked.get("turntable") or {}).get("board") or {}).get("usb_serial")
+
+
+def local_rig_mismatch(tracked: Mapping) -> str | None:
+    """Why this computer's one rig.yaml (rig_home.local_rig_id) is not taken for the rig: it names
+    another board than the one turntable.yaml pins. None: no pin, no single rig.yaml, or that one
+    is the pinned board's (its folder or its board_serials)."""
+    rid, pin = rig_home.local_rig_id(), pinned_board(tracked)
+    if not rid or not pin or rid == pin:
+        return None
+    serials = rig_home.board_serials(read_yaml(str(rig_home.rig_dir(rid) / LOCAL_FILE)) or {})
+    if pin in serials:
+        return None
+    return (f"this computer's one rig folder, {rid}, is for {'board ' + ', '.join(sorted(serials)) if serials else 'no board named'}"
+            f", not the board turntable.yaml pins ({pin}): the pinned board's folder is used")
+
+
 def _home_of(tracked: dict, rig_id: str | None) -> str | None:
-    """The rig's folder: `rig_id`'s; else the one rig this computer has a rig.yaml for; else the
-    rig of the board turntable.yaml pins. None: no id."""
+    """The rig's folder: `rig_id`'s; else the one rig this computer has a rig.yaml for, unless
+    turntable.yaml pins another board (local_rig_mismatch); else the rig of the board turntable.yaml
+    pins. None: no id."""
     try:
-        rid = rig_id or rig_home.local_rig_id() or \
-            rig_home.rig_id(((tracked.get("turntable") or {}).get("board") or {}).get("usb_serial"))
-        return str(rig_home.rig_dir(rid))
+        if rig_id:
+            return str(rig_home.rig_dir(rig_id))
+        local = None if local_rig_mismatch(tracked) else rig_home.local_rig_id()
+        return str(rig_home.rig_dir(local or rig_home.rig_id(pinned_board(tracked))))
     except rig_home.RigIdError:
         return None
 
