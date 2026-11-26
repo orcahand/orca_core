@@ -352,6 +352,24 @@ class TestTheBoardsJointRanges:
         assert hand.config.joint_roms_dict["index_mcp"] == [-12.5, 91.25]
         assert hand._board_store.joint_ranges == BOARD_RANGES
 
+    def test_what_the_board_held_is_known_without_asking_it_again(self, connect, config,
+                                                                 monkeypatch):
+        """board_joint_ranges answers from the store read at connect, never from the port the
+        connected hand holds; a board that said it holds nothing is known to hold none."""
+        hand = connect(board_blob(config, joint_ranges=BOARD_RANGES))
+        monkeypatch.setattr(board_sync, "contact_board", lambda *a, **k: pytest.fail("asked the board"))
+        monkeypatch.setattr(board_push, "board_contents", lambda *a, **k: pytest.fail("asked the board"))
+        assert hand.board_store_known and hand.board_joint_ranges == BOARD_RANGES
+        hand.board_joint_ranges["joint_roms"].clear()
+        assert hand.board_joint_ranges == BOARD_RANGES, "a copy"
+        empty = connect(None)
+        assert empty.board_store_known and empty.board_joint_ranges is None
+        assert connect(board_blob(config)).board_joint_ranges is None
+
+    def test_a_hand_without_a_board_knows_nothing_of_one(self, model_dir):
+        hand = MockOrcaHand(config_path=str(model_dir / "config.yaml"))
+        assert not hand.board_store_known and hand.board_joint_ranges is None
+
     def test_a_mock_hand_drops_what_a_board_held(self, model_dir):
         hand = MockOrcaHand(config_path=str(model_dir / "config.yaml"))
         hand._board_store = board_store.unpack(board_blob(hand.config, joint_ranges=BOARD_RANGES))
@@ -599,6 +617,8 @@ class TestWritingTheBoard:
         assert result.written and result.newer_on_board == "2026-11-20T09:30:00Z"
         sent = board_store.unpack((firmware / "sent.bin").read_bytes())
         assert sent.joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}
+        assert hand.board_joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}, \
+            "the hand knows what its board holds now"
 
     def test_replace_newer_changes_nothing_when_the_board_is_not_newer(self, connect, config,
                                                                        firmware):

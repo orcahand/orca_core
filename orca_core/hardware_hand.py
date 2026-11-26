@@ -6,6 +6,7 @@
 # See the LICENSE file at the root of this repository for full license information.
 # ==============================================================================
 
+import copy
 import dataclasses
 import logging
 import math
@@ -419,6 +420,23 @@ class OrcaHand(BaseHand):
         self._sanity_check()
         logger.info("the board's calibration is now this hand's, in %s", path)
         return self.calibration_info
+
+    @property
+    def board_store_known(self) -> bool:
+        """Whether this session knows what the hand's board holds: the board was
+        asked at connect (or written since), or the copy last read
+        (``board.bin``) was taken in its place. Never talks to the board."""
+        return self._board_store is not None or (
+            self._board_asked_for is not None and self._board_asked_for == self._hand_id)
+
+    @property
+    def board_joint_ranges(self) -> dict | None:
+        """The joint ranges (store section 16) the hand's board held when last
+        read: at connect, or after this session wrote it. ``None`` when it holds
+        none, or nothing is known (:attr:`board_store_known`). Never talks to
+        the board, so it never takes the port from the connected hand."""
+        ranges = self._board_joint_ranges
+        return copy.deepcopy(ranges) if ranges else None
 
     # ------------------------------------------------------------------
     # Hardware version

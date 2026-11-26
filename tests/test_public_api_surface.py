@@ -82,6 +82,8 @@ ORCA_HAND = BASE_HAND | {
     "board_calibration_newer",
     "board_hand_id",
     "board_hardware_version",
+    "board_joint_ranges",
+    "board_store_known",
     "calibrate",
     "calibrate_joint_encoder_manual",
     "calibrated",
