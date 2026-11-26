@@ -24,7 +24,7 @@ rig's folder (`rig_checks.yaml`, every check kept; the tiles each camera found i
 `rig_checks/<at>.json`, to solve a check again later), the newest is what the console shows.
 
 `status_line` is the console's line above the Visual calibration page: when the rig's camera
-poses were calibrated (the applied 1b), when that is due again (+ config.yaml
+poses went into force (the 1b apply), when that is due again (+ config.yaml
 `recalibrate_every_days`), and the last check, marked stale once a calibration was applied since.
 
 Every pass/fail number of this check and of a hand run's drift (hand_study.run_hand.drift) is in
@@ -224,24 +224,33 @@ def _cameras(rig: RigConfig) -> tuple[str, str]:
     return names[0], names[1]
 
 
-def rotation_calibrated_at(calibration: Mapping) -> datetime | None:
-    """When the camera poses in force were solved: the applied 1b (rotation) step's solve
-    (`rotation_calibrated_at`, session.apply). A calibration.yaml from before that key: its
-    `calibrated_at` once it has a rotation step at all."""
-    if calibration.get("rotation_calibrated_at"):
-        return _when(calibration["rotation_calibrated_at"])
-    return _when(calibration.get("calibrated_at")) if calibration.get("rotation_session") else None
+def rotation_applied_at(rig: RigConfig, calibration: Mapping) -> datetime | None:
+    """When the camera poses in force went into force: the 1b (rotation) apply (`rotation_applied_at`,
+    session.apply). A calibration.yaml from before that key: its rotation session's solve
+    (sessions/<rotation_session>/result.yaml), else, with no lens applied since, its
+    `calibrated_at`; None without a rotation step."""
+    if calibration.get("rotation_applied_at"):
+        return _when(calibration["rotation_applied_at"])
+    sid = calibration.get("rotation_session")
+    if not sid:
+        return None
+    if rig.home is not None and "/" not in str(sid) and ".." not in str(sid):
+        result = read_yaml(os.path.join(rig.own_file("sessions"), str(sid), "result.yaml")) or {}
+        if _when(result.get("calibrated_at")):
+            return _when(result["calibrated_at"])
+    return None if calibration.get("camera_applied_at") else _when(calibration.get("calibrated_at"))
 
 
 def saved_cameras(rig: RigConfig, calibration: Mapping | None = None) -> tuple[tuple[str, str], dict, dict]:
     """The two cameras the check compares, with their saved lenses and poses (camera -> rig);
-    RigCheckError when the rig calibration does not have both, or when a lens applied later (1a)
-    is newer than the poses solved with the lens before (said before any photo is taken)."""
+    RigCheckError when the rig calibration does not have both, or when a lens (1a) was applied
+    after the poses (1b) in force: those were solved with the lens before (said before any photo
+    is taken). A lens applied with no date for the poses counts as applied after them."""
     from visual_calibration.rig_calibration import camera_block, camera_from_calibration, lens_from_calibration
     cal = rig.load_calibration() if calibration is None else calibration
-    lens_at, poses_at = _when(cal.get("camera_calibrated_at")), rotation_calibrated_at(cal)
-    if lens_at and poses_at and lens_at > poses_at:
-        raise RigCheckError("the lens (1a) was calibrated after the camera poses (1b): calibrate the rotation (1b) "
+    lens_at, poses_at = _when(cal.get("camera_applied_at")), rotation_applied_at(rig, cal)
+    if lens_at and (poses_at is None or lens_at > poses_at):
+        raise RigCheckError("the lens (1a) was applied after the camera poses (1b): calibrate the rotation (1b) "
                             "again after a new lens")
     cams = _cameras(rig)
     lenses, poses = {}, {}
@@ -334,13 +343,13 @@ def _when(value) -> datetime | None:
 
 
 def status_line(rig: RigConfig, now: datetime | None = None) -> dict:
-    """The rig's state in one line for the console: when its camera poses were calibrated (1b; a
-    lens-only 1a on top does not count), when that is due again (`due`: past that, or never
+    """The rig's state in one line for the console: when its camera poses went into force (the 1b
+    apply; a lens-only 1a on top does not count), when that is due again (`due`: past that, or never
     calibrated), its last check and whether that was against the calibration in force (`stale`:
     an apply since, its numbers no longer say anything), whether the thresholds are on."""
     now = now or datetime.now()
     cal = rig.load_calibration()
-    at = rotation_calibrated_at(cal)
+    at = rotation_applied_at(rig, cal)
     every = rig.recalibrate_every_days
     due_at = at + timedelta(days=every) if at else None
     check = last(rig)

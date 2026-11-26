@@ -207,7 +207,8 @@ class Session:
             keep["cameras"] = {**(old.get("cameras") or {}), **keep["cameras"]}
         step = self.meta["step"]
         rig.save_calibration({**old, **keep, "calibrated_at": result["calibrated_at"], f"{step}_session": self.id,
-                              f"{step}_calibrated_at": result["calibrated_at"]})   # the rig check dates by these
+                              # when it went into force (the rig check goes by the order of the applies)
+                              f"{step}_applied_at": datetime.now().isoformat(timespec="microseconds")})
         return rig.calibration_path
 
     def summary(self) -> dict:
