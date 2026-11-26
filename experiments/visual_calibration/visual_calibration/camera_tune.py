@@ -4,8 +4,10 @@ that calibration's save (rig.yaml, rig_config.save_rig_local_uvc); every later p
 hand run locks them; the quick rig check and the hand run never tune.
 
 - focus: absolute_focus swept coarse (FOCUS_COARSE) then fine around the best, always coming from
-  below (the lens has hysteresis, uvc.FOCUS_APPROACH), for the sharpest tiles: the variance of the
-  Laplacian over the tiles' pattern (found once, before the sweep: the tower does not move);
+  below (the lens has hysteresis, uvc.FOCUS_APPROACH), for the tiles sharpest together: each tile's
+  variance of the Laplacian over its pattern (found once, before the sweep: the tower does not
+  move) placed in its own range over the sweep, the worst tile's place maximised (_balanced).
+  Kept only if it finds at least as many tile corners as config.yaml's focus, else that stays;
 - exposure: absolute_exposure_time among the flicker-safe values (multiples of half the mains
   period: 10 ms at 50 Hz, the camera's power_line_frequency) up to one frame (EXPOSURE_MAX): the one
   that finds the most tile corners, about the same count in every frame (STABLE_CORNERS), with at
@@ -13,7 +15,7 @@ hand run locks them; the quick rig check and the hand run never tune.
   most corners among the unclipped; every one clipped: config.yaml's exposure kept. Gain stays as
   config.yaml has it (0).
 
-Bounded: ~13 focus and 3 exposure settings, ~20 s a camera (each uvcc call ~0.7 s).
+Bounded: ~16 focus and 3 exposure settings, ~25 s a camera (each uvcc call ~0.7 s).
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from visual_calibration.uvc import CLIP_LEVEL, FOCUS_APPROACH
 FOCUS_COARSE = tuple(range(0, 121, 20))     # 0 far .. 255 near; the rig's cameras sit at 21..70
 FOCUS_FINE = (-8, -4, 0, 4, 8)              # around the coarse best
 FOCUS_RANGE = (0, 255)
+FOCUS_FLAT = 0.2                            # a tile's sharpness range is taken as at least this of its sharpest
 SETTLE_S = 0.4                              # a control set this long ago shows in the frames
 EXPOSURE_FRAMES = 3                         # frames per exposure: the corner count must hold in each
 EXPOSURE_MAX = 333                          # 100 µs units: one frame at 30 fps
@@ -45,20 +48,27 @@ def _gray(img: np.ndarray) -> np.ndarray:
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
 
-def tile_mask(shape: tuple[int, ...], detections, obj) -> np.ndarray:
-    """The pixels of every found tile's pattern (its squares, from the corners found)."""
+def tile_masks(shape: tuple[int, ...], detections, obj) -> list[np.ndarray]:
+    """Each found tile's pattern (its squares, from the corners found), one mask a tile."""
     import cv2
     sp = obj.spec
     lo, (w, h) = sp.margin, (sp.squares[0] * sp.square_size, sp.squares[1] * sp.square_size)
     region = np.array([[[lo, lo], [lo + w, lo], [lo + w, lo + h], [lo, lo + h]]], float)
-    mask = np.zeros(shape[:2], np.uint8)
+    out = []
     for d in detections:
         if len(d.ids) < 4:
             continue
         H, _ = cv2.findHomography(sp.corners[d.ids][:, :2], d.uv)
         if H is not None:
+            mask = np.zeros(shape[:2], np.uint8)
             cv2.fillPoly(mask, [cv2.perspectiveTransform(region, H)[0].astype(np.int32)], 1)
-    return mask.astype(bool)
+            out.append(mask.astype(bool))
+    return out
+
+
+def tile_mask(shape: tuple[int, ...], detections, obj) -> np.ndarray:
+    """The pixels of every found tile's pattern."""
+    return np.logical_or.reduce([np.zeros(shape[:2], bool), *tile_masks(shape, detections, obj)])
 
 
 def sharpness(gray: np.ndarray, mask: np.ndarray) -> float:
@@ -78,26 +88,59 @@ def _corners(detections) -> int:
     return int(sum(len(d.ids) for d in detections))
 
 
-def tune_focus(set_focus: Callable[[int], None], grab: Callable[[float], np.ndarray], mask: np.ndarray,
+def _balanced(tiles: Mapping[int, list[float]]) -> dict[int, float]:
+    """Each focus value's score from its tiles' sharpness: how far up its own range (blurriest to
+    sharpest over the sweep) each tile is, the least of them. One number over every tile would go by
+    the near tiles (bigger and finer in the image); a tile's range is at least FOCUS_FLAT of its
+    sharpest, so a tile the focus hardly changes scores ~1 throughout, not its noise. The minimum,
+    not the median: with 3 to 5 tiles in view the median gives up the worst-focused tile, and that
+    is the one whose corners go."""
+    a = np.array(list(tiles.values()), float)
+    hi = a.max(axis=0)
+    span = np.maximum(np.maximum(hi - a.min(axis=0), FOCUS_FLAT * hi), 1e-9)
+    return {v: float(np.min(1.0 - (hi - np.array(s, float)) / span)) for v, s in tiles.items()}
+
+
+def tune_focus(set_focus: Callable[[int], None], grab: Callable[[float], np.ndarray], masks: list[np.ndarray],
                check: Callable[[], None] | None = None, coarse=FOCUS_COARSE, fine=FOCUS_FINE) -> dict:
-    """The sharpest absolute_focus: {best, scores {value: sharpness}}; each value approached from below."""
-    scores: dict[int, float] = {}
+    """The absolute_focus that sharpens every tile best (_balanced): {best, scores {value: score},
+    tiles {value: [each tile's sharpness]}}; each value approached from below."""
+    tiles: dict[int, list[float]] = {}
 
     def score(values) -> None:
-        values = sorted({min(max(int(v), FOCUS_RANGE[0]), FOCUS_RANGE[1]) for v in values} - set(scores))
+        values = sorted({min(max(int(v), FOCUS_RANGE[0]), FOCUS_RANGE[1]) for v in values} - set(tiles))
         if values:
             set_focus(max(FOCUS_RANGE[0], values[0] - FOCUS_APPROACH))
         for v in values:
             if check:
                 check()
             set_focus(v)
-            scores[v] = sharpness(_gray(grab(time.monotonic() + SETTLE_S)), mask)
+            gray = _gray(grab(time.monotonic() + SETTLE_S))
+            tiles[v] = [sharpness(gray, m) for m in masks]
 
     score(coarse)
-    best = max(scores, key=scores.get)
-    score(best + k for k in fine)
-    best = max(scores, key=scores.get)
-    return {"best": best, "scores": {k: round(v, 1) for k, v in sorted(scores.items())}}
+    scores = _balanced(tiles)
+    score(max(scores, key=scores.get) + k for k in fine)
+    scores = _balanced(tiles)
+    return {"best": max(scores, key=scores.get), "scores": {k: round(v, 3) for k, v in sorted(scores.items())},
+            "tiles": {k: [round(x, 1) for x in v] for k, v in sorted(tiles.items())}}
+
+
+def _approach(set_focus: Callable[[int], None], value: int) -> None:
+    """Focus `value`, coming from below (the lens' hysteresis)."""
+    set_focus(max(FOCUS_RANGE[0], value - FOCUS_APPROACH))
+    set_focus(value)
+
+
+def _corners_at(set_focus: Callable[[int], None], grab: Callable[[float], np.ndarray], detector, value: int,
+                frames: int = EXPOSURE_FRAMES) -> int:
+    """The tile corners found at focus `value` (approached from below): the fewest of `frames` frames."""
+    _approach(set_focus, value)
+    after, counts = time.monotonic() + SETTLE_S, []
+    for _ in range(frames):
+        counts.append(_corners(detector.detect(grab(after))))
+        after = time.monotonic()
+    return min(counts)
 
 
 def _stable(counts: list[int]) -> bool:
@@ -154,10 +197,23 @@ def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
     dets = detector.detect(first)
     if _corners(dets) < MIN_CORNERS:
         raise TuneError(f"sees {_corners(dets)} tile corners: the tower on the plate, in view?")
-    mask = tile_mask(first.shape, dets, detector.obj)
-    focus = tune_focus(lambda v: controls.set("absolute_focus", v), grab, mask, check)
-    controls.set("absolute_focus", max(FOCUS_RANGE[0], focus["best"] - FOCUS_APPROACH))
-    controls.set("absolute_focus", focus["best"])
+
+    def set_focus(v: int) -> None:
+        controls.set("absolute_focus", v)
+
+    focus = {**tune_focus(set_focus, grab, tile_masks(first.shape, dets, detector.obj), check), "ok": True, "why": None}
+    was, at = uvc.get("absolute_focus"), None
+    if was is not None and int(was) != focus["best"]:          # kept only if it finds as many corners
+        if check:
+            check()
+        config = _corners_at(set_focus, grab, detector, int(was))
+        at, tuned = focus["best"], _corners_at(set_focus, grab, detector, focus["best"])
+        focus["corners"] = {"config": config, "tuned": tuned}
+        if tuned < config:
+            focus.update(ok=False, best=int(was), why=f"focus {at} found {tuned} tile corners, config.yaml's {was} "
+                                                       f"{config}: kept {was}")
+    if at != focus["best"]:
+        _approach(set_focus, focus["best"])
     exposure = tune_exposure(lambda v: controls.set("absolute_exposure_time", v), grab, detector,
                              exposure_candidates(uvc.get("power_line_frequency")), check,
                              keep=uvc.get("absolute_exposure_time"))

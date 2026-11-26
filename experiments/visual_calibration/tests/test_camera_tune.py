@@ -68,6 +68,73 @@ def test_focus_finds_the_sharpest_tower_coming_from_below(detector):
     assert abs(camera_tune.tune(cam, cam.grab, detector, {})["absolute_focus"] - 70) <= 2
 
 
+def board(first: int, px: int) -> np.ndarray:
+    b = cv2.aruco.CharucoBoard((5, 5), 14.0, 10.5, cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250),
+                               np.arange(first, first + 12))
+    return b.generateImage((px, px), marginSize=0).astype(float) / 255.0
+
+
+class TwoTiles(Camera):
+    """A near tile (big, full contrast, sharp at `near`) and a far one (small, `contrast`, sharp at `far`)."""
+
+    def __init__(self, near=30, far=70, contrast=0.5, focus=60):
+        super().__init__(focus=focus, exposure=300, noise=2.0)
+        self.near, self.far, self.contrast = near, far, contrast
+        self.tiles = ((board(0, 640), near, (130, 60), 1.0), (board(24, 300), far, (300, 900), contrast))
+
+    def grab(self, after):
+        img = np.ones((900, 1300))
+        for tile, sharp, (y, x), k in self.tiles:
+            sigma = 0.04 * abs(self.lens - sharp)
+            t = cv2.GaussianBlur(tile, (0, 0), sigma) if sigma > 0 else tile
+            img[y:y + t.shape[0], x:x + t.shape[1]] = 1 - k * (1 - t)
+        img = img * 240 + self.rng.normal(0, self.noise, img.shape)
+        return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
+def corners(detector, cam, focus):
+    cam.set("absolute_focus", 0)
+    cam.set("absolute_focus", focus)
+    return sum(len(d.ids) for d in detector.detect(cam.grab(0)))
+
+
+def test_focus_sharpens_the_far_tile_too_not_just_the_near_one(detector):
+    """Review 26 Nov: one sharpness number over every tile went by the near tile (bigger, finer)
+    and left the far one blurred; each tile is scored in its own range, the worst one maximised."""
+    cam = TwoTiles()
+    mask = camera_tune.tile_mask(cam.grab(0).shape, detector.detect(cam.grab(0)), detector.obj)
+    overall = {}
+    for v in range(0, 121, 4):
+        cam.set("absolute_focus", 0)
+        cam.set("absolute_focus", v)
+        overall[v] = camera_tune.sharpness(cv2.cvtColor(cam.grab(0), cv2.COLOR_BGR2GRAY), mask)
+    one_number = max(overall, key=overall.get)
+    assert abs(one_number - 30) <= 4 and corners(detector, TwoTiles(), one_number) < 32, "the near tile's focus"
+    cam = TwoTiles()
+    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1})
+    assert 40 <= r["absolute_focus"] <= 60 and r["focus"]["ok"]
+    assert corners(detector, TwoTiles(), r["absolute_focus"]) == 32, "both tiles found"
+    assert all(len(v) == 2 for v in r["focus"]["tiles"].values()), "both tiles scored"
+
+
+def test_a_tuned_focus_finding_fewer_corners_than_the_config_s_is_not_kept(detector):
+    cam = TwoTiles()
+
+    class OnlyAt55:                                    # the far tile found at config.yaml's focus only
+        obj = detector.obj
+
+        def detect(self, img):
+            dets = detector.detect(img)
+            return dets if cam.lens == 55 else [d for d in dets if d.tile != "tile_r0_s2"]
+    r = camera_tune.tune(cam, cam.grab, OnlyAt55(), {"power_line_frequency": 1, "absolute_focus": 55})
+    assert r["absolute_focus"] == 55 and cam.lens == 55 and not r["focus"]["ok"]
+    assert r["focus"]["corners"]["tuned"] < r["focus"]["corners"]["config"] and "kept 55" in r["focus"]["why"]
+    cam = TwoTiles()
+    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1, "absolute_focus": 21})
+    assert r["absolute_focus"] != 21 and r["focus"]["ok"] and cam.lens == r["absolute_focus"]
+    assert r["focus"]["corners"]["tuned"] >= r["focus"]["corners"]["config"]
+
+
 def test_exposure_is_flicker_safe_bright_and_unclipped(detector):
     assert camera_tune.exposure_candidates(1) == [100, 200, 300]            # 50 Hz: 10 ms steps, one frame at most
     assert camera_tune.exposure_candidates(2) == [83, 167, 250, 333]       # 60 Hz
@@ -111,7 +178,8 @@ def test_exposure_never_takes_a_clipped_one_when_the_corner_count_jitters(detect
     assert r["exposure"]["tried"][300]["clipped"] > camera_tune.MAX_CLIPPED
     cam = Camera(sharp=60, gain=4.0)                                       # every exposure clips
     r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1, "absolute_exposure_time": 100})
-    assert r["absolute_exposure_time"] == 100 and not r["exposure"]["ok"] and "config.yaml's 100" in r["exposure"]["why"]
+    assert r["absolute_exposure_time"] == 100 and not r["exposure"]["ok"]
+    assert "config.yaml's 100" in r["exposure"]["why"]
     assert cam.state["absolute_exposure_time"] == 100
 
 
