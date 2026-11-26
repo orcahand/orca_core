@@ -205,12 +205,14 @@ class Session:
         path = self.root / "result.yaml"
         return yaml.safe_load(path.read_text()) if path.is_file() else None
 
-    def apply(self) -> str:
-        """Write the last solve into the rig's calibration.yaml (the old one goes to history)."""
-        result = self.result()
+    def apply(self, rig: RigConfig | None = None, result: dict | None = None) -> str:
+        """Write the last solve (`result`: the one the caller read and checked) into the rig's
+        calibration.yaml, the old one going to history. `rig`: the rig whose folder it goes into (the
+        rig connected; by default the one the session's name and version load)."""
+        result = self.result() if result is None else result
         if result is None:
             raise ValueError("solve first")
-        rig = self.rig
+        rig = rig or self.rig
         old = {k: v for k, v in rig.load_calibration().items() if k != "history"}
         keep = {k: v for k, v in result.items() if k in APPLIED.get(self.meta["step"], ()) + MULTI}
         if "cameras" in keep:            # per camera: a camera step's lens keeps the rotation's pose
