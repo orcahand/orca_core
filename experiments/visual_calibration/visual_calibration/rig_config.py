@@ -14,6 +14,7 @@ in its folder under ORCA_HOME (rig_home). Plan: ``README.md``."""
 import logging
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from orca_core.utils.utils import _version_sort_key, read_yaml, write_yaml_atomic
@@ -29,11 +30,35 @@ ANGLE_TOLERANCE_DEG = 1e-6
 CALIBRATION_FILE = "calibration.yaml"
 TURNTABLE_CALIBRATION_FILE = "turntable_calibration.yaml"
 DEFAULT_RECALIBRATE_DAYS = 3.5  # twice a week, unless config.yaml says otherwise
+RIG_LOCAL_UVC = ("absolute_focus", "absolute_exposure_time")   # tuned by the full rig calibration, kept in rig.yaml
 _warned_left: set = set()
 
 
 class RigConfigError(ValueError):
     pass
+
+
+def rig_local_uvc(home: str | None) -> dict[str, dict]:
+    """The camera controls this rig sets for itself, {camera: {control: value}}: its rig.yaml
+    `cameras.<c>.uvc.<control>`, for the controls the full rig calibration tunes (RIG_LOCAL_UVC)."""
+    doc = (read_yaml(os.path.join(home, rig_home.RIG_FILE)) or {}) if home else {}
+    return {str(c): {k: v for k, v in ((b or {}).get("uvc") or {}).items() if k in RIG_LOCAL_UVC}
+            for c, b in (doc.get("cameras") or {}).items() if isinstance(b, Mapping)}
+
+
+def save_rig_local_uvc(rig: "RigConfig", values: Mapping[str, Mapping]) -> str:
+    """Write {camera: {control: value}} into the rig's rig.yaml (cameras.<c>.uvc), keeping the rest."""
+    bad = {k for v in values.values() for k in v} - set(RIG_LOCAL_UVC)
+    if bad:
+        raise RigConfigError(f"rig.yaml keeps only {', '.join(RIG_LOCAL_UVC)}, not {', '.join(sorted(bad))}")
+    path = rig.own_file(rig_home.RIG_FILE)
+    doc = read_yaml(path) or {}
+    cams = doc.setdefault("cameras", {})
+    for cam, controls in values.items():
+        cams.setdefault(cam, {}).setdefault("uvc", {}).update({k: int(v) for k, v in controls.items()})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_yaml_atomic(path, doc)
+    return path
 
 
 def rigs_dir() -> str:
@@ -172,10 +197,13 @@ class RigConfig:
 
     @classmethod
     def load(cls, name: str = DEFAULT_RIG_NAME, version: str | None = None, path: str | None = None,
-             rig_id: str | None = None) -> "RigConfig":
+             rig_id: str | None = None, uvc: Mapping[str, Mapping] | None = None) -> "RigConfig":
         """The rig's config from the repo, its own files from its folder under ORCA_HOME: that of
         `rig_id`, else of the board turntable.yaml pins. A rig loaded from a folder of its own
-        (`path`: a copy for a test, or of a past calibration) keeps its files there."""
+        (`path`: a copy for a test, or of a past calibration) keeps its files there. The camera
+        controls the rig's rig.yaml sets (rig_local_uvc) replace config.yaml's; `uvc` {camera:
+        {control: value}} replaces both for this load (the full calibration's tuned values before
+        they are saved)."""
         # An explicit path is a self-contained rig folder: its calibration files are read and written
         # there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
         home = path
@@ -206,7 +234,16 @@ class RigConfig:
             raise RigConfigError(f"{path}/config.yaml: missing or malformed {exc}") from exc
         config.validate()
         config.home = home or config._home(rig_id)
+        config._set_uvc(rig_local_uvc(config.home))
+        config._set_uvc(uvc or {})
         return config
+
+    def _set_uvc(self, values: Mapping[str, Mapping]) -> None:
+        """Camera controls on top of config.yaml's cameras.<c>.uvc (the old `camera:` block is "a")."""
+        cams = self.raw["cameras"] if self.raw.get("cameras") else {DEFAULT_CAMERA: self.raw.get("camera") or {}}
+        for cam, controls in values.items():
+            if cam in cams and controls:
+                cams[cam]["uvc"] = {**(cams[cam].get("uvc") or {}), **controls}
 
     def _home(self, rig_id: str | None) -> str | None:
         try:

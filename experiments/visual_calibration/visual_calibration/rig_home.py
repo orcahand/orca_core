@@ -1,7 +1,8 @@
 """Where a camera rig keeps its own files on this computer::
 
     <ORCA_HOME>/rigs/<rig id>/              (default ~/.orca, orca_core.hand_store.orca_home)
-      rig.yaml                          the board's USB serial, for a board with a rig ID
+      rig.yaml                          the board's USB serial, for a board with a rig ID; the camera
+                                        controls the full rig calibration tuned (rig_config.rig_local_uvc)
       calibration.yaml                  the solver's lens, camera, axis and tower (steps 1a, 1b)
       turntable_calibration.yaml        the motor calibration
       sessions/<id>/                    the photo sessions of the rig steps (orca-ui)
@@ -65,5 +66,5 @@ def remember(usb_serial: str | None, identity: str | None) -> str:
         path = rig_dir(rid) / RIG_FILE
         if (read_yaml(path) or {}).get("usb_serial") != usb_serial:
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_yaml_atomic(path, {"id": rid, "usb_serial": usb_serial})
+            write_yaml_atomic(path, {**(read_yaml(path) or {}), "id": rid, "usb_serial": usb_serial})
     return rid
