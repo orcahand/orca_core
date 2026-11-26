@@ -375,10 +375,12 @@ def write_joint_ranges(
         if not _valid_rom(rom):
             raise ValueError(f"range for {joint} must be [min, max] in degrees with min < max, got {rom!r}")
         roms[str(joint)] = [float(rom[0]), float(rom[1])]
+    from .hand_units import CHOSEN, HOW_MEASURED, mark
+
     measured_at = measured_at or now_iso()
     return write_doc(Path(folder) / JOINT_RANGES_FILE, {
         "measured_at": measured_at,
-        "chosen": {"at": measured_at, "measured_at": measured_at, "how": "measured"},
+        CHOSEN: mark(measured_at, HOW_MEASURED, measured_at),
         "source": str(source),
         "joint_roms": roms,
     })
