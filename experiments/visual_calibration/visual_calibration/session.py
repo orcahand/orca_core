@@ -205,7 +205,9 @@ class Session:
         if "cameras" in keep:            # per camera: a camera step's lens keeps the rotation's pose
             keep["cameras"] = {c: {**(old.get("cameras") or {}).get(c, {}), **v} for c, v in keep["cameras"].items()}
             keep["cameras"] = {**(old.get("cameras") or {}), **keep["cameras"]}
-        rig.save_calibration({**old, **keep, "calibrated_at": result["calibrated_at"], f"{self.meta['step']}_session": self.id})
+        step = self.meta["step"]
+        rig.save_calibration({**old, **keep, "calibrated_at": result["calibrated_at"], f"{step}_session": self.id,
+                              f"{step}_calibrated_at": result["calibrated_at"]})   # the rig check dates by these
         return rig.calibration_path
 
     def summary(self) -> dict:

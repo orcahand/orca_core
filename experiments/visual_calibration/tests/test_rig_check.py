@@ -38,7 +38,8 @@ def rig(tmp_path):
     cfg = yaml.safe_load((path / "config.yaml").read_text())
     cfg["cameras"]["b"]["enabled"] = True
     (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    cal = {"calibrated_at": "2026-11-24T09:00:00", "lens": _lens_dict(LENSES["a"], 0.3), "camera": _camera(POSES["a"]),
+    cal = {"calibrated_at": "2026-11-24T09:00:00", "rotation_session": "20261124-085000",
+           "camera_calibrated_at": "2026-11-24T08:00:00", "rotation_calibrated_at": "2026-11-24T09:00:00", "lens": _lens_dict(LENSES["a"], 0.3), "camera": _camera(POSES["a"]),
            "cameras": {"b": {"lens": _lens_dict(LENSES["b"], 0.3), "camera": _camera(POSES["b"])}}}
     (path / "calibration.yaml").write_text(yaml.safe_dump(cal, sort_keys=False))
     return RigConfig.load(path=str(path))
@@ -84,6 +85,7 @@ def test_a_rig_as_calibrated_comes_out_zero_wherever_the_tower_stands(rig):
         assert all(px < 1e-3 for px in r["reprojection_px"].values()) and set(r["reprojection_px"]) == {"a", "b"}
         assert all(v["corners"] >= rig_check.MIN_CORNERS and v["pnp_px"] < 1e-3 for v in r["cameras"].values())
     assert r["target"] == "tower" and r["pair"] == ["a", "b"] and r["calibrated_at"] == "2026-11-24T09:00:00"
+    assert r["rotation_session"] == "20261124-085000"
 
 
 @pytest.mark.parametrize("deg, mm", [((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)), ((0.0, 0.0, 0.0), (2.0, -1.0, 0.0)),
@@ -146,6 +148,7 @@ def test_checks_are_kept_in_the_rigs_folder_and_the_status_line_reads_them(rig):
         rig_check.save(rig, rig_check.check(rig, stills(rig, tower_in_rig(0.0)), now=at))
     assert [c["at"] for c in rig_check.history(rig)] == ["2026-11-25T08:00:00", "2026-11-26T08:00:00"]
     assert rig_check.status_line(rig)["last_check"]["at"] == "2026-11-26T08:00:00"
+    assert rig_check.status_line(rig)["last_check"]["stale"] is False
     assert (tmp := rig.own_file(rig_check.CHECKS_FILE)).startswith(rig.path) and yaml.safe_load(open(tmp))
 
 
@@ -158,3 +161,52 @@ def test_never_calibrated_is_due_and_the_period_is_the_rigs(rig, tmp_path):
     (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     s = rig_check.status_line(RigConfig.load(path=str(path)))
     assert s["due"] is True and s["calibrated_at"] is None and s["recalibrate_every_days"] == 7.0
+
+
+def _calibration(rig) -> dict:
+    return yaml.safe_load(open(rig.calibration_path))
+
+
+def _write(rig, cal) -> None:
+    with open(rig.calibration_path, "w") as f:
+        yaml.safe_dump(cal, f, sort_keys=False)
+
+
+def test_a_lens_applied_on_top_neither_moves_the_due_day_nor_passes_the_check(rig):
+    """1a applied after the 1b: calibrated_at moves (session.apply), the due day stays the 1b's,
+    the last check is stale (its numbers were against the calibration before), and the check
+    refuses until the rotation is calibrated again with the new lens."""
+    rig_check.save(rig, rig_check.check(rig, stills(rig, tower_in_rig(0.0))))
+    cal = _calibration(rig)
+    _write(rig, {**cal, "calibrated_at": "2026-11-26T12:00:00", "camera_calibrated_at": "2026-11-26T12:00:00"})
+    s = rig_check.status_line(rig, now=datetime(2026, 11, 26, 13, 0))
+    assert (s["calibrated_at"], s["due_at"]) == ("2026-11-24T09:00:00", "2026-11-27T21:00:00")
+    assert s["last_check"]["stale"] is True
+    with pytest.raises(rig_check.RigCheckError, match=r"calibrate the rotation \(1b\) again after a new lens"):
+        rig_check.saved_cameras(rig)
+    _write(rig, {**cal, "calibrated_at": "2026-11-26T14:00:00", "rotation_calibrated_at": "2026-11-26T14:00:00",
+                 "camera_calibrated_at": "2026-11-26T12:00:00"})
+    s = rig_check.status_line(rig, now=datetime(2026, 11, 26, 15, 0))
+    assert s["due_at"] == "2026-11-30T02:00:00" and s["last_check"]["stale"] is True
+    rig_check.saved_cameras(rig)                                  # poses newer than the lens: fine
+
+
+def test_a_calibration_from_before_the_step_dates(rig):
+    """Without rotation_calibrated_at: calibrated_at once a rotation step was applied, else none."""
+    cal = {k: v for k, v in _calibration(rig).items() if not k.endswith("_calibrated_at")}
+    _write(rig, cal)
+    assert rig_check.status_line(rig)["calibrated_at"] == "2026-11-24T09:00:00"
+    _write(rig, {k: v for k, v in cal.items() if k != "rotation_session"})
+    assert rig_check.status_line(rig)["calibrated_at"] is None and rig_check.status_line(rig)["due"] is True
+
+
+def test_apply_dates_each_step(tmp_path, monkeypatch):
+    from visual_calibration.session import Session
+    saved = {}
+    monkeypatch.setattr(RigConfig, "save_calibration", lambda self, c, keep_history=True: saved.update(c))
+    monkeypatch.setattr(RigConfig, "load_calibration", lambda self: dict(saved))
+    s = Session.create(tmp_path, "camera")
+    monkeypatch.setattr(Session, "result", lambda self: {"calibrated_at": "2026-11-26T10:00:00", "lens": {}})
+    monkeypatch.setattr(Session, "rig", property(lambda self: RigConfig.load(path=str(get_rig_path()))))
+    s.apply()
+    assert saved["camera_calibrated_at"] == "2026-11-26T10:00:00" and "rotation_calibrated_at" not in saved
