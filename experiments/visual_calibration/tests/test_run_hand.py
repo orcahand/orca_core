@@ -237,7 +237,8 @@ def test_the_mask_check_comes_from_the_rig_config(tmp_path):
     from hand_study import estimate
     from visual_calibration.rig_config import RigConfigError
     assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}     # today's behaviour
-    assert estimate.suspect(QUALITY) == ["10°: 16% of the mask not hand (rods, cables, shadow?)"]
+    assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "share": 0.16,
+                                          "text": "10°: 16% of the mask not hand (rods, cables, shadow?)"}]
     assert estimate.suspect(QUALITY, 0.2) == []
     import shutil
     from visual_calibration.rig_config import get_rig_path
@@ -270,7 +271,7 @@ def test_a_baseline_view_mostly_not_hand_aborts_or_warns(tmp_path, monkeypatch, 
         return
     n.mount({"from": str(tmp_path / "base")})
     assert any(x.startswith("mount check: masks flagged, the run goes on") and "16%" in x for x in lines)
-    assert json.loads((tmp_path / "mount_t.json").read_text())["mask_warnings"] == est["suspect"]
+    assert json.loads((tmp_path / "mount_t.json").read_text())["mask_warnings"] == [w["text"] for w in est["suspect"]]
     est["quality"][1]["finger_missed"] = 0.4                      # fingers missed: still the end of the run
     est["suspect"] = estimate.suspect(est["quality"])
     (zero / "est.json").write_text(json.dumps(est))
@@ -280,3 +281,20 @@ def test_a_baseline_view_mostly_not_hand_aborts_or_warns(tmp_path, monkeypatch, 
     (zero / "est.json").write_text(json.dumps(est))
     with pytest.raises(night.Abort, match="rms 12.5"):
         n.mount({"from": str(tmp_path / "base")})
+
+
+def test_the_mount_check_goes_by_the_suspect_kinds_not_their_wording(monkeypatch):
+    """Review 26 Nov: night told the mask-only views apart by rendering estimate's texts again; the
+    solve's suspect entries now say their kind, and an older est.json's texts still read."""
+    from hand_study import analysis, estimate, night
+    from visual_calibration import rig_config
+    monkeypatch.setattr(rig_config.RigConfig, "hand_study", property(lambda self: {"mask_only_max": 0.15, "mask_only": "warn"}))
+    quality = [{**QUALITY[0], "angle": 10.0, "camera": "b"}, {**QUALITY[1], "finger_missed": 0.4}]
+    sus = estimate.suspect(quality)
+    assert [w["kind"] for w in sus] == ["mask_only", "finger_missed"] and sus[0]["view"] == "10° (camera b)"
+    reworded = [{**sus[0], "text": "10° (camera b): mostly not hand"}, sus[1]]   # any wording: the kind decides
+    why, warned = night.Night.mount_suspect({"suspect": reworded, "quality": quality})
+    assert warned == ["10° (camera b): mostly not hand"] and why == [sus[1]["text"]]
+    old = ["10°: 16% of the mask not hand (rods, cables, shadow?)"]                # an older est.json: text only
+    assert night.Night.mount_suspect({"suspect": old}) == (old, [])
+    assert analysis.suspect_texts(sus + old) == [sus[0]["text"], sus[1]["text"], old[0]]

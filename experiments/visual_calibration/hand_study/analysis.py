@@ -23,6 +23,13 @@ def sessions() -> list[Path]:
 
 
 EXCLUDED: list[dict] = []
+
+
+def suspect_texts(suspect) -> list[str]:
+    """An est.json's `suspect` as text: each entry's (estimate.suspect: {kind, ..., text}); an older
+    est.json's are texts already."""
+    return [w["text"] if isinstance(w, dict) else str(w) for w in (suspect or [])]
+
 EST = "est.json"
 EST_OLD = "est_mount0.json"     # the results with the baseline-only mount, kept for comparison
 
@@ -40,7 +47,7 @@ def rows(paths: list[Path] | None = None, est_name: str | None = None) -> list[d
             meta = json.loads((d / "meta.json").read_text())
             est = json.loads(e.read_text())
             if est.get("suspect"):
-                EXCLUDED.append({"session": s.name, "id": d.name, "why": est["suspect"]})
+                EXCLUDED.append({"session": s.name, "id": d.name, "why": suspect_texts(est["suspect"])})
                 continue
             b = meta["before"]
             motor = {j: b["motor_pos"][b["motor_joint"].index(j)] for j in JOINTS}

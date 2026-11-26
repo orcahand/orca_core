@@ -188,7 +188,7 @@ class State:
                            key=lambda j: -abs(est["joints"][j] - est["assumed"][j]))[:4]
             lines.append("  ".join(f"{j} {est['assumed'][j]:.0f}>{est['joints'][j]:.0f}" for j in moved) or "all at 0")
             if est.get("suspect"):
-                lines.append("SUSPECT MASK: " + "; ".join(est["suspect"])[:150])
+                lines.append("SUSPECT MASK: " + "; ".join(analysis.suspect_texts(est["suspect"]))[:150])
                 color = (30, 30, 200)
         else:
             lines.append("not solved yet")
@@ -474,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
                         ids.append(d.name)
                         why = json.loads((d / "est.json").read_text()).get("suspect")
                         if why:
-                            sus[d.name] = why
+                            sus[d.name] = analysis.suspect_texts(why)
                 return self.send(json.dumps({"session": session, "ids": ids, "suspect": sus}).encode(), "application/json")
             if p.startswith("/overlay/"):
                 _, _, session, cid, stop = p.split("/")

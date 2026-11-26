@@ -398,16 +398,18 @@ class Night:
 
     @staticmethod
     def mount_suspect(est: dict) -> tuple[list[str], list[str]]:
-        """Why the baseline pose may not fix the mount, and what is only warned of: with the rig's
-        hand_study.mask_only "warn", a view's mask too much not hand (estimate.mask_only_suspect,
-        whatever limit the solve used) is warned of; masks missing fingers and the rest still count."""
-        from hand_study import estimate
+        """Why the baseline pose may not fix the mount, and what is only warned of (texts): with the
+        rig's hand_study.mask_only "warn", a view's mask too much not hand (estimate.suspect's kind
+        "mask_only", whatever limit the solve used) is warned of; masks missing fingers and the rest
+        (an older est.json's texts among them) still count."""
+        from hand_study.analysis import suspect_texts
         from visual_calibration.rig_config import RigConfig
         why = list(est.get("suspect") or [])
         if RigConfig.load(rig_id=paths.run_rig_id()).hand_study["mask_only"] != "warn":
-            return why, []
-        mask = set(estimate.mask_only_suspect(est.get("quality") or [], -1.0))
-        return [w for w in why if w not in mask], [w for w in why if w in mask]
+            return suspect_texts(why), []
+        mask = [isinstance(w, dict) and w.get("kind") == "mask_only" for w in why]
+        return (suspect_texts([w for w, m in zip(why, mask) if not m]),
+                suspect_texts([w for w, m in zip(why, mask) if m]))
 
     def preflight(self, step: dict) -> None:
         """The hand the spec names is the one connected, every motor answers without error, the

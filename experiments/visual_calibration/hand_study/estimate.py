@@ -412,9 +412,10 @@ class StudyFit(LiveHandFit):
         out["n_views_all"] = len(frames)
         full = [frame_key(f) for f in frames if frame_key(f) not in cut]
         if len(full) < MIN_FULL_VIEWS:
-            out["suspect"] = [*out["suspect"], f"only {len(full)} views show the whole hand"]
+            out["suspect"] = [*out["suspect"], {"kind": "full_views", "views": len(full),
+                                                "text": f"only {len(full)} views show the whole hand"}]
         elif [frame_key(f) for f in use] != full:
-            out["suspect"] = [*out["suspect"], "the full-view set did not settle"]
+            out["suspect"] = [*out["suspect"], {"kind": "unsettled", "text": "the full-view set did not settle"}]
         return out
 
     def _solve(self, frames, q0: dict, mount: np.ndarray | None, rounds: int = 2, split: bool = True) -> dict:
@@ -489,19 +490,19 @@ def _at(q: dict) -> str:
     return f"{q['angle']:.0f}°" + (f" (camera {q['camera']})" if q.get("camera") else "")
 
 
-def mask_only_suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[str]:
-    """The views whose mask is more than `mask_only_max` not hand, as suspect() says it."""
-    return [f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)"
-            for q in quality if q["mask_only"] > mask_only_max]
-
-
-def suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[str]:
-    """Why the masks of a pose are not to be trusted (empty: fine)."""
+def suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[dict]:
+    """Why the masks of a pose are not to be trusted (empty: fine), each {kind, view, share, text}:
+    kind "mask_only" (the view's mask more than `mask_only_max` not hand) or "finger_missed" (the
+    mask misses more than FINGER_MISSED_MAX of the fingers). The pose's solve adds "full_views" and
+    "unsettled" ({kind, text}). analysis.suspect_texts reads them (and an older est.json's texts)."""
     why = []
     for q in quality:
-        why += mask_only_suspect([q], mask_only_max)
+        if q["mask_only"] > mask_only_max:
+            why.append({"kind": "mask_only", "view": _at(q), "share": q["mask_only"],
+                        "text": f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)"})
         if q["finger_missed"] > FINGER_MISSED_MAX:
-            why.append(f"{_at(q)}: mask misses {q['finger_missed']:.0%} of the fingers")
+            why.append({"kind": "finger_missed", "view": _at(q), "share": q["finger_missed"],
+                        "text": f"{_at(q)}: mask misses {q['finger_missed']:.0%} of the fingers"})
     return why
 
 
