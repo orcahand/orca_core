@@ -365,6 +365,7 @@ def test_a_capture_that_reopened_itself_at_a_taken_index_is_replaced(rig, monkey
     assert cams.heal() == {"a": "its capture reopened itself"}
     assert cams.indices == {"a": 1, "b": 0} and a._stopped and b._stopped
     assert [cams.cams[c].index for c in "ab"] == [1, 0] and cams.verified is None
+    assert cams.heal() == {}, "the new captures' reopen counts taken: not unwell again"
 
 
 def test_the_mock_cameras_never_heal(tmp_path):

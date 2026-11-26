@@ -366,9 +366,7 @@ class RigCameras:
             for c, why in bad.items():
                 self.notes[c] = f"{why} at {time.strftime('%H:%M:%S')}: looking for it by its serial"
             try:
-                self._open(fresh=True, drop=list(bad))
-                for c in bad:
-                    self._opens[c] = getattr(self.cams[c], "opens", 0)
+                self._open(fresh=True, drop=list(bad))      # takes each dropped capture's reopen count
             except (CameraIdentityError, CameraSettingsError):
                 pass                                    # said in lost / notes; asked again after HEAL_S
             return bad
