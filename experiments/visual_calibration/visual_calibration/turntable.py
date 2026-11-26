@@ -32,7 +32,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -183,6 +183,7 @@ class Turntable:
         self.lock = threading.Lock()
         self.torque = False
         self._last_motor: float | None = None
+        self._abort: Callable[[], object] | None = None
 
     @classmethod
     def open(cls, cfg: Mapping, mock: bool = False, port: str | None = None, motor_id: int | None = None,
@@ -225,12 +226,15 @@ class Turntable:
             self.client.set_torque_enabled([self.motor_id], False)
         self.torque = on
 
-    def _op(self, fn, *a, hold: bool | None = None):
+    def _op(self, fn, *a, hold: bool | None = None, abort: Callable[[], object] | None = None):
         """One motor operation at a time, torque on for it and off after it unless held (hold=None:
-        motor.hold_after_move); any error or interrupt releases the torque."""
+        motor.hold_after_move); any error or interrupt releases the torque. abort(): checked before
+        the torque goes on and at every tick of the motion; true ends it there, torque off."""
         if not self.lock.acquire(blocking=False):
             raise TurntableError("the turntable is busy")
+        self._abort = abort
         try:
+            self._check_abort()
             self._torque(True)
             out = fn(*a)
             if not (bool(self.cfg["hold_after_move"]) if hold is None else hold):
@@ -242,7 +246,12 @@ class Turntable:
                 raise TurntableError(f"{type(e).__name__}: {e} (torque released)") from e
             raise
         finally:
+            self._abort = None
             self.lock.release()
+
+    def _check_abort(self) -> None:
+        if self._abort is not None and self._abort():
+            raise TurntableError("stopped")
 
     def release(self) -> None:
         """Torque off (the plate turns freely; the multi-turn position, so the zero, is kept)."""
@@ -309,6 +318,7 @@ class Turntable:
         lag = np.radians(float(self.cfg["stall_lag_deg"]) * abs(self.ratio))
         behind = 0
         for goal in np.linspace(start, end, n + 1)[1:]:
+            self._check_abort()
             self._goal(goal)
             time.sleep(0.0 if self.mock else TICK_S)
             off = abs(self._motor() - goal)
@@ -337,9 +347,9 @@ class Turntable:
         self._goal(at - direction * np.radians(float(self.cal_cfg["backoff_deg"])) * self.ratio)
         time.sleep(0.0 if self.mock else 0.3)
 
-    def home(self, hold: bool | None = None) -> TurntableState:
+    def home(self, hold: bool | None = None, abort: Callable[[], object] | None = None) -> TurntableState:
         """Turn toward the hard stop until it stalls there: that is 0°."""
-        self._op(self._home, hold=hold)
+        self._op(self._home, hold=hold, abort=abort)
         return self.state()
 
     def _home(self) -> None:
@@ -347,9 +357,11 @@ class Turntable:
         self.zero_from = "homing"
         self._back_off(self.zero, -1.0)
 
-    def move(self, angle: float, settle_s: float = 0.0, hold: bool | None = None) -> TurntableState:
-        """hold=True: the torque stays on at the angle (a sweep's photo); else per hold_after_move."""
-        self._op(self._move, angle, settle_s, hold=hold)
+    def move(self, angle: float, settle_s: float = 0.0, hold: bool | None = None,
+             abort: Callable[[], object] | None = None) -> TurntableState:
+        """hold=True: the torque stays on at the angle (a sweep's photo); else per hold_after_move.
+        abort: see _op (a one-button chain's Stop / E-STOP ends the move within a tick)."""
+        self._op(self._move, angle, settle_s, hold=hold, abort=abort)
         return self.state()
 
     def _move(self, angle: float, settle_s: float = 0.0) -> None:
