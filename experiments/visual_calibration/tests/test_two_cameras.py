@@ -340,3 +340,20 @@ def test_uvcc_selects_a_brio_by_serial():
     assert "--address" not in calls[-1]                               # one camera: as before
     with pytest.raises(CameraSettingsError, match="0 USB cameras"):
         Uvcc.from_config({"device": {"vendor": 1133, "product": 2142, "serial": "CCC"}}, run=run, devices=lambda: devs).export()
+
+
+def test_camera_step_finds_the_mounting_from_the_reference_camera(tmp_path, monkeypatch):
+    """Step 1a's mounting from camera a's photos only: b's, taken 90° round the plate, put the
+    tower at ~316° on the rig (26 Nov) while 1b found 0°."""
+    from visual_calibration.mounting import mounting_from_tiles
+    from visual_calibration.session import Session
+    rig, *_ = make_rig(tmp_path / "rig", seed=26)
+    obj, photos, *_ = synthetic(np.random.default_rng(26))
+    assert abs(mounting_from_tiles(obj, photos).measured - 0.0) > 15      # every camera's photos as if a's: off
+    monkeypatch.setattr(Session, "photos", lambda self: photos)
+    monkeypatch.setattr(Session, "rig", property(lambda self: rig))
+    s = Session.create(tmp_path / "s", "camera")
+    s.meta["image_size"] = list(SIZE)
+    s.solve()
+    m = s.result()["mounting"]
+    assert m["yaw"] == 0.0 and m["snapped"] and m["direction"] == 1 and m["consistency"] > 0.7, m
