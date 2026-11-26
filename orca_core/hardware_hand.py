@@ -208,6 +208,8 @@ class OrcaHand(BaseHand):
         self._board_joint_ranges: dict | None = None
         # The hand whose board was asked what it holds this session (not a copy last read).
         self._board_asked_for: str | None = None
+        # Where what is known of the board's store comes from (board_store_source).
+        self._board_store_source: dict | None = None
         self._measured_range_joints: frozenset = frozenset()
         self._hand_id: str | None = None
         self._board_hand_id: str | None = None
@@ -313,6 +315,7 @@ class OrcaHand(BaseHand):
         self._board_store = None
         self._board_joint_ranges = None
         self._board_asked_for = self._hand_id
+        self._board_store_source = {"source": "connect", "copy_from": None}
         if not blob:
             if unread:
                 self._keep_last_board_ranges(folder)
@@ -338,6 +341,8 @@ class OrcaHand(BaseHand):
     def _keep_last_board_ranges(self, folder: str) -> None:
         last = self._last_board_store(folder)
         self._board_joint_ranges = last.joint_ranges if last else None
+        self._board_store_source = {"source": "unreadable",
+                                    "copy_from": self._board_copy_date(folder) if last else None}
         if self._board_joint_ranges:
             logger.info("the joint ranges on this hand's board are taken from the copy of its "
                         "store last read, in %s", folder)
@@ -360,6 +365,7 @@ class OrcaHand(BaseHand):
         """The board now holds ``blob`` (it was just written)."""
         self._board_store = board_store.unpack(blob)
         self._board_joint_ranges = self._board_store.joint_ranges
+        self._board_store_source = {"source": "written", "copy_from": None}
         if self.hand_dir:
             self._write_board_cache(self.hand_dir, blob)
 
@@ -428,6 +434,19 @@ class OrcaHand(BaseHand):
         (``board.bin``) was taken in its place. Never talks to the board."""
         return self._board_store is not None or (
             self._board_asked_for is not None and self._board_asked_for == self._hand_id)
+
+    @property
+    def board_store_source(self) -> dict | None:
+        """Where :attr:`board_joint_ranges` comes from, for saying how sure it is:
+        ``{"source": ..., "copy_from": ...}`` with source ``"connect"`` (the board
+        was read at this connect), ``"written"`` (this session wrote it since),
+        ``"copy"`` (the copy last read, ``board.bin``, from ``copy_from``: the
+        board was not asked) or ``"unreadable"`` (the board's store could not be
+        read at connect; the ranges are the copy's from ``copy_from``, or none
+        without one). ``None`` when nothing is known. Never talks to the board."""
+        if not self.board_store_known:
+            return None
+        return dict(self._board_store_source) if self._board_store_source else None
 
     @property
     def board_joint_ranges(self) -> dict | None:
@@ -661,6 +680,8 @@ class OrcaHand(BaseHand):
             self._board_store = self._last_board_store(folder)
             self._board_joint_ranges = (
                 self._board_store.joint_ranges if self._board_store else None)
+            self._board_store_source = ({"source": "copy", "copy_from": self._board_copy_date(folder)}
+                                        if self._board_store else None)
         self._hand_id = hand_id
         if self._board_hardware_version is None and self._board_store is not None:
             self._board_hardware_version = normalize_hardware_version(
@@ -668,6 +689,15 @@ class OrcaHand(BaseHand):
         self._apply_hardware_version()
         self._use_folder(folder, reload=True)
         return folder
+
+    @staticmethod
+    def _board_copy_date(folder: str) -> str | None:
+        """When the copy of the board's store (``board.bin``) was last written."""
+        try:
+            mtime = os.path.getmtime(os.path.join(folder, hand_store.BOARD_STORE_FILE))
+        except OSError:
+            return None
+        return datetime.fromtimestamp(mtime, timezone.utc).astimezone().isoformat(timespec="seconds")
 
     @staticmethod
     def _last_board_store(folder: str) -> "board_store.BoardStore | None":
@@ -698,6 +728,7 @@ class OrcaHand(BaseHand):
         self._board_store = None
         self._board_joint_ranges = None
         self._board_asked_for = None
+        self._board_store_source = None
         self._joint_ranges, self._joint_ranges_origin = {}, {}
         self._rebuild_config(self.config.hardware_version)
         if not self._explicit_calibration:
@@ -1114,7 +1145,7 @@ class OrcaHand(BaseHand):
         "_hand_id", "_board_hand_id", "_board_store",
         "_board_hardware_version", "_hardware_version_override",
         "_joint_ranges", "_joint_ranges_origin", "_joint_ranges_info",
-        "_measured_range_joints", "_board_joint_ranges", "_board_asked_for",
+        "_measured_range_joints", "_board_joint_ranges", "_board_asked_for", "_board_store_source",
         "_stored_calibration", "_stored_fingerprint", "_derived_for", "_calibration",
         "_calibration_doc_stamp", "_rom_frame", "_wrap_offsets_dict", "_config",
     )
@@ -2531,6 +2562,7 @@ class MockMotorResolutionMixin:
             hand_store.record_contact(folder, hand_id, model=self._model_name())
         self._hand_id, self._board_hand_id = hand_id, None
         self._board_store = self._board_joint_ranges = self._board_asked_for = None
+        self._board_store_source = None
         self._use_folder(str(folder))
 
     def _install_mock_calibration(self) -> None:

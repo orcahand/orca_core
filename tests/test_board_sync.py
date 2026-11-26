@@ -8,6 +8,7 @@ offered (board_calibration_newer), never taken silently.
 import logging
 import os
 import sys
+from datetime import datetime
 
 import pytest
 
@@ -369,6 +370,35 @@ class TestTheBoardsJointRanges:
     def test_a_hand_without_a_board_knows_nothing_of_one(self, model_dir):
         hand = MockOrcaHand(config_path=str(model_dir / "config.yaml"))
         assert not hand.board_store_known and hand.board_joint_ranges is None
+        assert hand.board_store_source is None
+
+    def test_where_what_the_board_held_comes_from_is_said(self, connect, config, model_dir,
+                                                          monkeypatch):
+        """Read at this connect; the copy last read (board.bin, its date) for a hand not asked; a
+        store that could not be read at connect, its ranges the copy's when there is one."""
+        hand = connect(board_blob(config, joint_ranges=BOARD_RANGES))
+        assert hand.board_store_source == {"source": "connect", "copy_from": None}
+        assert connect(None).board_store_source == {"source": "connect", "copy_from": None}, \
+            "a board that said it holds nothing"
+
+        stored = OrcaHand(config_path=str(model_dir / "config.yaml"))
+        stored._use_stored_hand("ser-0000")
+        copy = stored.board_store_source
+        assert copy["source"] == "copy" and stored.board_joint_ranges == BOARD_RANGES
+        cache = hand_store.hand_dir("ser-0000") / "board.bin"
+        assert datetime.fromisoformat(copy["copy_from"]).timestamp() == int(cache.stat().st_mtime)
+
+        monkeypatch.setattr(BoardedHand, "contact",
+                            board_sync.BoardContact(info=INFO, store_unread=True))
+        unread = BoardedHand(config_path=str(model_dir / "config.yaml"))
+        assert unread.connect()[0]
+        assert unread.board_store_source == {"source": "unreadable", "copy_from": copy["copy_from"]}
+        assert unread.board_store_known and unread.board_joint_ranges == BOARD_RANGES, "the copy's"
+
+        cache.unlink()
+        undecodable = connect(b"OHC1" + b"\x00" * 40)
+        assert undecodable.board_store_source == {"source": "unreadable", "copy_from": None}
+        assert undecodable.board_joint_ranges is None
 
     def test_a_mock_hand_drops_what_a_board_held(self, model_dir):
         hand = MockOrcaHand(config_path=str(model_dir / "config.yaml"))
@@ -639,6 +669,7 @@ class TestWritingTheBoard:
         assert sent.joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}
         assert hand.board_joint_ranges["joint_roms"] == {"index_pip": [0.0, 95.0]}, \
             "the hand knows what its board holds now"
+        assert hand.board_store_source == {"source": "written", "copy_from": None}
 
     def test_replace_newer_changes_nothing_when_the_board_is_not_newer(self, connect, config,
                                                                        firmware):
