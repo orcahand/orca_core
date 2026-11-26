@@ -7,7 +7,10 @@ pose by itself (PnP on its tiles, the saved lens and tile poses), and the two ca
 pose from those (A -> B) is compared with the saved calibration's (calibration.yaml):
 
 - rotation_deg: the angle between the observed and the saved B-in-A rotation;
-- translation_mm: the distance between the observed and the saved B-in-A position;
+- translation_mm: the distance between the observed and the saved B-in-A position (the vector,
+  in camera A's frame: translation_delta_mm). Either camera moving shows here: a small turn of
+  camera A swings B's position in A's frame by mm, so it says the cameras moved relative to
+  each other, not which one;
 - reprojection_px: per camera, the RMS (px) between its tiles as found and where the saved
   extrinsics put them when the tower's pose comes from the other camera;
 - per camera, its own PnP RMS (px), the corners it used (a misread corner far off the fit is
@@ -177,6 +180,7 @@ def compare_cameras(sightings: Mapping[str, Sighting], lenses: Mapping[str, Lens
     return {"pair": [a, b],
             "rotation_deg": round(_deg(saved.rotation.T @ observed.rotation), 4),
             "translation_mm": round(float(np.linalg.norm(observed.translation - saved.translation)), 3),
+            "translation_delta_mm": [round(float(v), 3) for v in observed.translation - saved.translation],
             "reprojection_px": {b: round(reprojected(a, b), 3), a: round(reprojected(b, a), 3)},
             "cameras": {c: {"corners": int(seen[c][2].sum()), "dropped": int((~seen[c][2]).sum()),
                             "pnp_px": round(seen[c][1], 3), **dict(sightings[c].detail)} for c in cams}}
@@ -188,9 +192,9 @@ def warnings(numbers: Mapping) -> list[str]:
         return []
     t, out = THRESHOLDS, []
     if numbers["rotation_deg"] > t["check_rotation_deg"]:
-        out.append(f"camera B turned {numbers['rotation_deg']:.2f}° from camera A since the calibration")
+        out.append(f"the cameras turned {numbers['rotation_deg']:.2f}° relative to each other since the calibration")
     if numbers["translation_mm"] > t["check_translation_mm"]:
-        out.append(f"camera B moved {numbers['translation_mm']:.1f} mm from camera A since the calibration")
+        out.append(f"the cameras moved {numbers['translation_mm']:.1f} mm relative to each other since the calibration")
     out += [f"camera {c}'s tiles land {px:.1f} px off" for c, px in numbers["reprojection_px"].items()
             if px > t["check_reprojection_px"]]
     out += [f"camera {c}'s own fit of the tower is {v['pnp_px']:.1f} px: a tile not flat or blurred, or the lens off"

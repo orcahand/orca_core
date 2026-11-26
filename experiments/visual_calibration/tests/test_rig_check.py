@@ -98,6 +98,8 @@ def test_camera_b_moved_by_a_known_amount_is_measured(rig, deg, mm):
     want_deg = float(np.linalg.norm(deg))                       # _rot: a rotation vector, deg
     assert r["rotation_deg"] == pytest.approx(want_deg, abs=2e-3)
     assert r["translation_mm"] == pytest.approx(float(np.linalg.norm(mm)), abs=2e-3)
+    saved_b_in_a = POSES["a"].inverse() @ POSES["b"]                # B's shift, its own frame -> A's frame
+    assert np.allclose(r["translation_delta_mm"], saved_b_in_a.rotation @ np.array(mm, float), atol=2e-3)
     assert r["reprojection_px"]["a"] > 1.0 and r["reprojection_px"]["b"] > 1.0     # the tiles land off
     assert all(v["pnp_px"] < 1e-3 for v in r["cameras"].values())                   # each camera alone is fine
     assert r["thresholds"] == "off" and r["warnings"] == []                         # measured, never warned
@@ -139,6 +141,7 @@ def test_the_thresholds_are_placeholders_and_off(rig, monkeypatch):
     assert rig_check.warnings(numbers) == []
     monkeypatch.setattr(rig_check, "THRESHOLDS_ON", True)       # once the owner sets them
     assert len(rig_check.warnings(numbers)) == 4
+    assert all("relative to each other" in w for w in rig_check.warnings(numbers)[:2])
     numbers["cameras"] = {"a": {"pnp_px": 0.4}, "b": {"pnp_px": 2.5}}
     assert [w for w in rig_check.warnings(numbers) if "own fit" in w] == [
         "camera b's own fit of the tower is 2.5 px: a tile not flat or blurred, or the lens off"]
