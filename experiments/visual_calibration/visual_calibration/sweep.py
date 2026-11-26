@@ -12,7 +12,7 @@ Either failing aborts. At the end the controls are read again.
     PYTHONPATH=. uv run --with opencv-contrib-python-headless --with dynamixel-sdk \\
         python -m visual_calibration.sweep OUT [--step 7.5] [--save-reference]
     ... python -m visual_calibration.sweep --list-cameras     # serials, USB locations, AVFoundation order
-    ... python -m visual_calibration.sweep --assign-cameras   # write them into config.yaml (camera_assign)
+    ... python -m visual_calibration.sweep --assign-cameras   # write them into the rig's rig.yaml (camera_assign)
     ... python -m visual_calibration.sweep --assign-cameras --swap   # after Check cameras found A and B swapped
     ... python -m visual_calibration.sweep --quick            # the per-session check, nothing but the park stop
 

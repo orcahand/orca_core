@@ -106,7 +106,7 @@ tiles; cam A holds the azimuth gauge. calibration.yaml keeps cam A at the top le
 single-camera reader unchanged), the others under `cameras:`. Sweeps grab every enabled
 camera at each stop (`camera_reference_b.yaml` for b); two cameras are told apart by serial
 (`uvc.device.serial`), two that report the same serial also by their USB port (`uvc.device.location`);
-`python -m visual_calibration.sweep --assign-cameras` writes both into config.yaml from ioreg (`--swap`
+`python -m visual_calibration.sweep --assign-cameras` writes both into the rig's rig.yaml from ioreg (`--swap`
 when Check cameras finds A and B swapped; `--list-cameras` only lists). Before a hand
 session `sweep --quick` checks one frame per camera at the park stop: over 1 px, a 5-stop
 rotation session with the lens and tiles held (`Session.create(..., "rotation", hold=True)`).

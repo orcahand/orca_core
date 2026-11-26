@@ -100,6 +100,8 @@ def rig_at(calibrated_at: str = RIG_AT) -> RigConfig:
         if not old:
             raise ValueError(f"no rig calibration {calibrated_at!r} in the history of {rig.calibration_path}")
         shutil.copytree(rig.path, d, dirs_exist_ok=True)
+        if rig.local:                                   # the rig's own values (rig.yaml) with it
+            shutil.copy2(rig.local_path, d / "rig.yaml")
         cal = {**{k: v for k, v in cal.items() if k != "history"}, **{k: v for k, v in old[0].items() if v is not None}}
         (d / "calibration.yaml").write_text(yaml.safe_dump(cal, sort_keys=False))
     return RigConfig.load(path=str(d))

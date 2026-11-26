@@ -9,8 +9,17 @@
 """The camera rig for visual calibration: ``rigs/<version>/<name>/config.yaml``
 (design values and solver settings) in the repo, and the rig's own files
 (``calibration.yaml``: what the solver found; ``turntable_calibration.yaml``)
-in its folder under ORCA_HOME (rig_home). Plan: ``README.md``."""
+in its folder under ORCA_HOME (rig_home). Plan: ``README.md``.
 
+What differs from rig to rig (its cameras' serials, the holes they are bolted in, its board's USB
+serial, a tuned focus or exposure) lives in the rig's folder, not the tracked files: the keys of
+``<rig folder>/rig.yaml`` (but rig_home's own, RIG_FILE_KEYS), nested as in config.yaml
+(turntable.yaml under ``turntable:``), are laid over them at load (`RigConfig.local`). Every key must be one of the
+tracked files' (LOCAL_NEW_KEYS excepted), of the same kind, and the result must validate;
+`RigConfig.save_local` merges new values in. Without a rig id, the rig is the one this computer
+has a rig.yaml for (rig_home.local_rig_id), else the one turntable.yaml pins."""
+
+import copy
 import logging
 import math
 import os
@@ -29,6 +38,9 @@ ANGLE_TOLERANCE_DEG = 1e-6
 CALIBRATION_FILE = "calibration.yaml"
 TURNTABLE_CALIBRATION_FILE = "turntable_calibration.yaml"
 DEFAULT_RECALIBRATE_DAYS = 3.5  # twice a week, unless config.yaml says otherwise
+LOCAL_FILE = rig_home.RIG_FILE  # <rig folder>/rig.yaml: its keys are laid over config.yaml ...
+RIG_FILE_KEYS = rig_home.RIG_FILE_KEYS   # ... but these, rig_home's record of the board
+LOCAL_NEW_KEYS = (("cameras", "*", "uvc", "device", "location"),)   # set by a rig, left out of config.yaml
 HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only": "abort"}   # config.yaml `hand_study`
 MASK_ONLY_MODES = ("abort", "warn")
 _warned_left: set = set()
@@ -36,6 +48,17 @@ _warned_left: set = set()
 
 class RigConfigError(ValueError):
     pass
+
+
+def _home_of(tracked: dict, rig_id: str | None) -> str | None:
+    """The rig's folder: `rig_id`'s; else the one rig this computer has a rig.yaml for; else the
+    rig of the board turntable.yaml pins. None: no id."""
+    try:
+        rid = rig_id or rig_home.local_rig_id() or \
+            rig_home.rig_id(((tracked.get("turntable") or {}).get("board") or {}).get("usb_serial"))
+        return str(rig_home.rig_dir(rid))
+    except rig_home.RigIdError:
+        return None
 
 
 def rigs_dir() -> str:
@@ -67,6 +90,81 @@ def _search_entries(node: dict, where: str):
         if not isinstance(child, dict):
             raise RigConfigError(f"{where}.{key}: expected {{bound, sigma}}")
         yield from _search_entries(child, f"{where}.{key}")
+
+
+def _kind_of(value) -> str:
+    return ("mapping" if isinstance(value, dict) else "list" if isinstance(value, list) else
+            "true/false" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else
+            "text" if isinstance(value, str) else "null" if value is None else type(value).__name__)
+
+
+def _new_key(keys: tuple) -> bool:
+    return any(len(keys) == len(n) and all(a in ("*", b) for a, b in zip(n, keys)) for n in LOCAL_NEW_KEYS)
+
+
+def check_local(tracked: dict, local, where: str, keys: tuple = ()) -> None:
+    """RigConfigError unless every key of `local` is one of `tracked` (LOCAL_NEW_KEYS excepted) with
+    a value of its kind (a number for a number, any plain value for a null)."""
+    if not isinstance(local, dict):
+        raise RigConfigError(f"{where}: {'.'.join(keys) or 'the file'} must be a mapping, not {_kind_of(local)}")
+    for k, v in local.items():
+        at = (*keys, str(k))
+        name = ".".join(at)
+        if k not in tracked:
+            if not _new_key(at):
+                raise RigConfigError(f"{where}: {name} is not in the rig's config.yaml / turntable.yaml (a typo?)")
+            if isinstance(v, (dict, list)):
+                raise RigConfigError(f"{where}: {name} must be a plain value")
+            continue
+        t, want = tracked[k], _kind_of(tracked[k])
+        if isinstance(t, dict):
+            check_local(t, v, where, at)
+        elif t is None:
+            if isinstance(v, (dict, list)):
+                raise RigConfigError(f"{where}: {name} must be a plain value, not {_kind_of(v)}")
+        elif _kind_of(v) != want:
+            raise RigConfigError(f"{where}: {name} is {_kind_of(v)} ({v!r}); config.yaml has {want} ({t!r})")
+
+
+def merged(base: dict, over: dict) -> dict:
+    """`base` with `over` laid on it: mappings merged key by key, any other value replaced."""
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = merged(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def flat(d: dict, keys: tuple = ()) -> dict[str, object]:
+    """Every leaf of `d` by its dotted key."""
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict) and v:
+            out.update(flat(v, (*keys, str(k))))
+        else:
+            out[".".join((*keys, str(k)))] = v
+    return out
+
+
+def read_local(home: str | None) -> dict:
+    """The rig's own values: its rig.yaml but rig_home's keys ({} without the file)."""
+    if not home:
+        return {}
+    doc = read_yaml(os.path.join(home, LOCAL_FILE)) or {}
+    if not isinstance(doc, dict):
+        raise RigConfigError(f"{os.path.join(home, LOCAL_FILE)}: not a mapping")
+    return {k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}
+
+
+def _read_tracked(path: str) -> dict:
+    """config.yaml, with turntable.yaml under `turntable:` unless config.yaml has it."""
+    raw = read_yaml(os.path.join(path, "config.yaml"))
+    if not raw:
+        raise RigConfigError(f"{path}/config.yaml is missing or empty")
+    if "turntable" not in raw:
+        raw["turntable"] = read_yaml(os.path.join(path, "turntable.yaml"))
+        if not raw["turntable"]:
+            raise RigConfigError(f"{path}/turntable.yaml is missing or empty")
+    return raw
 
 
 @dataclass(frozen=True)
@@ -116,6 +214,9 @@ class RigConfig:
     stops: Stops
     raw: dict = field(repr=False)
     home: str | None = None         # the rig's own files (rig_home); None: the rig's id is not known
+    local: dict = field(default_factory=dict, repr=False)   # rig.yaml's values in force (in raw)
+    tracked: dict = field(default_factory=dict, repr=False)  # config.yaml (+ turntable.yaml) as in the repo
+    loaded: dict = field(default_factory=dict, repr=False)   # how it was loaded: reload()
 
     @property
     def version(self) -> str:
@@ -185,13 +286,51 @@ class RigConfig:
         """The rig's config from the repo, its own files from its folder under ORCA_HOME: that of
         `rig_id`, else of the board turntable.yaml pins. A rig loaded from a folder of its own
         (`path`: a copy for a test, or of a past calibration) keeps its files there."""
-        # An explicit path is a self-contained rig folder: its calibration files are read and written
-        # there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
+        # An explicit path is a self-contained rig folder: its calibration files (and rig.yaml) are
+        # read and written there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
+        loaded = {"name": name, "version": version, "path": path, "rig_id": rig_id}
         home = path
         path = path or get_rig_path(name, version)
-        raw = read_yaml(os.path.join(path, "config.yaml"))
-        if not raw:
-            raise RigConfigError(f"{path}/config.yaml is missing or empty")
+        tracked = _read_tracked(path)
+        home = home or _home_of(tracked, rig_id)
+        local = read_local(home)
+        where = os.path.join(home or "", LOCAL_FILE)
+        check_local(tracked, local, where)
+        try:
+            config = cls._from_raw(path, merged(tracked, local))
+        except RigConfigError as e:
+            raise RigConfigError(f"{e} (with {where})" if local else str(e)) from e
+        config.home, config.local, config.tracked, config.loaded = home, local, copy.deepcopy(tracked), loaded
+        return config
+
+    def reload(self) -> "RigConfig":
+        """The rig loaded again as it was (its files read again)."""
+        return RigConfig.load(**self.loaded) if self.loaded else RigConfig.load(path=self.path)
+
+    @property
+    def local_path(self) -> str | None:
+        """The rig's rig.yaml (its own values), None without a rig folder."""
+        return os.path.join(self.home, LOCAL_FILE) if self.home else None
+
+    def save_local(self, values: dict) -> str:
+        """Merge `values` (nested as in config.yaml, turntable.yaml under `turntable:`) into this rig's
+        rig.yaml, checked (check_local) and validated as the rig would load; rig_home's keys
+        kept. Returns the file. RigConfigError without a rig id or for a value that does not fit."""
+        path = self.own_file(LOCAL_FILE)
+        doc = read_yaml(path) or {}
+        local = merged({k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}, values)
+        tracked = _read_tracked(self.path)
+        check_local(tracked, local, path)
+        try:
+            type(self)._from_raw(self.path, merged(tracked, local))
+        except RigConfigError as e:
+            raise RigConfigError(f"{path}: {e}: nothing written") from e
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_yaml_atomic(path, {**{k: v for k, v in doc.items() if k in RIG_FILE_KEYS}, **local})
+        return path
+
+    @classmethod
+    def _from_raw(cls, path: str, raw: dict) -> "RigConfig":
         if raw.get("cameras") and "camera" not in raw:
             raw["camera"] = raw["cameras"][DEFAULT_CAMERA]       # what single-camera readers use
         tower = raw.get("tower", DEFAULT_TOWER)
@@ -200,10 +339,6 @@ class RigConfig:
             if seats is None:
                 raise RigConfigError(f"{path}/config.yaml: tower {tower!r} is not under towers:")
             raw["calibration_object"] = {**raw["calibration_object"], **seats}
-        if "turntable" not in raw:
-            raw["turntable"] = read_yaml(os.path.join(path, "turntable.yaml"))
-            if not raw["turntable"]:
-                raise RigConfigError(f"{path}/turntable.yaml is missing or empty")
         try:
             table = raw["turntable"]
             arm, fin = table["hard_stop"]["arm"], table["hard_stop"]["fin"]
@@ -214,14 +349,7 @@ class RigConfig:
         except (KeyError, TypeError) as exc:
             raise RigConfigError(f"{path}/config.yaml: missing or malformed {exc}") from exc
         config.validate()
-        config.home = home or config._home(rig_id)
         return config
-
-    def _home(self, rig_id: str | None) -> str | None:
-        try:
-            return str(rig_home.rig_dir(rig_id or rig_home.rig_id((self.raw["turntable"].get("board") or {}).get("usb_serial"))))
-        except rig_home.RigIdError:
-            return None
 
     def validate(self) -> None:
         self.hard_stop.validate()

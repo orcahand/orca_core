@@ -1,7 +1,9 @@
 """Where a camera rig keeps its own files on this computer::
 
     <ORCA_HOME>/rigs/<rig id>/              (default ~/.orca, orca_core.hand_store.orca_home)
-      rig.yaml                          the board's USB serial, for a board with a rig ID
+      rig.yaml                          the board's USB serial, for a board with a rig ID (id,
+                                        usb_serial); every other key: this rig's own values over
+                                        config.yaml (rig_config)
       calibration.yaml                  the solver's lens, camera, axis and tower (steps 1a, 1b)
       turntable_calibration.yaml        the motor calibration
       sessions/<id>/                    the photo sessions of the rig steps (orca-ui)
@@ -9,7 +11,7 @@
 
 The rig id is the rig board's identity serial when that is a rig ID (``rig-...``), else the
 board's USB serial. The rig's static config (``config.yaml``, ``turntable.yaml``) stays in
-the repo (rig_config).
+the repo (rig_config); what is this rig's own lies over it from its rig.yaml.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from orca_core.utils.utils import read_yaml, write_yaml_atomic
 
 RIGS_DIR = "rigs"
 RIG_FILE = "rig.yaml"
+RIG_FILE_KEYS = ("id", "usb_serial")    # rig.yaml's record of the board; its other keys are rig_config's
 _ID_RE = re.compile(r"^[0-9A-Za-z._-]{1,128}$")
 
 
@@ -52,9 +55,22 @@ def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
     if not usb_serial:
         raise RigIdError("the rig has no id: pin its board's usb_serial in turntable.yaml, or connect the rig")
     for path in sorted(rigs_root().glob(f"*/{RIG_FILE}")):
-        if (read_yaml(path) or {}).get("usb_serial") == usb_serial:
+        if usb_serial in board_serials(read_yaml(path) or {}):
             return path.parent.name
     return str(usb_serial)
+
+
+def board_serials(doc: dict) -> set:
+    """The rig board's USB serials a rig.yaml names: its own, and its turntable.board's."""
+    over = (((doc.get("turntable") or {}).get("board") or {}) if isinstance(doc.get("turntable"), dict) else {}).get("usb_serial")
+    return {s for s in (doc.get("usb_serial"), over) if s}
+
+
+def local_rig_id() -> str | None:
+    """The rig this computer has a rig.yaml for, when it has exactly one (None: none, or several:
+    then the rig is named, or found from the board turntable.yaml pins)."""
+    found = [p.parent.name for p in sorted(rigs_root().glob(f"*/{RIG_FILE}"))]
+    return found[0] if len(found) == 1 else None
 
 
 def remember(usb_serial: str | None, identity: str | None) -> str:
@@ -63,7 +79,8 @@ def remember(usb_serial: str | None, identity: str | None) -> str:
     rid = rig_id(usb_serial, identity)
     if is_rig_identity(identity) and usb_serial:
         path = rig_dir(rid) / RIG_FILE
-        if (read_yaml(path) or {}).get("usb_serial") != usb_serial:
+        doc = read_yaml(path) or {}
+        if doc.get("usb_serial") != usb_serial:
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_yaml_atomic(path, {"id": rid, "usb_serial": usb_serial})
+            write_yaml_atomic(path, {**doc, "id": rid, "usb_serial": usb_serial})     # its other keys kept
     return rid

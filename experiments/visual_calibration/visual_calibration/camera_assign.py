@@ -1,5 +1,5 @@
-"""Which USB camera is which rig camera, written into config.yaml so nobody edits it by hand
-(``python -m visual_calibration.sweep --assign-cameras``).
+"""Which USB camera is which rig camera, written into the rig's own rig.yaml so nobody edits it by
+hand (``python -m visual_calibration.sweep --assign-cameras``).
 
 The plugged-in USB cameras come from the IORegistry (ioreg) and AVFoundation's list
 (system_profiler); nothing is opened. Each rig camera gets its USB vendor, product and serial in
@@ -8,25 +8,19 @@ serial (rig_cameras.match_cameras). Which camera is A and which B cannot be know
 assignment is a guess until orca-ui's "Check cameras" (with the tower on the plate) proves each
 camera's height matches its mount, or refuses it; ``--swap`` then trades the two.
 
-The camera identity lives only in the checkout's ``rigs/<version>/camera-rig/config.yaml``
-(rig_config has no per-rig layer), so this edits that tracked file in place, comments kept.
+The camera identity is this rig's, not the design's: it goes into the rig's own
+``rig.yaml`` (rig_config.RigConfig.save_local), the tracked config.yaml untouched.
 """
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping
-from pathlib import Path
-
-import yaml
-from orca_core.utils.utils import write_text_atomic
 
 from visual_calibration.uvc import SPEEDS, usb_devices
 
 VIDEO_CLASS = 14            # USB interface class of a UVC camera
 TUNED_FOR = {"vendor": 0x046D, "product": 0x085E, "name": "Logitech BRIO"}   # config.yaml's resolution and controls
-NOTE = "set by sweep --assign-cameras; Check cameras proves it"
 SWAP = "python -m visual_calibration.sweep --assign-cameras --swap"
 
 
@@ -115,84 +109,39 @@ def plan(cameras: list[dict], names: list[str], picks: list[int] | None = None) 
     return out
 
 
-def _flow(device: Mapping) -> str:
-    parts = [f"vendor: {int(device['vendor'])}", f"product: {int(device['product'])}",
-             f"serial: {json.dumps(device['serial']) if device.get('serial') is not None else 'null'}"]
-    if device.get("location") is not None:
-        parts.append(f"location: 0x{int(device['location']):08x}")
-    return "{" + ", ".join(parts) + "}"
+def write_devices(rig, devices: Mapping[str, Mapping]) -> str:
+    """Each camera's cameras.<c>.uvc.device into the rig's rig.yaml (a location only where one is
+    needed, else none). Returns the file."""
+    from visual_calibration.rig_config import RigConfigError
+    keys = ("vendor", "product", "serial", "location")
+    try:
+        return rig.save_local({"cameras": {c: {"uvc": {"device": {k: d.get(k) for k in keys}}}
+                                           for c, d in devices.items()}})
+    except RigConfigError as e:
+        raise AssignError(f"nothing written: {e}") from e
 
 
-def _child(node, key: str, where: str):
-    if isinstance(node, yaml.MappingNode):
-        for k, v in node.value:
-            if k.value == key:
-                return k, v
-    raise AssignError(f"config.yaml has no {where}")
-
-
-def write_devices(config: Path, devices: Mapping[str, Mapping], note: str = NOTE) -> str:
-    """Replace each camera's cameras.<c>.uvc.device in config.yaml, everything else (comments
-    too) as it was. Returns the new text."""
-    text = Path(config).read_text()
-    root = yaml.compose(text)
-    spans = []
-    for c in devices:
-        _, cams = _child(root, "cameras", "cameras:")
-        _, cam = _child(cams, c, f"cameras.{c}")
-        _, uvc = _child(cam, "uvc", f"cameras.{c}.uvc")
-        key, node = _child(uvc, "device", f"cameras.{c}.uvc.device")
-        if node.flow_style:
-            start, end = node.start_mark.index, node.end_mark.index
-            new = _flow(devices[c])
-        else:                                   # a block mapping: from after the key to its last line
-            start, end = key.end_mark.index, len(text[:node.end_mark.index].rstrip())
-            new = ": " + _flow(devices[c])
-        eol = text.find("\n", end)
-        eol = len(text) if eol < 0 else eol
-        rest = text[end:eol]
-        tail = re.match(r"\s*(#.*)?$", rest)
-        if tail:
-            end, new = eol, new + f"   # {note}"
-        spans.append((start, end, new))
-    for start, end, new in sorted(spans, reverse=True):
-        text = text[:start] + new + text[end:]
-    loaded = yaml.safe_load(text)
-    for c, d in devices.items():
-        got = loaded["cameras"][c]["uvc"]["device"]
-        if {k: got.get(k) for k in ("vendor", "product", "serial", "location")} != \
-                {k: d.get(k) for k in ("vendor", "product", "serial", "location")}:
-            raise AssignError(f"cameras.{c}.uvc.device would read back as {got}, not {dict(d)}: nothing written")
-    write_text_atomic(config, text)
-    return text
-
-
-def configured(config: Path, names: list[str]) -> dict[str, dict]:
-    raw = yaml.safe_load(Path(config).read_text()) or {}
-    return {c: dict(((raw.get("cameras") or {}).get(c) or {}).get("uvc", {}).get("device") or {}) for c in names}
-
-
-def swap(config: Path, names: list[str]) -> dict[str, dict]:
+def swap(rig, names: list[str]) -> dict[str, dict]:
     """Trade the two cameras' USB identities (after Check cameras found them swapped)."""
     if len(names) != 2:
         raise AssignError(f"--swap trades two cameras, the rig has {len(names)} enabled ({', '.join(names)})")
-    have = configured(config, names)
-    if any(have[c].get("vendor") is None for c in names):
-        raise AssignError("a camera has no uvc.device yet: run --assign-cameras first")
+    have = {c: dict((rig.cameras[c].get("uvc") or {}).get("device") or {}) for c in names}
+    if any(have[c].get("vendor") is None or (have[c].get("serial") is None and have[c].get("location") is None)
+           for c in names):
+        raise AssignError("a camera has no uvc.device serial yet: run --assign-cameras first")
     a, b = names
     devices = {a: have[b], b: have[a]}
-    write_devices(config, devices, NOTE + " (swapped)")
+    write_devices(rig, devices)
     return devices
 
 
 def assign(rig, picks: list[int] | None = None, do_swap: bool = False, run: Callable = subprocess.run,
            cameras: list[dict] | None = None) -> list[str]:
-    """Assign (or swap) the rig's enabled cameras in its config.yaml; the lines to print."""
-    config = Path(rig.path) / "config.yaml"
+    """Assign (or swap) the rig's enabled cameras in its rig.yaml; the lines to print."""
     names = list(rig.active_cameras)
     if do_swap:
-        devices = swap(config, names)
-        lines = [f"Swapped in {config}:"]
+        devices = swap(rig, names)
+        lines = [f"Swapped in {rig.local_path}:"]
     else:
         cameras = usb_cameras(run) if cameras is None else cameras
         lines = ["USB cameras (ioreg; nothing opened):"]
@@ -201,8 +150,7 @@ def assign(rig, picks: list[int] | None = None, do_swap: bool = False, run: Call
             devices = plan(cameras, names, picks)
         except AssignError as e:
             raise AssignError("\n".join([*lines, f"Nothing written: {e}"])) from None
-        write_devices(config, devices)
-        lines.append(f"Wrote {config}:")
+        lines.append(f"Wrote {write_devices(rig, devices)}:")
         models = untuned(devices)
         if models:
             lines[:0] = ["", "!" * 72, f"WARNING: {untuned_message(models)}.", "!" * 72, ""]
@@ -216,5 +164,6 @@ def assign(rig, picks: list[int] | None = None, do_swap: bool = False, run: Call
                  "Setup › Visual calibration, with the tower on the plate, \"Check cameras\" proves it (each "
                  "camera's height must match its mount) or refuses with \"cameras swapped?\". Then run")
     lines.append(f"  {SWAP}")
-    lines.append("and Check cameras again. This edits the checkout's config.yaml (a tracked file).")
+    lines.append("and Check cameras again. This writes the rig's own rig.yaml; the checkout's config.yaml is "
+                 "left as it is.")
     return lines

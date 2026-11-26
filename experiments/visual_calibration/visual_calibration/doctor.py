@@ -332,6 +332,23 @@ def check_rosetta(p: Probe) -> dict:
                          "flash a board", "softwareupdate --install-rosetta --agree-to-license")
 
 
+def check_rig_local(p: Probe) -> dict:
+    """The rig's own values (its rig.yaml) over the checkout's config.yaml / turntable.yaml."""
+    from visual_calibration.rig_config import RigConfigError, flat
+    try:
+        rig = p.rig_config()
+    except RigConfigError as e:
+        return _result(ERROR, f"the rig config does not load: {e}", "fix or remove the value it names")
+    if rig.home is None:
+        return _result(WARN, "the rig has no id (no board pinned, no rig folder on this computer): its own values "
+                             "cannot be read", "connect the rig in orca-ui once, or pin board.usb_serial")
+    if not rig.local:
+        return _result(OK, f"no values of this rig's own ({rig.local_path} has none): the checkout's config as it is")
+    was = flat(rig.tracked)
+    said = "; ".join(f"{k} {v!r} (config {was.get(k)!r})" for k, v in flat(rig.local).items())
+    return _result(OK, f"{rig.local_path}: {said}")
+
+
 def check_usb_cameras(p: Probe) -> dict:
     cams = p.cameras()
     from visual_calibration.camera_assign import describe
@@ -475,6 +492,7 @@ CHECKS: dict[str, Callable[[Probe], dict]] = {
     "orca_ui": check_orca_ui,
     "firmware": check_firmware,
     "rosetta": check_rosetta,
+    "rig_local": check_rig_local,
     "usb_cameras": check_usb_cameras,
     "camera_identity": check_camera_identity,
     "camera_addresses": check_camera_addresses,

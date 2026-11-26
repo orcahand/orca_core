@@ -168,11 +168,7 @@ class RigCameras:
     def __init__(self, rig, open_camera: Callable | None = None, uvcc: Callable | None = None,
                  devices: Callable[[], list[dict]] | None = None, av_devices: Callable[[], list[dict]] | None = None,
                  mock: bool = False):
-        if callable(rig):
-            self._load = rig
-        else:
-            from visual_calibration.rig_config import RigConfig
-            self._load = lambda path=rig.path: RigConfig.load(path=path)
+        self._load = rig if callable(rig) else rig.reload
         self.rig = None
         self.mock = mock
         self._open_camera = open_camera or (MockCamera if mock else _shared)

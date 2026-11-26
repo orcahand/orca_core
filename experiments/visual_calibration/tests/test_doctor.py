@@ -298,3 +298,14 @@ def test_the_cli_prints_json_and_exits_by_the_worst_status(mac, monkeypatch, cap
     monkeypatch.setattr(doctor, "Probe", lambda: bare)
     assert doctor.main(["usb_cameras"]) == 1
     assert "[error] usb_cameras: no USB camera" in capsys.readouterr().out
+
+
+def test_the_doctor_shows_the_rig_s_own_values(mac):
+    """What lies over the checkout's config, from the rig's rig.yaml, each beside the config's value."""
+    assert by_name(doctor.run(["rig_local"], probe=probe(mac)))["rig_local"]["status"] == "ok"
+    (mac.rig / "rig.yaml").write_text(yaml.safe_dump({"cameras": {"a": {"mount": {"distance": 270.0}}}}))
+    r = by_name(doctor.run(["rig_local"], probe=probe(mac)))["rig_local"]
+    assert r["status"] == "ok" and r["detail"] == f"{mac.rig / 'rig.yaml'}: cameras.a.mount.distance 270.0 (config 200.0)"
+    (mac.rig / "rig.yaml").write_text(yaml.safe_dump({"cameras": {"a": {"mount": {"distanse": 270.0}}}}))
+    r = by_name(doctor.run(["rig_local", "camera_identity"], probe=probe(mac)))
+    assert r["rig_local"]["status"] == "error" and "cameras.a.mount.distanse is not in" in r["rig_local"]["detail"]

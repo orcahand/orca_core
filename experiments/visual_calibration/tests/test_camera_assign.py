@@ -1,6 +1,6 @@
 """Telling the rig's cameras apart from USB alone, on fake ioreg and system_profiler output: two
 cameras of one model that report the same serial are known by their port; --assign-cameras
-writes what it found into config.yaml (comments kept) and --swap trades A and B."""
+writes what it found into the rig's own rig.yaml (config.yaml untouched) and --swap trades A and B."""
 import json
 import shutil
 import subprocess
@@ -122,18 +122,21 @@ def test_device_speed_wins_over_usbspeed():
     assert devs[-1]["speed"] == 3                                          # not USBSpeed 3 = high speed
 
 
+def local_devices(rig) -> dict:
+    return {c: yaml.safe_load(Path(rig.local_path).read_text())["cameras"][c]["uvc"]["device"] for c in "ab"}
+
+
 def test_identical_serials_are_assigned_by_port_and_found_by_it(rig):
     run = fake_run([*TWINS, OH_BOARD])
     config = Path(rig.path) / "config.yaml"
     before = config.read_text()
     lines = ca.assign(rig, run=run)
-    text = config.read_text()
-    devices = {c: yaml.safe_load(text)["cameras"][c]["uvc"]["device"] for c in "ab"}
+    devices = local_devices(rig)
     assert devices == {"a": {"vendor": TWIN_VID, "product": TWIN_PID, "serial": TWIN_SERIAL, "location": TWIN1},
                        "b": {"vendor": TWIN_VID, "product": TWIN_PID, "serial": TWIN_SERIAL, "location": TWIN2}}
-    assert "location: 0x01110000" in text and ca.NOTE in text
-    changed = [(x, y) for x, y in zip(before.splitlines(), text.splitlines()) if x != y]
-    assert len(changed) == 2 and len(before.splitlines()) == len(text.splitlines())   # only the two device lines
+    assert config.read_text() == before                                     # the tracked file is left alone
+    assert {c: RigConfig.load(path=rig.path).cameras[c]["uvc"]["device"] for c in "ab"} == devices
+    assert any(l == f"Wrote {rig.local_path}:" for l in lines)
     assert any("same serial" in l for l in lines) and any(ca.SWAP in l for l in lines)
     assert any(l.startswith("WARNING: config.yaml is tuned for Logitech BRIO; these cameras (0c45:6361) are "
                             "untested") for l in lines)                                  # warned, still written
@@ -150,8 +153,7 @@ def test_identical_serials_are_assigned_by_port_and_found_by_it(rig):
     assert calls[-1][-3:] == ["--address", "5", "export"]               # the blink dims camera b's own unit
 
     assert ca.assign(RigConfig.load(path=rig.path), do_swap=True, run=run)[0].startswith("Swapped")
-    swapped = {c: yaml.safe_load(config.read_text())["cameras"][c]["uvc"]["device"] for c in "ab"}
-    assert swapped == {"a": devices["b"], "b": devices["a"]}
+    assert local_devices(rig) == {"a": devices["b"], "b": devices["a"]}
 
 
 def test_identical_serials_without_a_location_are_refused():
@@ -184,9 +186,9 @@ def test_more_cameras_than_the_rig_are_picked_by_number(rig):
         ca.assign(rig, run=run)
     lines = ca.assign(rig, [3, 2], run=run)
     assert any("(0c45:6361) are untested" in l for l in lines)                   # camera b is not a BRIO
-    raw = yaml.safe_load((Path(rig.path) / "config.yaml").read_text())
-    assert raw["cameras"]["a"]["uvc"]["device"] == {"vendor": BRIO_VID, "product": BRIO_PID, "serial": "ser-0001"}
-    assert raw["cameras"]["b"]["uvc"]["device"]["location"] == TWIN2           # its twin is still plugged in
+    devices = local_devices(rig)
+    assert devices["a"] == {"vendor": BRIO_VID, "product": BRIO_PID, "serial": "ser-0001", "location": None}
+    assert devices["b"]["location"] == TWIN2                                   # its twin is still plugged in
     with pytest.raises(ca.AssignError, match="one listed camera per rig camera"):
         ca.assign(rig, [1], run=run)
     with pytest.raises(ca.AssignError, match="no camera 4"):
@@ -194,11 +196,9 @@ def test_more_cameras_than_the_rig_are_picked_by_number(rig):
 
 
 def test_no_cameras_writes_nothing(rig):
-    config = Path(rig.path) / "config.yaml"
-    before = config.read_text()
     with pytest.raises(ca.AssignError, match="(?s)none.*0 USB camera"):
         ca.assign(rig, run=fake_run([OH_BOARD]))
-    assert config.read_text() == before
+    assert not Path(rig.local_path).exists()
 
 
 def test_the_assigned_cameras_pass_the_preflights_lookup(rig):
@@ -210,15 +210,3 @@ def test_the_assigned_cameras_pass_the_preflights_lookup(rig):
     cams = RigCameras(rig, open_camera=lambda i, size: None, uvcc=lambda uvc: None,
                       devices=lambda: usb_devices(run), av_devices=lambda: avfoundation_devices(run))
     assert cams.resolve() == {"a": 0, "b": 1}
-
-
-def test_a_block_style_device_is_rewritten_in_place(tmp_path):
-    config = tmp_path / "config.yaml"
-    config.write_text("cameras:\n  a:\n    uvc:\n      device:\n        vendor: 1133\n        product: 2142\n"
-                      "      gain: 0   # kept\n  b:\n    uvc:\n      device: {vendor: 1, product: 2}  # old\n")
-    devices = {"a": {"vendor": 3141, "product": 25441, "serial": "007", "location": TWIN1},
-               "b": {"vendor": 3141, "product": 25441, "serial": None, "location": TWIN2}}
-    ca.write_devices(config, devices)
-    raw = yaml.safe_load(config.read_text())
-    assert raw["cameras"]["a"]["uvc"] == {"device": devices["a"], "gain": 0} and raw["cameras"]["b"]["uvc"]["device"] == devices["b"]
-    assert "# kept" in config.read_text() and "# old" not in config.read_text()
