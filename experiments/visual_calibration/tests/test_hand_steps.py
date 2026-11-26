@@ -1,12 +1,12 @@
 """The hand steps after a measurement, each on its own: whether a run succeeded, which ranges may go
-onto the board, the camera check after the write."""
+onto the board, the camera check after the write, and the board write from the command line."""
 import json
 
 import pytest
 from orca_core import hand_store
 from orca_core.utils.utils import read_yaml
 
-from hand_study import night, night_check, paths, quick, run_hand
+from hand_study import night, night_check, paths, quick, run_hand, write_board
 from visual_calibration.rig_config import RigConfig
 
 HAND = "ser-0001"
@@ -175,6 +175,31 @@ def test_a_check_of_a_hand_with_no_successful_measurement_is_refused(monkeypatch
     other = paths.new_run(RigConfig.load(), "ser-0002", protocol=run_hand.MEASURE)
     with pytest.raises(SystemExit, match="is not a measurement of ser-0001"):
         run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=other)
+
+
+def test_the_board_write_runs_on_its_own_through_the_console(monkeypatch):
+    calls, ops = [], iter([{"kind": "board_write", "state": "running"},
+                           {"kind": "board_write", "state": "done", "result": {
+                               "written": True, "confirmed": True, "sequence": 5, "newer_on_board": None,
+                               "board": {"sequence": 5, "ranges": ["index_mcp", "wrist"]}}}])
+
+    def call(path, body=None, timeout=120.0):
+        calls.append((path, body))
+        return {} if body is not None else {"operation": next(ops)}
+    monkeypatch.setattr(write_board, "call", call)
+    op = write_board.write(replace_newer=True, poll_s=0)
+    assert calls[0] == ("/operation/board_write/start", {"params": {"replace_newer": True}})
+    assert write_board.summary(op) == (True, "written and read back: calibration 5, ranges of 2 joints")
+    refused = {"state": "done", "result": {"written": False, "reason": "the joint ranges on the board were measured "
+                                           "later", "newer_on_board": "2026-11-27T10:00:00+00:00"}}
+    ok, line = write_board.summary(refused)
+    assert not ok and line.endswith("(--replace-newer replaces them)")
+    differs = {"state": "done", "result": {"written": True, "confirmed": False, "sequence": 5,
+                                           "board": {"sequence": 4, "ranges": []}}}
+    assert write_board.summary(differs) == (False, "WRITTEN, BUT THE READ-BACK DIFFERS: the board holds calibration 4 "
+                                                   "(wrote 5) and ranges of no joint")
+    assert write_board.summary({"state": "error", "error": "the hand disconnected"}) == (
+        False, "the board write ended error: the hand disconnected")
 
 
 def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
