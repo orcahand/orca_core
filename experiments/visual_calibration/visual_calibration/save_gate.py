@@ -66,11 +66,12 @@ def gate(result: Mapping | None, step: str) -> dict:
     elif fit > FIT_WARN_PX:
         out["warnings"].append(f"the fit is {fit:.2f} px ({FIT_WARN_PX:g}-{FIT_BLOCK_PX:g} px: usable, not good)")
     if step == "rotation":
+        solved = precision(result)
         out["precision"] = {c: {k: (round(v, 4) if math.isfinite(v) else None) for k, v in p.items()}
-                            for c, p in precision(result).items()}
-        if not out["precision"]:
+                            for c, p in solved.items()}
+        if not solved:
             out["blocks"].append("the solve reports no camera precision")
-        for c, p in precision(result).items():
+        for c, p in solved.items():
             if p["mm"] > PRECISION_MM or p["deg"] > PRECISION_DEG:
                 out["blocks"].append(
                     f"camera {c} is solved to ±{p['mm']:.2f} mm / ±{p['deg']:.2f}° (needs ±{PRECISION_MM:g} mm and "

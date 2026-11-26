@@ -69,3 +69,11 @@ def test_a_camera_far_from_its_mount_is_told_to_set_it_in_rig_yaml_the_same_ever
     w = next(w for w in solve_warnings(RigConfig.load(), "rotation", {"camera_far": far}, [])
              if w["code"] == "camera_far_from_config")
     assert w["message"].lower().startswith(what.lower()) and w["fix"].lower() == f"{fix}."
+
+
+def test_the_gate_reads_the_solve_s_precision_once(monkeypatch):
+    from visual_calibration import save_gate
+    calls = []
+    real = save_gate.precision
+    monkeypatch.setattr(save_gate, "precision", lambda r: calls.append(1) or real(r))
+    assert gate(rotation(), "rotation")["verdict"] == "ok" and len(calls) == 1
