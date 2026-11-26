@@ -251,6 +251,9 @@ def test_a_camera_far_from_its_mount_is_solved_with_a_warning_when_the_fit_is_go
     assert said and said[0]["severity"] == "warning" and said[0]["values"]["camera"] == "a"
     near = {**far, "position": (cam.translation + [3.0, -2.0, 4.0]).tolist()}
     assert calibrate_rig(obj, photos, SIZE, camera_prior=near).camera_far == {}
+    turned = _rz(np.array([12.0]))[0] @ cam.translation             # off in azimuth (the mounting snaps): over the gauge
+    with pytest.raises(ValueError, match="from where the rig config puts it.*about the axis from its mount"):
+        calibrate_rig(obj, photos, SIZE, camera_prior={**far, "position": turned.tolist()})
     _, noisy, *_ = synthetic(np.random.default_rng(8), noise_px=3.0)
     with pytest.raises(ValueError, match="from where the rig config puts it.*the fit is .* px, over 1.6 px"):
         calibrate_rig(obj, noisy, SIZE, camera_prior=far)

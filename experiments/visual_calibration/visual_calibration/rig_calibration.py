@@ -439,7 +439,12 @@ def calibrate_rig(obj: CalibrationObject, photos: Sequence[Photo], size: tuple[i
     err = np.linalg.norm(pixels(x) - uv, axis=1)
     # The gauge: turn everything about the axis so the gauge camera is at its CAD azimuth.
     yb = float(_as1(tw.get("yaw", DEFAULT_SEARCH["tower"]["yaw"])["bound"])[0])
-    alpha = float(np.clip(wrap(np.degrees(np.arctan2(eye[1], eye[0]) - np.arctan2(tc[ref][1], tc[ref][0]))), -yb, yb))
+    turn = float(wrap(np.degrees(np.arctan2(eye[1], eye[0]) - np.arctan2(tc[ref][1], tc[ref][0]))))
+    alpha = float(np.clip(turn, -yb, yb))
+    if ref in far and abs(turn) > yb:
+        # The gauge camera off its config azimuth by more than the gauge may turn: every pixel still
+        # fits, but the mounting and the rig frame would be wrong. Refused as before.
+        raise ValueError(f"{far[ref]} (it is {turn:+.0f}° about the axis from its mount, the gauge turns at most {yb:g}°)")
     G = _rz(np.array([alpha]))[0]
     Rc, tc, off = {c: G @ R for c, R in Rc.items()}, {c: G @ t for c, t in tc.items()}, G @ off
     Q = G @ M                                         # = Rx(a) Ry(b) Rz(yaw)
