@@ -6,7 +6,7 @@
 
 board:
   port: auto                 # auto: the board whose bus has exactly one motor (the hand's has 17)
-  usb_serial: FC9578875154393741202020FF012940FC9578875154393741202020FF012940   # the rig board only; never scans the hand's (null: any board with one motor)
+  usb_serial: null           # any board with exactly one motor; a rig's rig.yaml may pin its own board
   baudrates: [1000000, 3000000, 57600]   # tried in order when scanning; 57600 = factory default
   id_range: [0, 20]
 
