@@ -87,13 +87,22 @@ def test_a_rig_s_own_values_lie_over_the_checkout_s_config(orca_home):
     assert RigConfig.load(rig_id=RIG_SERIAL).cameras["a"]["mount"]["distance"] == 270.0
 
 
+@pytest.mark.no_rig
 def test_the_one_rig_yaml_here_does_not_beat_the_board_turntable_yaml_pins(orca_home, monkeypatch):
     """Review 26 Nov: with no id given the one rig folder on this computer was taken even when
     turntable.yaml pins another rig's board. It is taken when nothing is pinned or it is the pinned
-    board's (its folder, its board_serials); else the pinned board's folder, and the doctor says why."""
+    board's (its folder, its board_serials); else the pinned board's folder, and the doctor says why.
+    The tracked turntable.yaml pins no board (27 Nov): a checkout that pins one is made here."""
     from visual_calibration import doctor, rig_config
-    pin = RigConfig.load().raw["turntable"]["board"]["usb_serial"]
-    assert pin and pin != RIG_SERIAL
+    pin = "PINNEDBOARD0001"
+    read_tracked = rig_config._read_tracked
+
+    def pinned(path):
+        raw = read_tracked(path)
+        raw["turntable"]["board"]["usb_serial"] = pin
+        return raw
+    assert RigConfig.load().home is None                               # no pin, no rig folder: no id
+    monkeypatch.setattr(rig_config, "_read_tracked", pinned)
     folder = rig_home.rig_dir(RIG_SERIAL)
     folder.mkdir(parents=True)
     (folder / "rig.yaml").write_text(yaml.safe_dump(LOCAL))           # names its own board, not the pinned one
@@ -111,6 +120,8 @@ def test_the_one_rig_yaml_here_does_not_beat_the_board_turntable_yaml_pins(orca_
     assert doctor.check_rig_local(doctor.Probe(rig=RigConfig.load))["status"] == "ok"
     assert doctor.check_rig_local(doctor.Probe(rig=lambda: RigConfig.load(rig_id="rig-9")))["status"] == "ok", \
         "a rig named is never second-guessed"
+    monkeypatch.setattr(rig_config, "_read_tracked", read_tracked)
+    assert RigConfig.load().home == str(folder)                        # the tracked file: the one rig.yaml here
 
 
 def test_a_rig_sets_its_cameras_image_up_in_its_rig_yaml(orca_home):
@@ -133,7 +144,7 @@ def test_a_rig_sets_its_cameras_image_up_in_its_rig_yaml(orca_home):
     ({"cameras": {"a": {"mount": {"distance": "270"}}}}, r"cameras.a.mount.distance is text \('270'\); config.yaml has number"),
     ({"cameras": {"a": {"mount": {"distance": 275.0}}}}, r"cameras.a.mount.distance 275 is not a hole.*\(with .*rig.yaml\)"),
     ({"cameras": {"a": {"uvc": {"device": {"serial": ["x"]}}}}}, "must be a plain value"),
-    ({"turntable": {"board": {"usb_serial": {"a": 1}}}}, "usb_serial is mapping"),
+    ({"turntable": {"board": {"usb_serial": {"a": 1}}}}, "usb_serial must be a plain value, not mapping"),
 ])
 def test_a_rig_s_own_values_are_checked(orca_home, local, match):
     from visual_calibration.rig_config import RigConfigError

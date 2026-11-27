@@ -343,11 +343,11 @@ def check_rig_local(p: Probe) -> dict:
     mismatch = local_rig_mismatch(rig.tracked) if found else None
     if mismatch:
         return _result(WARN, f"{mismatch} ({rig.home})",
-                       "connect the rig in orca-ui (it names the rig by its board), or set turntable.yaml "
-                       "board.usb_serial to this rig's board (null: any board)")
+                       "connect the rig in orca-ui (it names the rig by its board), or put turntable.yaml's "
+                       "board.usb_serial back to null (any board; a rig pins its own board in its rig.yaml)")
     if rig.home is None:
         return _result(WARN, "the rig has no id (no board pinned, no rig folder on this computer): its own values "
-                             "cannot be read", "connect the rig in orca-ui once, or pin board.usb_serial")
+                             "cannot be read", "connect the rig in orca-ui once, or " + _pin_fix(rig))
     if not rig.local:
         return _result(OK, f"no values of this rig's own ({rig.local_path} has none): the checkout's config as it is")
     was = flat(rig.tracked)
@@ -439,7 +439,9 @@ def _rig_serial(p: Probe) -> tuple[str | None, str | None, str]:
     rig = p.rig_config()
     board = (rig.raw.get("turntable") or {}).get("board") or {}
     if board.get("usb_serial"):
-        return str(board["usb_serial"]), board.get("port"), "turntable.yaml board.usb_serial"
+        local = ((rig.local.get("turntable") or {}).get("board") or {}).get("usb_serial")
+        return str(board["usb_serial"]), board.get("port"), \
+            "rig.yaml turntable.board.usb_serial" if local else "turntable.yaml board.usb_serial"
     try:
         cal = (read_yaml(rig.turntable_calibration_path) or {}).get("board") or {}
     except (OSError, ValueError):
@@ -449,10 +451,16 @@ def _rig_serial(p: Probe) -> tuple[str | None, str | None, str]:
     return None, board.get("port"), ""
 
 
+def _pin_fix(rig) -> str:
+    """How to pin the rig's board: in its rig.yaml (the tracked turntable.yaml pins none)."""
+    from visual_calibration import rig_home
+    where = rig.local_path or str(rig_home.rigs_root() / "<its USB serial>" / rig_home.RIG_FILE)
+    return f"pin its board in {where}: turntable: board: usb_serial: <its USB serial>"
+
+
 def check_turntable_board(p: Probe) -> dict:
     serial_no, port, source = _rig_serial(p)
     ports = p.comports()
-    where = Path(p.rig_config().path) / "turntable.yaml"
     if serial_no:
         found = sorted(x.device for x in ports if x.serial_number == serial_no)
         if found:
@@ -464,7 +472,7 @@ def check_turntable_board(p: Probe) -> dict:
             return _result(OK, f"{port} (turntable.yaml board.port)")
         return _result(ERROR, f"{port} (turntable.yaml board.port) is not there", "plug in the turntable's board")
     return _result(WARN, "the rig board is found only by scanning every motor board for one motor (that opens ports)",
-                   f"pin its USB serial as board.usb_serial in {where}")
+                   _pin_fix(p.rig_config()))
 
 
 def check_hand_board(p: Probe) -> dict:
@@ -480,7 +488,7 @@ def check_hand_board(p: Probe) -> dict:
     said = "; ".join(f"{', '.join(sorted(v))}" for v in boards.values())
     if len(boards) > 1 and rig_serial is None:
         return _result(WARN, f"{len(boards)} OH boards ({said}); which is the rig's is found by probing",
-                       "pin the rig board's board.usb_serial in turntable.yaml")
+                       _pin_fix(p.rig_config()))
     if len(boards) > 1:
         return _result(WARN, f"{len(boards)} hand boards ({said})", "plug in one hand only")
     return _result(OK, f"a hand board on {said}")

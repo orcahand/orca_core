@@ -205,6 +205,7 @@ def test_the_workers_solve_on_the_run_s_rig(orca_home, monkeypatch):
     assert estimate.rig_at("").home == other.home
 
 
+@pytest.mark.no_rig                                                     # tmp_path holds nothing else
 def test_a_dead_worker_ends_the_night_and_files_are_read_whole(tmp_path, monkeypatch):
     from hand_study import night
     monkeypatch.setattr(night, "NIGHT", tmp_path)

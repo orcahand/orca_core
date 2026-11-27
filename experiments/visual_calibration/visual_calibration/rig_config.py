@@ -434,7 +434,7 @@ class RigConfig:
     def own_file(self, name: str) -> str:
         """Where the rig's file `name` is written: its folder under ORCA_HOME."""
         if self.home is None:
-            raise RigConfigError("the rig has no id: pin its board's usb_serial in turntable.yaml, or connect the rig")
+            raise RigConfigError(rig_home.no_id_message())
         return os.path.join(self.home, name)
 
     def _in_force(self, name: str) -> str:

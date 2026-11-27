@@ -32,6 +32,12 @@ class RigIdError(ValueError):
     pass
 
 
+def no_id_message() -> str:
+    """Why a rig has no id and what gives it one (rig_id, rig_config.RigConfig.own_file)."""
+    return ("the rig has no id: connect the rig in orca-ui once, or pin its board in its rig.yaml "
+            f"({rigs_root() / '<its USB serial>' / RIG_FILE}: turntable: board: usb_serial: <its USB serial>)")
+
+
 def is_rig_identity(serial) -> bool:
     """The identity serial of a board provisioned as a rig (``rig-<n>``)."""
     return isinstance(serial, str) and serial.lower().startswith("rig")
@@ -54,7 +60,7 @@ def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
     if is_rig_identity(identity):
         return str(identity)
     if not usb_serial:
-        raise RigIdError("the rig has no id: pin its board's usb_serial in turntable.yaml, or connect the rig")
+        raise RigIdError(no_id_message())
     for path in sorted(rigs_root().glob(f"*/{RIG_FILE}")):
         if usb_serial in board_serials(read_yaml(path) or {}):
             return path.parent.name
@@ -76,7 +82,7 @@ def local_rig_id() -> str | None:
 
 def remember(usb_serial: str | None, identity: str | None) -> str:
     """The id of a rig board seen now. A board with a rig ID gets its USB serial recorded in its
-    folder, so the rig is found from the USB serial pinned in turntable.yaml as well."""
+    folder, so the rig is found from that USB serial, when pinned, as well."""
     rid = rig_id(usb_serial, identity)
     if is_rig_identity(identity) and usb_serial:
         path = rig_dir(rid) / RIG_FILE
