@@ -62,6 +62,12 @@ def retakes_of(session: Path, pose: str) -> list[Path]:
     return sorted(d for d in (session / "retakes").glob(f"{pose}-*") if pat.fullmatch(d.name))
 
 
+def connected_port(status: dict) -> str | None:
+    """The port the hand's motors answer on, from orca-ui's /status: its motor port, else the board
+    pinned (none while the console takes the one hand board on the machine)."""
+    return (status.get("ports") or {}).get("motor") or status.get("board_pinned")
+
+
 class Night:
     def __init__(self, tag: str, hours: float):
         self.tag = tag
@@ -431,7 +437,7 @@ class Night:
             raise Abort(f"hand not connected: {st.get('state')}")
         if want and hand != want:
             raise Abort(f"connected hand is {hand!r}, not {want}")
-        cfg = f"{st.get('model')} on {st.get('board_pinned')}"
+        cfg = f"{st.get('model')} on {connected_port(st)}"
         m = call("/motors/direct")["motors"]
         bad = [x["id"] for x in m if x["hw_error"]]
         if len(m) != 17 or bad:

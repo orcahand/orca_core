@@ -58,6 +58,28 @@ def test_preflight_needs_the_rig_calibration_orca_ui_uses(monkeypatch):
     assert n.check_rig() == "rig calibrated 2026-11-20T10:00:00+00:00"
 
 
+def test_preflight_names_the_port_the_hand_answers_on(monkeypatch):
+    """One board's two ports are one candidate, so nothing is pinned: the log names the motor port,
+    the pin only when orca-ui reports no port (it used to say "on None")."""
+    from hand_study import night
+    st = {"state": "connected", "model": MODEL, "board_pinned": None,
+          "ports": {"motor": "/dev/cu.usbmodem201", "tactile": "/dev/cu.usbmodem203", "encoder": None}}
+    assert night.connected_port(st) == "/dev/cu.usbmodem201"
+    assert night.connected_port({**st, "ports": {}, "board_pinned": "/dev/cu.usbmodem101"}) == "/dev/cu.usbmodem101"
+    assert night.connected_port({"state": "connected"}) is None
+    motors = [{"id": i, "hw_error": 0, "temp_c": 30.0} for i in range(17)]
+    answers = {"/status": st, "/hand/info": {"hand": {"id": "ser-0001"}}, "/motors/direct": {"motors": motors},
+               night.TT_STATE: {"connected": True, "angle": 0.0}}
+    monkeypatch.setattr(night, "call", lambda path, *a, **k: answers[path])
+    monkeypatch.setattr(night.Night, "study_map_on", staticmethod(lambda: False))
+    monkeypatch.setattr(night.Night, "check_rig", lambda self: "rig calibrated")
+    n = night.Night.__new__(night.Night)
+    n.spec, said = {"hand": "ser-0001"}, []
+    n.log = said.append
+    n.preflight({"name": "preflight"})
+    assert len(said) == 1 and f"ser-0001 connected ({MODEL} on /dev/cu.usbmodem201)" in said[0]
+
+
 def test_the_run_reaches_every_process_of_it(tmp_path, orca_home):
     """The workers and the fit, started with the run's environment, work in the run's folder."""
     import subprocess
