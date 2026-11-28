@@ -262,3 +262,29 @@ def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_hom
     assert RigConfig.load(rig_id="rig-4").cameras["b"]["uvc"]["absolute_focus"] == 21
     with pytest.raises(RigConfigError, match="keeps only"):
         save_rig_local_uvc(base, {"a": {"gain": 3}})
+
+
+BOARD = "0123456789ABCDEF0123456789ABCDEF"
+RIG_YAML = f"""# this rig's own values
+cameras:
+  b:
+    uvc:
+      absolute_focus: 21          # tuned on the tower
+turntable:
+  board:
+    usb_serial: "{BOARD}"   # this rig's board
+"""
+
+
+@pytest.mark.no_rig
+def test_a_board_given_a_rig_id_keeps_the_rig_its_usb_serial_is_filed_under(orca_home):
+    """Provisioned after its rig was filed under its USB serial: the rig keeps its folder, no second
+    one is started, its rig.yaml is not written again."""
+    folder = rig_home.rig_dir(BOARD)
+    folder.mkdir(parents=True)
+    (folder / "rig.yaml").write_text(RIG_YAML)
+    assert rig_home.rig_id(BOARD, "rig-1") == rig_home.remember(BOARD, "rig-1") == BOARD
+    assert not (orca_home / "rigs" / "rig-1").exists() and (folder / "rig.yaml").read_text() == RIG_YAML
+    assert rig_home.rig_id("FEDCBA9876543210", "rig-2") == "rig-2", "a new board with a rig ID: a new rig"
+    rig_home.rig_dir("rig-1").mkdir()
+    assert rig_home.rig_id(BOARD, "rig-1") == "rig-1", "a rig filed under the rig ID: that one"

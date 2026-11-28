@@ -16,11 +16,14 @@ the repo (rig_config); what is this rig's own lies over it from its rig.yaml.
 """
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
 from orca_core.hand_store import orca_home
 from orca_core.utils.utils import read_yaml, write_yaml_atomic
+
+logger = logging.getLogger(__name__)
 
 RIGS_DIR = "rigs"
 RIG_FILE = "rig.yaml"
@@ -54,17 +57,29 @@ def rig_dir(rig_id: str) -> Path:
     return rigs_root() / rig_id
 
 
-def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
-    """The rig's id: its board's rig ID; else the rig whose rig.yaml names this USB serial (a board
-    with a rig ID, seen before); else the USB serial itself."""
-    if is_rig_identity(identity):
-        return str(identity)
-    if not usb_serial:
-        raise RigIdError(no_id_message())
+def _filed_under(usb_serial: str) -> str | None:
+    """The rig whose rig.yaml names this board's USB serial (board_serials)."""
     for path in sorted(rigs_root().glob(f"*/{RIG_FILE}")):
         if usb_serial in board_serials(read_yaml(path) or {}):
             return path.parent.name
-    return str(usb_serial)
+    return None
+
+
+def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
+    """The rig's id: its board's rig ID; else the rig whose rig.yaml names this USB serial (a board
+    with a rig ID, seen before); else the USB serial itself. A board given a rig ID no rig is filed
+    under yet, whose USB serial is filed under another id, stays that rig's: one rig's files never
+    split into two folders."""
+    filed = _filed_under(usb_serial) if usb_serial else None
+    if is_rig_identity(identity):
+        if rig_dir(str(identity)).is_dir() or not filed or filed == identity:
+            return str(identity)
+        logger.warning("the rig board says rig ID %s, but its USB serial is filed under rig %s: that rig is used",
+                       identity, filed)
+        return filed
+    if not usb_serial:
+        raise RigIdError(no_id_message())
+    return filed or str(usb_serial)
 
 
 def board_serials(doc: dict) -> set:
@@ -87,7 +102,7 @@ def remember(usb_serial: str | None, identity: str | None) -> str:
     if is_rig_identity(identity) and usb_serial:
         path = rig_dir(rid) / RIG_FILE
         doc = read_yaml(path) or {}
-        if doc.get("usb_serial") != usb_serial:
+        if usb_serial not in board_serials(doc):
             path.parent.mkdir(parents=True, exist_ok=True)
             write_yaml_atomic(path, {**doc, "id": rid, "usb_serial": usb_serial})     # its other keys kept
     return rid
