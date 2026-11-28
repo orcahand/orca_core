@@ -31,8 +31,9 @@ def completed(cmd, out="", code=0, err=""):
 class Fake:
     """The computer the doctor sees."""
 
-    def __init__(self, imports=None, uvcc="8.0.0\n", rosetta=True, branch="main"):
+    def __init__(self, imports=None, uvcc="8.0.0\n", rosetta=True, branch="main", firmware_branch=doctor.FIRMWARE_BRANCH):
         self.imports, self.uvcc, self.rosetta, self.branch = imports or GOOD_IMPORTS, uvcc, rosetta, branch
+        self.firmware_branch = firmware_branch
         self.calls = []
 
     def run(self, cmd, **kw):
@@ -42,7 +43,7 @@ class Fake:
         if cmd[0] == "git":
             path = cmd[2]
             return completed(cmd, (self.branch if "orcahand_description" in path else
-                                   doctor.FIRMWARE_BRANCH if "firmware" in path else "internal/rig-calibration") + "\n")
+                                   self.firmware_branch if "firmware" in path else "internal/rig-calibration") + "\n")
         if cmd[0] == "npx":
             assert cmd[1:3] == ["--no-install", "--prefer-offline"] and "--yes" not in cmd   # never downloads
             if self.uvcc == "uncached":
@@ -236,6 +237,22 @@ def test_the_firmware_checkout_is_optional_and_its_gaps_are_warnings(mac, monkey
     monkeypatch.setenv("ORCA_FIRMWARE_REPO", str(mac.fw / "nowhere"))
     r = by_name(doctor.run(["firmware"], probe=probe(mac)))["firmware"]
     assert r["status"] == "warn" and "only needed to write a hand's board" in r["detail"]
+
+
+def test_the_firmware_is_the_assemblers_branch_or_a_main_with_the_store(mac):
+    """wip/fw4-assembler, and main once FW 4 lands there (it has cal_store.py); the older store branch
+    (a cal_store.py without the board check before a restore) and a main without the store are warned of."""
+    def firmware(branch):
+        return by_name(doctor.run(["firmware"], probe=probe(mac, Fake(firmware_branch=branch))))["firmware"]
+    assert doctor.FIRMWARE_BRANCH == "wip/fw4-assembler"
+    assert firmware("wip/fw4-assembler")["status"] == "ok" and firmware("main")["status"] == "ok"
+    old = firmware("internal/board-calibration-store")
+    assert old["status"] == "warn" and "on internal/board-calibration-store, not wip/fw4-assembler" in old["detail"]
+    assert old["fix"] == f"git -C {mac.fw} switch wip/fw4-assembler"
+    (mac.fw / "tools" / "bench" / "cal_store.py").unlink()                     # today's main: no store yet
+    r = firmware("main")
+    assert r["status"] == "warn" and "has no tools/bench/cal_store.py: not wip/fw4-assembler?" in r["detail"]
+    assert r["fix"] == f"git -C {mac.fw} switch wip/fw4-assembler"
 
 
 def test_orca_core_from_elsewhere_is_an_error(mac):

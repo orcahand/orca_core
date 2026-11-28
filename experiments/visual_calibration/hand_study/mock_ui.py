@@ -52,7 +52,7 @@ def fault(kind: str) -> bool:
 @app.get("/api/status")
 def status():
     return {"state": "connected", "torque_enabled": S["torque"], "leaving_maintenance": False, "model": S["model"],
-            "board_pinned": "mock", "message": "mock"}
+            "ports": {"motor": "mock", "tactile": None, "encoder": None}, "board_pinned": None, "message": "mock"}
 
 
 @app.get("/api/hand/info")

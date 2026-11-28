@@ -24,7 +24,7 @@ bugs on hardware. That is what this test is for.
 - Stop and report before anything that could damage a board, a hand or the rig.
 
 **Writing to the hand's board is optional for this test.** It needs the firmware branch
-`internal/board-calibration-store` (its `HANDOVER.md`), with the board flashed to FW 4. Without an
+`wip/fw4-assembler` (its `HANDOVER.md`; main once FW 4 lands there), with the board flashed to FW 4. Without an
 orca_firmware checkout found (beside orca_core, or `ORCA_FIRMWARE_REPO`), or on a board before FW 4, the
 one button skips the write and ends BOARD NOT WRITTEN, saying how to fix it; Write to board says it is
 not offered and why. Everything else works.
@@ -127,7 +127,7 @@ computer's or the board's.
 ## Setup
 
 1. **Checkouts, side by side in one folder:** orca_core and orca_ui on `internal/rig-calibration`,
-   orca_firmware on `internal/board-calibration-store` (optional, for board writes), orcahand_description
+   orca_firmware on `wip/fw4-assembler` (optional, for board writes), orcahand_description
    on main. Elsewhere: set `ORCA_UI`, `ORCA_FIRMWARE_REPO`, `ORCAHAND_DESCRIPTION`.
 2. **Install:** `uv` and node (`brew install uv node`), then from orca_core run
    `experiments/visual_calibration/setup_rig.sh`. It makes orca_ui's environment on Python 3.12 with

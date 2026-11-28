@@ -35,3 +35,34 @@ def test_the_tests_never_reach_the_real_home():
     real = pwd.getpwuid(os.getuid()).pw_dir
     for p in (paths.UI_STATE, paths.SHARED, paths.STUDY):
         assert not str(p).startswith(real + os.sep)
+
+
+def test_the_progress_page_reads_the_console_orca_ui_names(monkeypatch):
+    """hand_study.server asked :5001 whatever port the console ran on; it asks hw.UI ($ORCA_UI), as the run does."""
+    import io
+    import json
+    from hand_study import hw, server
+    asked = []
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        return io.BytesIO(json.dumps({"state": "connected", "torque_enabled": True}).encode())
+    monkeypatch.setattr(hw, "UI", "http://127.0.0.1:5077/api")
+    monkeypatch.setattr(server.urllib.request, "urlopen", urlopen)
+    out = server.progress()
+    assert asked == ["http://127.0.0.1:5077/api/status", "http://127.0.0.1:5077/api/visual-calibration/turntable"]
+    assert out["hand"]["state"] == "connected" and out["hand"]["torque"] is True
+
+
+@pytest.mark.parametrize("named, ui", [("http://127.0.0.1:5077", "http://127.0.0.1:5077/api"),
+                                       ("/Users/someone/code/orca_ui", "http://127.0.0.1:5001/api"),
+                                       ("", "http://127.0.0.1:5001/api")])
+def test_orca_ui_is_the_console_only_when_it_is_a_url(named, ui):
+    """orca-ui gives a run its URL in ORCA_UI; setup_rig.sh and the doctor take ORCA_UI as the checkout."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    out = subprocess.run([sys.executable, "-c", "from hand_study import hw; print(hw.UI, hw.WS)"],
+                         cwd=Path(__file__).resolve().parents[1], env={**os.environ, "ORCA_UI": named},
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == [ui, ui.replace("http", "ws", 1)[:-4] + "/ws"]
