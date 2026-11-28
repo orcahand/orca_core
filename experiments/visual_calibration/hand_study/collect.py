@@ -91,7 +91,9 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
                 "started": time.time(), "state": "running", "current": None, "error": None}
     write_json(session / "progress.json", progress)
     stream = Stream()
-    hand, plate = Hand(stream), Turntable()
+    hs = hw.hand_run_settings()
+    hand, plate = Hand(stream), Turntable(**hw.hand_run_plate(hs))
+    speed = float(hs["hand_speed_deg_s"])      # the hand's moves of a hand run, approach and pose
     cam = None
     forward = True
     try:
@@ -114,8 +116,8 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
                 hand.torque(True)
             hand.guard()
             for via in c.get("via") or []:
-                hand.move(via)
-            hand.move(c["q"], c.get("speed", 30.0))
+                hand.move(via, speed)
+            hand.move(c["q"], c.get("speed", speed))
             time.sleep(SETTLE_S)
             before = hand.sample()
             if L is not None and not contact and not c.get("loaded"):

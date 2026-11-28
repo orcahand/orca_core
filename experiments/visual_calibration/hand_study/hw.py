@@ -564,6 +564,25 @@ class Hand:
         }
 
 
+def hand_run_settings() -> dict:
+    """The rig's hand-run settings (RigConfig.hand_study: plate and hand speeds, the plate's wait) of
+    the run's rig; the defaults when it cannot be loaded."""
+    from visual_calibration.rig_config import HAND_STUDY_DEFAULTS, RigConfig
+    try:
+        from hand_study import paths
+        return RigConfig.load(rig_id=paths.run_rig_id()).hand_study
+    except Exception as e:
+        print(f"hand-run settings: the rig config did not load ({e}); the defaults", flush=True)
+        return dict(HAND_STUDY_DEFAULTS)
+
+
+def hand_run_plate(hs: dict | None = None) -> dict:
+    """Turntable's arguments as a hand run turns the plate: held through each photo, at the run's own
+    speed and wait (hand_run_settings, or `hs`)."""
+    hs = hs or hand_run_settings()
+    return {"hold": True, "speed_deg_s": float(hs["plate_speed_deg_s"]), "settle_s": float(hs["plate_settle_s"])}
+
+
 class Turntable:
     """The plate through orca-ui. hold (the default): every move asks for the torque to stay on at
     its stop, so the plate holds through the photo: released, the hand's cables pulled it up to 15°
@@ -579,8 +598,11 @@ class Turntable:
     COOL_WAIT_S = 600.0
     COOL_POLL_S = 10.0
 
-    def __init__(self, hold: bool = True):
+    def __init__(self, hold: bool = True, speed_deg_s: float | None = None, settle_s: float | None = None):
+        """speed_deg_s, settle_s: asked of orca-ui with every move (a hand run's own, hand_run_settings);
+        None: the console's (turntable.yaml's speed, the rig sweep's stops.settle_s)."""
         self.hold = hold
+        self.speed_deg_s, self.settle_s = speed_deg_s, settle_s
         self.log = print
 
     def state(self) -> dict:
@@ -607,7 +629,9 @@ class Turntable:
         while True:
             PLATE_MOVING[0] = time.time() + 30.0
             try:
-                call(TT + "/move", {"angle": to, "hold": self.hold})
+                call(TT + "/move", {"angle": to, "hold": self.hold,
+                                    **({"speed_deg_s": self.speed_deg_s} if self.speed_deg_s is not None else {}),
+                                    **({"settle_s": self.settle_s} if self.settle_s is not None else {})})
                 return
             except ApiError as e:
                 if "let it cool" not in str(e):

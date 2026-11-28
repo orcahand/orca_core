@@ -238,7 +238,8 @@ def test_the_mask_check_comes_from_the_rig_config(tmp_path):
     from hand_study import estimate
     from visual_calibration.rig_config import RigConfigError
     assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20},
-                                           "min_views_per_camera": 2, "mask_only": "abort"}
+                                           "min_views_per_camera": 2, "mask_only": "abort", "plate_speed_deg_s": 30.0,
+                                           "plate_settle_s": 0.0, "hand_speed_deg_s": 45.0}
     assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "angle": 10.0, "share": 0.16,
                                           "text": "10°: 16% of the mask not hand (rods, cables, shadow?)"}]
     assert estimate.suspect(QUALITY, 0.2) == []

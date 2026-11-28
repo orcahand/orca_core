@@ -243,6 +243,11 @@ hand_study:
     b: 0.20
   min_views_per_camera: 2
   mask_only: abort
+  # Through a hand run (the rig sweep keeps stops.settle_s and turntable.yaml's speed): the plate at
+  # 30°/s with no wait after its moves (the 0.6 s before each photo stays), the hand at 45°/s.
+  plate_speed_deg_s: 30.0
+  plate_settle_s: 0.0
+  hand_speed_deg_s: 45.0
 
 checks:                      # what the solves flag (visual_calibration/checks.py)
   max_fit_px: 1.0            # 1b overall fit (RMS over all corners)

@@ -44,7 +44,9 @@ LOCAL_FILE = rig_home.RIG_FILE  # <rig folder>/rig.yaml: its keys are laid over 
 RIG_FILE_KEYS = rig_home.RIG_FILE_KEYS   # ... but these, rig_home's record of the board
 LOCAL_NEW_KEYS = (("cameras", "*", "uvc", "device", "location"),)   # set by a rig, left out of config.yaml
 HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20}, "min_views_per_camera": 2,
-                       "mask_only": "abort"}   # config.yaml `hand_study`
+                       "mask_only": "abort", "plate_speed_deg_s": 30.0, "plate_settle_s": 0.0,
+                       "hand_speed_deg_s": 45.0}   # config.yaml `hand_study`
+HAND_RUN_SPEED_MAX = {"plate_speed_deg_s": 45.0, "hand_speed_deg_s": 90.0}   # what a rig may set at most
 MASK_ONLY_MODES = ("abort", "warn")
 RIG_LOCAL_UVC = ("absolute_focus", "absolute_exposure_time")   # tuned by the full rig calibration, kept in rig.yaml
 _warned_left: set = set()
@@ -320,7 +322,9 @@ class RigConfig:
         share of a view's mask the fitted hand does not explain above which the view is flagged (and
         left out of the pose's solve), mask_only_max_camera the cameras with their own; a pose is kept
         while each camera keeps min_views_per_camera good views; mask_only, what a baseline pose still
-        flagged does: "abort" the run, or "warn"."""
+        flagged does: "abort" the run, or "warn"; the plate's speed and wait after a move
+        (plate_speed_deg_s, plate_settle_s: the hand run's own, not the rig sweep's stops.settle_s) and
+        the hand's speed (hand_speed_deg_s) through a hand run."""
         return {**HAND_STUDY_DEFAULTS, **(self.raw.get("hand_study") or {})}
 
     @property
@@ -427,6 +431,13 @@ class RigConfig:
         if not isinstance(hs["min_views_per_camera"], int) or isinstance(hs["min_views_per_camera"], bool) \
                 or hs["min_views_per_camera"] < 1:
             raise RigConfigError(f"hand_study.min_views_per_camera {hs['min_views_per_camera']!r}: a whole number >= 1")
+        for key, top in HAND_RUN_SPEED_MAX.items():
+            v = hs[key]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v <= top:
+                raise RigConfigError(f"hand_study.{key} {v!r}: a speed in (0, {top:g}] deg/s")
+        v = hs["plate_settle_s"]
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 <= v <= 10:
+            raise RigConfigError(f"hand_study.plate_settle_s {v!r}: seconds in [0, 10]")
         if DEFAULT_CAMERA not in self.cameras:
             raise RigConfigError(f"cameras: camera {DEFAULT_CAMERA!r} is missing (it holds the gauge)")
         for name, cam in self.cameras.items():
