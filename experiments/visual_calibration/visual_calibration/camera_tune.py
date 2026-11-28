@@ -1,21 +1,19 @@
-"""Focus and exposure, tuned per camera during the full rig calibration only (decided 26 Nov), with
-the tower in view and the camera identified (rig_cameras.preflight). The values go into force with
-that calibration's save (rig.yaml, rig_config.save_rig_local_uvc); every later preflight, still and
-hand run locks them; the quick rig check and the hand run never tune.
+"""Focus, tuned per camera during the full rig calibration only (decided 26 Nov), with the tower
+in view and the camera identified (rig_cameras.preflight). The value goes into force with that
+calibration's save (rig.yaml, rig_config.save_rig_local_uvc); every later preflight, still and hand
+run locks it; the quick rig check and the hand run never tune.
 
 - focus: absolute_focus swept coarse (FOCUS_COARSE) then fine around the best, always coming from
   below (the lens has hysteresis, uvc.FOCUS_APPROACH), for the tiles sharpest together: each tile's
   variance of the Laplacian over its pattern (found once, before the sweep: the tower does not
   move) placed in its own range over the sweep, the worst tile's place maximised (_balanced).
   Kept only if it finds at least as many tile corners as config.yaml's focus, else that stays;
-- exposure: absolute_exposure_time among the flicker-safe values (multiples of half the mains
-  period: 10 ms at 50 Hz, the camera's power_line_frequency) up to one frame (EXPOSURE_MAX): the one
-  that finds the most tile corners, about the same count in every frame (STABLE_CORNERS), with at
-  most MAX_CLIPPED of the tile pixels clipped; ties: the brightest tile whites. None steady: the
-  most corners among the unclipped; every one clipped: config.yaml's exposure kept. Gain stays as
-  config.yaml has it (0).
+- exposure: not tuned (decided 28 Nov). absolute_exposure_time is the rig design's, config.yaml's
+  (300, 30 ms, chosen 26 Nov for the hand photos), as the preflight locked it; rig.yaml never holds
+  one (rig_config.RIG_FIXED_UVC). Tuned on the tower's white tiles it came out at 100 (10 ms) and
+  left the hand photos half as bright (mean 72/255 against 152). Gain stays as config.yaml has it (0).
 
-Bounded: ~16 focus and 3 exposure settings, ~25 s a camera (each uvcc call ~0.7 s).
+Bounded: ~16 focus settings, ~15 s a camera (each uvcc call ~0.7 s).
 """
 from __future__ import annotations
 
@@ -24,18 +22,14 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 
-from visual_calibration.uvc import CLIP_LEVEL, FOCUS_APPROACH
+from visual_calibration.uvc import FOCUS_APPROACH
 
 FOCUS_COARSE = tuple(range(0, 121, 20))     # 0 far .. 255 near; the rig's cameras sit at 21..70
 FOCUS_FINE = (-8, -4, 0, 4, 8)              # around the coarse best
 FOCUS_RANGE = (0, 255)
 FOCUS_FLAT = 0.2                            # a tile's sharpness range is taken as at least this of its sharpest
 SETTLE_S = 0.4                              # a control set this long ago shows in the frames
-EXPOSURE_FRAMES = 3                         # frames per exposure: the corner count must hold in each
-EXPOSURE_MAX = 333                          # 100 µs units: one frame at 30 fps
-MAX_CLIPPED = 0.01                          # share of tile pixels at CLIP_LEVEL (as uvc.compare)
-STABLE_CORNERS, STABLE_SHARE = 2, 0.01      # an exposure's frames agree within this many corners (or share)
-WHITE_PERCENTILE = 95                       # "the tile whites": this percentile of the tile pixels
+CORNER_FRAMES = 3                           # frames per focus compared on corners: the fewest counts
 MIN_CORNERS = 12                            # as the preflight's tile check
 
 
@@ -75,13 +69,6 @@ def sharpness(gray: np.ndarray, mask: np.ndarray) -> float:
     """The variance of the Laplacian over the mask: higher is sharper."""
     import cv2
     return float(cv2.Laplacian(gray, cv2.CV_64F)[mask].var())
-
-
-def exposure_candidates(power_line_frequency: int | None, longest: int = EXPOSURE_MAX) -> list[int]:
-    """Flicker-safe exposures (100 µs units): multiples of half the mains period (UVC 1 = 50 Hz,
-    2 = 60 Hz; anything else is taken as 50 Hz) up to `longest`."""
-    half = 10000.0 / (2 * (60 if power_line_frequency == 2 else 50))
-    return [int(round(k * half)) for k in range(1, int((longest + 0.5) // half) + 1)]
 
 
 def _corners(detections) -> int:
@@ -133,7 +120,7 @@ def _approach(set_focus: Callable[[int], None], value: int) -> None:
 
 
 def _corners_at(set_focus: Callable[[int], None], grab: Callable[[float], np.ndarray], detector, value: int,
-                frames: int = EXPOSURE_FRAMES) -> int:
+                frames: int = CORNER_FRAMES) -> int:
     """The tile corners found at focus `value` (approached from below): the fewest of `frames` frames."""
     _approach(set_focus, value)
     after, counts = time.monotonic() + SETTLE_S, []
@@ -143,55 +130,13 @@ def _corners_at(set_focus: Callable[[int], None], grab: Callable[[float], np.nda
     return min(counts)
 
 
-def _stable(counts: list[int]) -> bool:
-    """The corner counts of one exposure's frames hold: within STABLE_CORNERS (or STABLE_SHARE of the
-    most) of each other; a corner or two found in one frame and not the next is the detector's jitter."""
-    return max(counts) - min(counts) <= max(STABLE_CORNERS, STABLE_SHARE * max(counts))
-
-
-def tune_exposure(set_exposure: Callable[[int], None], grab: Callable[[float], np.ndarray], detector,
-                  candidates, check: Callable[[], None] | None = None, frames: int = EXPOSURE_FRAMES,
-                  keep: int | None = None) -> dict:
-    """The exposure with the most corners, found in every one of `frames` frames (_stable), tile
-    whites not clipped: {best, ok, why, tried {value: {corners, stable, white, clipped}}}. None
-    stable: the most corners among the unclipped; none unclipped either: `keep` (the config's)."""
-    tried: dict[int, dict] = {}
-    for v in candidates:
-        if check:
-            check()
-        set_exposure(int(v))
-        after, counts, whites, clipped = time.monotonic() + SETTLE_S, [], [], []
-        for _ in range(frames):
-            img = grab(after)
-            after = time.monotonic()
-            gray = _gray(img)
-            dets = detector.detect(img)
-            counts.append(_corners(dets))
-            px = gray[tile_mask(gray.shape, dets, detector.obj)]
-            whites.append(float(np.percentile(px, WHITE_PERCENTILE)) if px.size else 0.0)
-            clipped.append(float((px >= CLIP_LEVEL).mean()) if px.size else 0.0)
-        tried[int(v)] = {"corners": counts, "stable": _stable(counts), "white": round(float(np.mean(whites)), 1),
-                         "clipped": round(max(clipped), 4)}
-    unclipped = [v for v, t in tried.items() if t["clipped"] <= MAX_CLIPPED and min(t["corners"]) > 0]
-    good = [v for v in unclipped if tried[v]["stable"]]
-    pool = good or unclipped
-    if pool:
-        best = max(pool, key=lambda v: (min(tried[v]["corners"]), tried[v]["white"]))
-    else:
-        best = keep if keep is not None else min(tried, key=lambda v: (tried[v]["clipped"], -min(tried[v]["corners"])))
-    why = (None if good else
-           f"no exposure kept its corners from frame to frame: kept {best} (the most corners, the tile whites "
-           "unclipped)" if pool else
-           f"every exposure clipped the tile whites (over {MAX_CLIPPED:.0%}) or found no corner: kept "
-           + (f"config.yaml's {best}" if keep is not None else f"{best} (the least clipped)"))
-    return {"best": int(best), "ok": bool(good), "why": why, "tried": tried}
-
-
 def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
          check: Callable[[], None] | None = None) -> dict:
-    """One camera: focus, then exposure, set through `controls` (uvc.Uvcc: set(control, value)),
-    frames from `grab(after)` (a frame captured after that monotonic time). Leaves the camera at
-    the tuned values. {absolute_focus, absolute_exposure_time, focus, exposure, seconds}."""
+    """One camera's focus, set through `controls` (uvc.Uvcc: set(control, value)), frames from
+    `grab(after)` (a frame captured after that monotonic time), at the exposure the preflight
+    locked (`uvc`'s, the rig design's: never set here). Leaves the camera at the tuned focus.
+    {absolute_focus, absolute_exposure_time (`uvc`'s), focus, exposure {fixed: True, ok, why, value},
+    was, seconds}."""
     t0 = time.monotonic()
     first = grab(time.monotonic())
     dets = detector.detect(first)
@@ -218,10 +163,7 @@ def tune(controls, grab: Callable[[float], np.ndarray], detector, uvc: Mapping,
                                                        f"{config}: kept {was}")
     if at != focus["best"]:
         _approach(set_focus, focus["best"])
-    exposure = tune_exposure(lambda v: controls.set("absolute_exposure_time", v), grab, detector,
-                             exposure_candidates(uvc.get("power_line_frequency")), check,
-                             keep=uvc.get("absolute_exposure_time"))
-    controls.set("absolute_exposure_time", exposure["best"])
-    return {"absolute_focus": focus["best"], "absolute_exposure_time": exposure["best"], "focus": focus,
-            "exposure": exposure, "was": {k: uvc.get(k) for k in ("absolute_focus", "absolute_exposure_time")},
-            "seconds": round(time.monotonic() - t0, 1)}
+    value = uvc.get("absolute_exposure_time")
+    exposure = {"fixed": True, "ok": True, "why": None, "value": None if value is None else int(value)}
+    return {"absolute_focus": focus["best"], "absolute_exposure_time": exposure["value"], "focus": focus,
+            "exposure": exposure, "was": {"absolute_focus": was}, "seconds": round(time.monotonic() - t0, 1)}
