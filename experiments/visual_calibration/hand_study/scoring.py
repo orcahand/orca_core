@@ -18,7 +18,8 @@ from hand_study.configs import JOINTS
 
 BOOT = 2000                 # resamples of the poses
 SEED = 0                    # fixed: the same run gives the same ranges every time it is scored
-CLEARLY_WORSE = 0.95        # the fit loses to the board's ranges in this share of resamples: the board's stay
+CLEARLY_WORSE = 0.95        # the fit loses to the board's ranges in this share of resamples: the board's stay ...
+MIN_EFFECT_DEG = 0.2        # ... and by at least this much held-out RMS (below it, a difference at the noise level)
 MIN_JOINT_VALUES = 6        # fewer values of a joint: no per-joint decision (the fit stays), "not measured" in a check
 MIN_HELDOUT_POSES = 20      # fewer held-out poses scored: the measurement is not accepted
 WARN_RMS_DEG = 3.0          # held-out RMS of the ranges written above this: accepted, with a warning
@@ -108,20 +109,27 @@ def worse_share(Ea: np.ndarray, Eb: np.ndarray, idx: np.ndarray) -> tuple[float,
 def choose(R: list[dict], board, fit, changed: list[str]) -> dict:
     """Which ranges are written: the fit's (`fit`, a hardstops.Linear) for the joints it `changed`,
     unless it is clearly worse than the board's (`board`, the ranges in force) on the held-out poses
-    `R`. Per joint first: a joint whose fit is worse in at least CLEARLY_WORSE of the resamples (and
-    that has MIN_JOINT_VALUES values) keeps the board's range. Then overall: the ranges so chosen
-    still worse than the board's over every value in at least CLEARLY_WORSE of them keep the board's
-    ranges for every joint. Returns the errors of the maps, the shares (`worse`: the fit's per joint;
+    `R`. Per joint first: a joint whose fit is worse in at least CLEARLY_WORSE of the resamples and
+    by at least MIN_EFFECT_DEG of held-out RMS (and that has MIN_JOINT_VALUES values) keeps the
+    board's range. Then overall: the ranges so chosen still worse than the board's over every value
+    in at least CLEARLY_WORSE of them, by MIN_EFFECT_DEG too, keep the board's ranges for every joint.
+    A difference under MIN_EFFECT_DEG is noise: the run's own fit is written, never mixed with the
+    board's over it. Returns the errors of the maps, the shares (`worse`: the fit's per joint;
     `worse_overall`: the chosen ranges', over every value), and `keep` {joint: why}."""
     Eb = errors(R, lambda r, j: board.joint(j, r["motor"][j]))
     Ef = errors(R, lambda r, j: (fit if j in changed else board).joint(j, r["motor"][j]))
     idx = resamples(len(R))
     _, per = worse_share(Ef, Eb, idx)
     keep: dict[str, str] = {}
+    def rms(E, k=None):
+        v = E[~np.isnan(E)] if k is None else E[:, k][~np.isnan(E[:, k])]
+        return float(np.sqrt(np.mean(v ** 2))) if v.size else 0.0
+    effect = {j: rms(Ef, JOINTS.index(j)) - rms(Eb, JOINTS.index(j)) for j in changed}
     for j in changed:
         n = int((~np.isnan(Ef[:, JOINTS.index(j)])).sum())
-        if n >= MIN_JOINT_VALUES and per.get(j, 0.0) >= CLEARLY_WORSE:
-            keep[j] = f"its fit is worse than the board's range in {per[j]:.0%} of resamples"
+        if n >= MIN_JOINT_VALUES and per.get(j, 0.0) >= CLEARLY_WORSE and effect[j] >= MIN_EFFECT_DEG:
+            keep[j] = (f"its fit is worse than the board's range in {per[j]:.0%} of resamples, "
+                       f"by {effect[j]:.2f}° held-out RMS")
 
     def chosen(keep):
         Ec = Ef.copy()
@@ -130,11 +138,12 @@ def choose(R: list[dict], board, fit, changed: list[str]) -> dict:
         return Ec
     Ec = chosen(keep)
     overall, _ = worse_share(Ec, Eb, idx)
-    if overall >= CLEARLY_WORSE:
-        keep = {j: f"the fit is worse than the board's ranges overall in {overall:.0%} of resamples" for j in changed}
+    if overall >= CLEARLY_WORSE and rms(Ec) - rms(Eb) >= MIN_EFFECT_DEG:
+        keep = {j: f"the fit is worse than the board's ranges overall in {overall:.0%} of resamples, by "
+                   f"{rms(Ec) - rms(Eb):.2f}° held-out RMS" for j in changed}
         Ec = chosen(keep)
     return {"E_board": Eb, "E_fit": Ef, "E_chosen": Ec, "idx": idx, "worse_overall": overall, "worse": per,
-            "keep": keep}
+            "effect": {j: round(v, 3) for j, v in effect.items()}, "keep": keep}
 
 
 def verdict(chosen: dict, planned: int) -> tuple[str, str | None]:

@@ -64,9 +64,10 @@ def check(val: Path, run: str, stops: dict[str, dict], recorded: list[str] | Non
     return {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "planned": planned, "recorded": sorted(rec),
             "before": hardstops.accuracy(V, lambda r, j: before.joint(j, r["motor"][j])),
             "after": hardstops.accuracy(V, lambda r, j: after.joint(j, r["motor"][j])),
-            "report": report, "worse_overall": c["worse_overall"], "worse": c["worse"], "kept": c["keep"],
+            "report": report, "worse_overall": c["worse_overall"], "worse": c["worse"], "effect": c["effect"],
+            "kept": c["keep"],
             "verdict": state, "why": why, "excluded": list(analysis.EXCLUDED),
-            "rules": {"clearly_worse": scoring.CLEARLY_WORSE, "boot": scoring.BOOT, "min_poses": scoring.MIN_HELDOUT_POSES,
+            "rules": {"clearly_worse": scoring.CLEARLY_WORSE, "min_effect": scoring.MIN_EFFECT_DEG, "boot": scoring.BOOT, "min_poses": scoring.MIN_HELDOUT_POSES,
                       "warn_rms": scoring.WARN_RMS_DEG, "fail_rms": scoring.FAIL_RMS_DEG}}
 
 

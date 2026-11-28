@@ -35,10 +35,10 @@ def test_the_report_has_n_median_and_a_95_range_and_is_the_same_every_time():
     assert a["joints"]["wrist"]["n"] == 23 and set(a["joints"]) == set(JOINTS)
 
 
-def test_the_fit_is_written_unless_clearly_worse_overall_and_per_joint():
+def test_the_fit_is_written_unless_clearly_worse_overall_and_per_joint(monkeypatch):
     n = 24
     noise = list(np.random.default_rng(1).normal(0, 1.0, n))
-    R = rows({"ring_pip": noise}, n)
+    R = R0 = rows({"ring_pip": noise}, n)
     board = Line()
     fit = Line({"ring_pip": 4.0, "index_mcp": 0.1})          # ring_pip's fit 4° off on every pose: clearly worse
     c = scoring.choose(R, board, fit, ["ring_pip", "index_mcp"])
@@ -47,7 +47,8 @@ def test_the_fit_is_written_unless_clearly_worse_overall_and_per_joint():
     assert np.allclose(c["E_chosen"][:, JOINTS.index("ring_pip")], c["E_board"][:, JOINTS.index("ring_pip")])
     every = scoring.choose(R, board, Line({j: 3.0 for j in JOINTS}), list(JOINTS))
     assert set(every["keep"]) == set(JOINTS) and all("its fit" in w for w in every["keep"].values())
-    # each joint a little worse (its squared error 0.08 deg² more on average), none clearly; all together: clearly
+    # each joint a little worse (its squared error 0.08 deg² more on average): in most resamples, but by
+    # ~0.04°, under MIN_EFFECT_DEG: noise, the fit is written (never mixed with the board's over it)
     d = 0.08 + np.random.default_rng(0).normal(0, 0.6, size=(n, len(JOINTS)))
     d -= d.mean(0) - 0.08
     f = np.sqrt(np.clip(1 + d, 0.01, None))
@@ -55,8 +56,13 @@ def test_the_fit_is_written_unless_clearly_worse_overall_and_per_joint():
          for i in range(n)]
     table = type("Table", (), {"joint": lambda self, j, m: 1.0 - f[int(m), JOINTS.index(j)]})()
     slight = scoring.choose(R, board, table, list(JOINTS))
-    assert max(slight["worse"].values()) < scoring.CLEARLY_WORSE <= slight["worse_overall"]
-    assert set(slight["keep"]) == set(JOINTS) and all("overall" in w for w in slight["keep"].values())
+    assert scoring.CLEARLY_WORSE <= slight["worse_overall"] and not slight["keep"]
+    assert max(slight["effect"].values()) < scoring.MIN_EFFECT_DEG
+    tiny = scoring.choose(rows({}, n), board, Line({"ring_pip": -0.1}), ["ring_pip"])      # 0.5° -> 0.6° on every pose
+    assert tiny["worse"]["ring_pip"] >= scoring.CLEARLY_WORSE and not tiny["keep"], "worse in every resample, by 0.1°"
+    monkeypatch.setattr(scoring, "MIN_JOINT_VALUES", 10 ** 6)        # no per-joint decision: the overall one
+    overall = scoring.choose(R0, board, Line({j: 3.0 for j in JOINTS}), list(JOINTS))
+    assert set(overall["keep"]) == set(JOINTS) and all("overall" in w for w in overall["keep"].values())
     better = scoring.choose(rows({j: [2.0] * n for j in JOINTS}, n), board, Line({j: 2.0 for j in JOINTS}), list(JOINTS))
     assert not better["keep"], "a fit better than the board's is written"
 

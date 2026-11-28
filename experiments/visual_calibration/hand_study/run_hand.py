@@ -227,7 +227,7 @@ def go(run: Path, workers: int, segmenter: str, hours: float) -> tuple[Path, boo
         a, m = (res.get("accuracy") or {}).get("all") or {}, (res.get("measured_after") or {}).get("all") or {}
         if res:
             print(f"check: {res['n']} of {res['poses']} poses solved well; rms {a.get('rms')} deg, max {a.get('max')} "
-                  f"deg; the measurement's own check after: rms {m.get('rms')}, max {m.get('max')}")
+                  f"deg; the measurement's held-out: rms {m.get('rms')}, max {m.get('max')}")
     else:
         out = read_json(run / "proposed" / "hardstops.json")
         if out.get("joint_ranges"):

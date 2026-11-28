@@ -60,7 +60,8 @@ computer's or the board's.
   each camera keeps 2 good views. It stages the fitted hard stops in the run (`proposed/joint_ranges.yaml`),
   scores the board's ranges and the fit on the held-out poses (`proposed/accuracy.json`: RMS, median,
   max, n poses and values, a 95 % bootstrap range), keeps the board's range for a joint whose fit is
-  worse in 95 % of the resamples (and for every joint when the result is still worse overall), fails
+  worse in 95 % of the resamples and by at least 0.2° held-out RMS (and for every joint when the
+  result is still worse overall by as much), fails
   the run with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (warns above 3.0°), and
   only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`. The plate
   turns at 30°/s with no wait after its moves and the hand at 45°/s (config.yaml `hand_study`, the
@@ -110,7 +111,8 @@ computer's or the board's.
   checked once more on new photos and fails only twice; a joint with fewer than 6 values is reported
   as not measured, never failed. 10 of the 12 poses must be solved well (a pose that is not is taken
   again once). It also fails when the ranges in force are not the measurement's. (In the one button a
-  read-back that differs fails the write before it.)
+  read-back that differs fails the write before it.) The margins are provisional until repeat checks
+  on the rig measure them.
 - Your extras (Study tab, study maps, ghosts, sandbox, live estimate) are kept but hidden: start
   `orca-ui --research-ui` to get them back.
 
