@@ -27,13 +27,16 @@ FAIL_RMS_DEG = 3.5          # above this: not accepted
 
 # A joint of the measurement's report warns (the verdict unchanged) when its held-out RMS is above the
 # most any of the six ser-2161 reference runs had (26-27 Nov: 192256, 230731, 005519, 150423, 162109,
-# 182242; each with its own written ranges) plus 1.0 deg: the joints differ too much (wrist 0.9 deg,
-# pinky_mcp 5.1 deg) for one per-joint limit. Scratchpad short-protocol/scripts/paired_margins.py.
+# 182242; each with its own written ranges) plus 1.0 deg: the joints differ too much (wrist 0.6 deg,
+# pinky_mcp 4.5 deg) for one per-joint limit. One outlier does not set it: each run's RMS of a joint
+# leaves out its worst pose, and a run over twice the six's median for that joint is left out as an
+# outlier run (only 005519's ring_pip, whose fit was biased: median error -4.5 deg). Scratchpad
+# short-protocol/scripts/paired_margins.py.
 JOINT_WARN_DEG = {
-    "wrist": 1.86, "thumb_cmc": 3.32, "thumb_abd": 2.76, "thumb_mcp": 4.15, "thumb_dip": 4.98,
-    "index_abd": 3.49, "index_mcp": 5.02, "index_pip": 4.57, "middle_abd": 3.45, "middle_mcp": 4.59,
-    "middle_pip": 4.83, "ring_abd": 2.99, "ring_mcp": 5.95, "ring_pip": 9.22, "pinky_abd": 3.7,
-    "pinky_mcp": 6.11, "pinky_pip": 6.35}
+    "wrist": 1.72, "thumb_cmc": 2.99, "thumb_abd": 2.54, "thumb_mcp": 3.73, "thumb_dip": 4.61,
+    "index_abd": 2.91, "index_mcp": 4.49, "index_pip": 3.79, "middle_abd": 3.14, "middle_mcp": 4.26,
+    "middle_pip": 4.37, "ring_abd": 2.63, "ring_mcp": 4.91, "ring_pip": 4.01, "pinky_abd": 3.37,
+    "pinky_mcp": 5.49, "pinky_pip": 5.48}
 
 # The check after a write (12 poses) is a paired comparison: per joint, its RMS on the check poses
 # against the measurement's own RMS on the same poses (the check ids its held-out block holds, solved

@@ -64,7 +64,8 @@ computer's or the board's.
   worse in 95 % of the resamples and by at least 0.2° held-out RMS (and for every joint when the
   result is still worse overall by as much), fails
   the run with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (warns above 3.0°;
-  a joint above its own level, the most of the six reference runs + 1.0°, warns in the report), and
+  a joint above its own level, the most of the six reference runs + 1.0° with each run's worst pose
+  and an outlier run left out, warns in the report), and
   only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`. The plate
   turns at 30°/s with no wait after its moves and the hand at 45°/s (config.yaml `hand_study`, the
   hand run's own; the rig sweep keeps its own).
