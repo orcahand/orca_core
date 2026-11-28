@@ -464,10 +464,11 @@ class Hand:
             if RESILIENT:
                 raise TorqueLost("torque went off behind the runner's back")
             raise Abort("torque went off (e-stop?)")
-        hot = max([x["temp_c"] for x in m if x["joint"] not in DEAD] or [0.0])
+        hot = max([x["temp_c"] for x in m if x["joint"] not in DEAD and x.get("temp_c") is not None] or [0.0])
         if hot >= ABORT_TEMP_C:
             if RESILIENT:
-                raise Hot(f"motor at {hot:.0f} °C", [self._fault_info(x) for x in m if x["temp_c"] >= ABORT_TEMP_C])
+                raise Hot(f"motor at {hot:.0f} °C", [self._fault_info(x) for x in m
+                                                     if x.get("temp_c") is not None and x["temp_c"] >= ABORT_TEMP_C])
             raise Abort(f"motor at {hot:.0f} °C")
         if shutil.disk_usage(Path.home()).free / 1e9 < MIN_FREE_GB:
             raise Abort("disk almost full")
@@ -496,7 +497,8 @@ class Hand:
             raise MotorFault(f"stuck {[(s['joint'], s['assumed_deg'], s['target_deg']) for s in stuck]}", stuck)
 
     def hottest(self) -> float:
-        return max(x["temp_c"] for x in self.motors()["motors"])
+        """The hottest motor's temperature; a motor whose temperature is missing (a bus dropout) is left out."""
+        return max((x["temp_c"] for x in self.motors()["motors"] if x.get("temp_c") is not None), default=0.0)
 
     def cool_if_hot(self, log=print, cool_to: float = 45.0, max_wait_s: float = 1800) -> None:
         """Above PAUSE_TEMP_C: torque off until every motor is below `cool_to`, then on again."""
