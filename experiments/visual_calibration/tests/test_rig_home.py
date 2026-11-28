@@ -169,8 +169,9 @@ def test_saved_values_merge_into_the_rig_s_file(orca_home):
     with pytest.raises(RigConfigError, match="not a hole.*nothing written"):
         rig.save_local({"cameras": {"a": {"mount": {"height": 255.0}}}})
     assert yaml.safe_load(open(path)) == doc
-    rig_home.remember("USB2", "rig-1")                           # the board's USB serial changes: values kept
-    assert yaml.safe_load(open(path))["cameras"] == doc["cameras"]
+    with pytest.raises(rig_home.RigConflictError):              # another board says rig-1: never taken
+        rig_home.remember("USB2", "rig-1")
+    assert yaml.safe_load(open(path)) == doc
     assert RigConfig.load(rig_id="rig-1").cameras["a"]["mount"]["distance"] == 270.0
     assert rig_home.rig_id(RIG_SERIAL) == RIG_SERIAL
     RigConfig.load(rig_id="rig-1").save_local({"turntable": {"board": {"usb_serial": RIG_SERIAL}}})
@@ -259,7 +260,9 @@ def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_hom
         "staged over rig.yaml over config.yaml"
     assert staged.reload().cameras["b"]["uvc"]["absolute_focus"] == 30, "reloaded as it was loaded"
     assert RigConfig.load(rig_id="rig-4").local["cameras"]["b"]["uvc"] == {"absolute_focus": 21, "absolute_exposure_time": 300}
-    rig_home.remember("FEDCBA9876543210", "rig-4")                     # the board swapped: the tuned values stay
+    with pytest.raises(rig_home.RigConflictError, match="replaces that one"):
+        rig_home.remember("FEDCBA9876543210", "rig-4")                 # another board says rig-4: never taken
+    assert yaml.safe_load(open(path).read())["usb_serial"] == "0123456789ABCDEF", "the rig's board is kept"
     assert RigConfig.load(rig_id="rig-4").cameras["b"]["uvc"]["absolute_focus"] == 21
     with pytest.raises(RigConfigError, match="keeps only"):
         save_rig_local_uvc(base, {"a": {"gain": 3}})
@@ -373,7 +376,7 @@ def test_taking_a_rig_id_is_refused_when_it_could_mix_up_rigs(orca_home):
         with pytest.raises(rig_home.RigIdError, match=said):
             rig_home.adopt_id(BOARD, "rig-1", usb_serial=usb)
     (folder / "rig.yaml").write_text("cameras: [\n")
-    with pytest.raises(rig_home.RigIdError, match="no readable YAML"):
+    with pytest.raises(rig_home.RigConflictError, match="no readable YAML"):
         rig_home.adopt_id(BOARD, "rig-1")
     (folder / "rig.yaml").write_bytes(before[folder / "rig.yaml"])
     assert {p: p.read_bytes() for p in orca_home.rglob("*") if p.is_file()} == before, "nothing changed"
@@ -410,11 +413,11 @@ def test_an_id_two_folders_have_finds_neither(orca_home):
     for name in ("OLDBOARD0001", "OLDBOARD0002"):
         rig_home.rig_dir(name).mkdir(parents=True)
         (rig_home.rig_dir(name) / "rig.yaml").write_text(yaml.safe_dump({"id": "rig-1"}))
-    with pytest.raises(rig_home.RigIdError, match="several rig folders"):
+    with pytest.raises(rig_home.RigConflictError, match="several rig folders"):
         rig_home.rig_dir("rig-1")
     (rig_home.rigs_root() / "OLDBOARD0002" / "rig.yaml").unlink()
     (rig_home.rigs_root() / "rig-1").mkdir()
-    with pytest.raises(rig_home.RigIdError, match="several rig folders"):
+    with pytest.raises(rig_home.RigConflictError, match="several rig folders"):
         rig_home.rig_dir("rig-1")
 
 
@@ -435,3 +438,40 @@ def test_the_command_line_shows_the_rigs_and_takes_an_id(orca_home, capsys):
     assert rig_home.main(["show", "--usb-serial", BOARD]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["rig_id"] == "rig-1" and shown["rig_dir_of_rig_id"] == str(folder) and shown["rigs"][0]["id"] == "rig-1"
+
+
+@pytest.mark.no_rig
+def test_a_rig_yaml_that_does_not_parse_stops_every_lookup_loudly(orca_home):
+    """Review 28 Nov: a typo in one rig.yaml made it name nothing, so its rig fell back to "no id"
+    (or to another rig). Now every lookup that reads it refuses, and RigConfig says why."""
+    from visual_calibration.rig_config import RigConfigError
+    folder = filed_by_usb_serial(orca_home)
+    rig_home.adopt_id(BOARD, "rig-1")
+    (folder / "rig.yaml").write_text((folder / "rig.yaml").read_text() + "hand_study:\n  mask_only_max: 0.3\n   bad: [\n")
+    for lookup in (lambda: rig_home.rig_dir("rig-1"), lambda: rig_home.rig_id(BOARD), lambda: rig_home.rig_id(BOARD, "rig-1"),
+                   lambda: rig_home.remember(BOARD, "rig-1"), lambda: rig_home.rig_dir("rig-5")):
+        with pytest.raises(rig_home.RigConflictError, match="no readable YAML"):
+            lookup()
+    for rid in ("rig-1", BOARD, None):
+        with pytest.raises(RigConfigError, match="no readable YAML"):
+            RigConfig.load(rig_id=rid)
+    assert not issubclass(rig_home.RigConflictError, rig_home.RigIdError), "never taken for 'no id'"
+    assert "no readable YAML" in rig_home.describe()[0]["error"]
+
+
+@pytest.mark.no_rig
+def test_a_rig_id_another_board_has_is_refused(orca_home):
+    """Review 28 Nov: another board later given the same rig ID took the rig, and remember() wrote its
+    USB serial over the rig's board."""
+    folder = filed_by_usb_serial(orca_home)
+    rig_home.adopt_id(BOARD, "rig-1")
+    text = (folder / "rig.yaml").read_text()
+    for other in ("FEDCBA9876543210", "AAAA0000BBBB1111"):
+        with pytest.raises(rig_home.RigConflictError, match=f"board {other} says rig ID rig-1"):
+            rig_home.rig_id(other, "rig-1")
+        with pytest.raises(rig_home.RigConflictError):
+            rig_home.remember(other, "rig-1")
+    assert (folder / "rig.yaml").read_text() == text and rig_home.rig_id(BOARD, "rig-1") == "rig-1"
+    assert rig_home.rig_id(None, "rig-1") == "rig-1", "the id alone (offline) still names the rig"
+    assert rig_home.remember("FEDCBA9876543210", "rig-2") == "rig-2" and rig_home.rig_dir("rig-2").is_dir(), \
+        "that board with its own rig ID: its own rig"

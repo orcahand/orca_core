@@ -48,6 +48,12 @@ class RigIdError(ValueError):
     pass
 
 
+class RigConflictError(ValueError):
+    """The rig folders here contradict each other (a rig.yaml that does not parse, one id for two
+    folders, a rig ID another board has): fixed by hand, never guessed. Not a RigIdError, so no
+    caller takes it for "no id" and falls back to another rig."""
+
+
 def no_id_message() -> str:
     """Why a rig has no id and what gives it one (rig_id, rig_config.RigConfig.own_file)."""
     return ("the rig has no id: connect the rig in orca-ui once, or pin its board in its rig.yaml "
@@ -74,18 +80,19 @@ def _rig_files() -> list[Path]:
 
 
 def _doc(path: Path) -> dict:
-    """A rig.yaml read to find a rig by; one that does not parse names nothing (rig_config refuses it)."""
+    """A rig.yaml read to find a rig by ({} when there is none); RigConflictError when it does not parse."""
     try:
         doc = read_yaml(path) or {}
     except (OSError, yaml.YAMLError) as e:
-        logger.warning("%s: %s", path, e)
-        return {}
-    return doc if isinstance(doc, dict) else {}
+        raise RigConflictError(f"{path} is no readable YAML, so no rig is found by it: fix it ({e})") from e
+    if not isinstance(doc, dict):
+        raise RigConflictError(f"{path} is no mapping, so no rig is found by it: fix it")
+    return doc
 
 
 def _claims(rig_id: str) -> list[Path]:
     """The folders not named `rig_id` whose rig.yaml records it as their id."""
-    return [p.parent for p in _rig_files() if p.parent.name != rig_id and _doc(p).get("id") == rig_id]
+    return [p.parent for p in _rig_files() if _doc(p).get("id") == rig_id and p.parent.name != rig_id]   # every one read
 
 
 def rig_dir(rig_id: str) -> Path:
@@ -95,7 +102,7 @@ def rig_dir(rig_id: str) -> Path:
     claims = _claims(rig_id)
     if len(claims) > 1 or (claims and own.is_dir()):
         names = [c.name for c in claims] + ([own.name] if own.is_dir() else [])
-        raise RigIdError(f"rig id {rig_id} names several rig folders ({', '.join(names)}): keep one")
+        raise RigConflictError(f"rig id {rig_id} names several rig folders ({', '.join(names)}): keep one")
     return claims[0] if claims else own
 
 
@@ -121,10 +128,20 @@ def rig_id(usb_serial: str | None = None, identity: str | None = None) -> str:
     """The rig's id: its board's rig ID; else the id of the rig this USB serial is filed under (a
     board with a rig ID, seen before, or a rig filed under the USB serial itself); else the USB
     serial. A board given a rig ID no rig has yet, whose USB serial is filed under a rig already,
-    stays that rig's until the rig takes the ID (`adopt_id`): one rig's files never split in two."""
+    stays that rig's until the rig takes the ID (`adopt_id`): one rig's files never split in two.
+    RigConflictError for a rig ID whose rig names other boards: one ID, one rig."""
     filed = _filed_under(usb_serial) if usb_serial else None
     if is_rig_identity(identity):
-        if rig_dir(str(identity)).is_dir() or filed is None:
+        home = rig_dir(str(identity))
+        if home.is_dir():
+            boards = board_serials(_doc(home / RIG_FILE))
+            if usb_serial and boards and usb_serial not in boards:
+                raise RigConflictError(
+                    f"board {usb_serial} says rig ID {identity}, but rig folder {home.name} is board "
+                    f"{', '.join(sorted(boards))}'s: give this board its own rig ID, or, for a board that "
+                    f"replaces that one, put its USB serial in {home / RIG_FILE} (usb_serial, turntable.board.usb_serial)")
+            return str(identity)
+        if filed is None:
             return str(identity)
         logger.warning("the rig board says rig ID %s, but its USB serial is filed under rig folder %s: that rig is "
                        "used until it takes the ID (python -m visual_calibration.rig_home adopt-id %s %s)",
@@ -150,12 +167,13 @@ def local_rig_id() -> str | None:
 
 def remember(usb_serial: str | None, identity: str | None) -> str:
     """The id of a rig board seen now. A board with a rig ID gets its USB serial recorded in its
-    rig's folder, so the rig is found from that USB serial, when pinned, as well."""
+    rig's folder when that names no board yet, so the rig is found from that USB serial, when
+    pinned, as well; another board's is never replaced (rig_id refuses it)."""
     rid = rig_id(usb_serial, identity)
     if is_rig_identity(identity) and usb_serial and rid == identity:
         path = rig_dir(rid) / RIG_FILE
-        doc = read_yaml(path) or {}
-        if usb_serial not in board_serials(doc):
+        doc = _doc(path)
+        if not board_serials(doc):
             path.parent.mkdir(parents=True, exist_ok=True)
             write_yaml_atomic(path, {**doc, "id": rid, "usb_serial": usb_serial})     # its other keys kept
     return rid
@@ -167,9 +185,12 @@ def describe() -> list[dict]:
     out = []
     root = rigs_root()
     for d in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
-        out.append({"folder": d.name, "id": _id_of(d), "rig_yaml": (d / RIG_FILE).is_file(),
-                    "usb_serials": sorted(board_serials(_doc(d / RIG_FILE))),
-                    "files": sorted(p.name for p in d.iterdir() if p.is_file()),
+        row = {"folder": d.name, "rig_yaml": (d / RIG_FILE).is_file()}
+        try:
+            row.update(id=_id_of(d), usb_serials=sorted(board_serials(_doc(d / RIG_FILE))))
+        except RigConflictError as e:
+            row.update(id=None, error=str(e))
+        out.append({**row, "files": sorted(p.name for p in d.iterdir() if p.is_file()),
                     "sessions": sum(1 for p in d.glob("sessions/*") if p.is_dir()),
                     "runs": sum(1 for _ in d.glob("runs/*/*/run.yaml"))})
     return out
@@ -226,7 +247,7 @@ def adopt_id(folder_id: str, new_id: str, usb_serial: str | None = None, dry_run
     was is kept beside it, rig.yaml.before-<new_id>.<time>). Nothing moves: every path and record
     that names the folder stays valid, and `rig_dir(new_id)` finds it.
 
-    Refused (RigIdError, nothing changed) unless `new_id` is a rig ID no other rig has (no folder
+    Refused (RigIdError or RigConflictError, nothing changed) unless `new_id` is a rig ID no other rig has (no folder
     named by it, no other rig.yaml recording it), the folder has no other id, and the board is
     known: the one USB serial its rig.yaml names (`usb_serial` must be it, when given), or, for a
     rig.yaml that names none, `usb_serial` given and equal to the folder's name. No other rig may
@@ -305,7 +326,7 @@ def _show(a) -> dict:
             out["rig_dir_of_rig_id"] = str(rig_dir(out["rig_id"]))
         if a.rig_id:
             out["rig_dir"] = str(rig_dir(a.rig_id))
-    except RigIdError as e:
+    except (RigIdError, RigConflictError) as e:
         out["error"] = str(e)
     return out
 
@@ -325,7 +346,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     try:
         out = _show(a) if a.cmd == "show" else adopt_id(a.folder, a.rig_id, a.usb_serial, a.dry_run)
-    except RigIdError as e:
+    except (RigIdError, RigConflictError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
     print(json.dumps(out, indent=1, default=str))
