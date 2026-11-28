@@ -56,8 +56,9 @@ computer's or the board's.
   run), collects the 58-pose training block (each joint at its low end, two thirds and high end, 6
   random) plus the fixed 26-pose held-out set (`hand_study/heldout_v1.json`, the same in every run) at 5
   plate stops, with the solve workers beside it. A pose's bad photo (mask_only over its camera's
-  limit: A 0.15, B 0.20, or fingers missed) is left out and the pose solved again; the pose stays while
-  each camera keeps 2 good views. It stages the fitted hard stops in the run (`proposed/joint_ranges.yaml`),
+  limit: A 0.15, B 0.20) is left out and the pose solved again; the pose stays while each camera
+  keeps 2 good views. A view whose mask misses the fingers shows a wrong solve: never left out, the
+  pose is suspect. It stages the fitted hard stops in the run (`proposed/joint_ranges.yaml`),
   scores the board's ranges and the fit on the held-out poses (`proposed/accuracy.json`: RMS, median,
   max, n poses and values, a 95 % bootstrap range), keeps the board's range for a joint whose fit is
   worse in 95 % of the resamples and by at least 0.2° held-out RMS (and for every joint when the

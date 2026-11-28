@@ -8,12 +8,15 @@ from visual_calibration.rig_config import RigConfig, RigConfigError
 
 class Fit:
     """estimate.StudyFit with a stand-in solve: a view's quality from `masks` {(angle, camera): mask_only}
-    (0.05 when not named; `after`: the masks of each later solve in turn, the last one for the rest)."""
+    (0.05 when not named; `after`: the masks of each later solve in turn, the last one for the rest;
+    `fingers`: finger_missed of the views named, 0 for the rest). The rig's calibration has cameras a, b."""
 
-    def __init__(self, masks, after=None, hs=None):
+    def __init__(self, masks, after=None, hs=None, fingers=None):
         from hand_study import estimate
         self.f = estimate.StudyFit.__new__(estimate.StudyFit)
         self.f.usable = lambda frames: frames
+        self.f.cameras = {"a": None, "b": None}
+        self.fingers = fingers or {}
         self.f.rig = type("Rig", (), {"hand_study": {**estimate.HAND_STUDY_DEFAULTS, **(hs or {})}})()
         self.masks, self.after, self.calls = masks, after, []
         self.f.solve_views = self.solve_views
@@ -22,7 +25,8 @@ class Fit:
         from hand_study import estimate
         masks = self.after[min(len(self.calls), len(self.after)) - 1] if self.after and self.calls else self.masks
         self.calls.append([(f[0], f[2] if len(f) > 2 else "a") for f in frames])
-        quality = [{"angle": f[0], **({"camera": f[2]} if len(f) > 2 else {}), "model_only": 0.0, "finger_missed": 0.0,
+        quality = [{"angle": f[0], **({"camera": f[2]} if len(f) > 2 else {}), "model_only": 0.0,
+                    "finger_missed": self.fingers.get((f[0], f[2] if len(f) > 2 else "a"), 0.0),
                     "mask_only": masks.get((f[0], f[2] if len(f) > 2 else "a"), 0.05)} for f in frames]
         return {"joints": {}, "rms_px": 5.0, "quality": quality,
                 "suspect": estimate.suspect(quality, estimate.mask_limits(self.f.rig.hand_study))}
@@ -66,6 +70,27 @@ def test_a_pose_keeps_at_least_two_good_views_per_camera_or_is_suspect():
         assert out["suspect"] and "dropped_views" not in out, "STUDY_DROP_VIEWS=0: the pose as before"
     finally:
         estimate.DROP_VIEWS = old
+
+
+def test_a_view_missing_the_fingers_is_not_left_out_its_pose_is_suspect():
+    """finger_missed says the solve is wrong, not the photo: dropping that view would hide it."""
+    fit = Fit({}, fingers={(112.5, "b"): 0.4})
+    out = fit.f.solve(FRAMES, {}, None)
+    assert out["solves"] == 1 and not out["dropped_views"] and len(fit.calls) == 1
+    assert [w["kind"] for w in out["suspect"]] == ["finger_missed"]
+    both = Fit({(45.0, "a"): 0.3}, after=[{}], fingers={(112.5, "b"): 0.4}).f.solve(FRAMES, {}, None)
+    assert [d["kind"] for d in both["dropped_views"]] == ["mask_only"] and both["suspect"][0]["kind"] == "finger_missed"
+
+
+def test_too_few_views_of_a_camera_make_the_pose_suspect_before_any_view_is_dropped():
+    """Checked against the rig's cameras first, not only once a bad view is found."""
+    one_b = FRAMES[:3] + FRAMES[3:4]
+    fit = Fit({})
+    out = fit.f.solve(one_b, {}, None)
+    assert out["solves"] == 1 and out["suspect"][-1]["kind"] == "few_views" and "camera b 1" in out["suspect"][-1]["text"]
+    out = Fit({}).f.solve(FRAMES[:3], {}, None)                       # camera b took no photo at all
+    assert out["suspect"][-1]["kind"] == "few_views" and out["suspect"][-1]["views"] == {"a": 3, "b": 0}
+    assert not Fit({}).f.solve(FRAMES, {}, None)["suspect"]
 
 
 def test_the_mask_limits_are_the_rig_s_per_camera():

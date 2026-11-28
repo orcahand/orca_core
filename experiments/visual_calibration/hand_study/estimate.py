@@ -391,22 +391,30 @@ class StudyFit(LiveHandFit):
     def solve(self, frames, q0: dict, mount: np.ndarray | None, rounds: int = 2, split: bool = True) -> dict:
         """The pose from its views (`solve_views`), the bad photos left out, not the whole pose: a view
         whose mask the solution does not explain (mask_only over its camera's limit, the rig's
-        hand_study.mask_only_max / mask_only_max_camera) or that misses the fingers (finger_missed over
-        FINGER_MISSED_MAX) is dropped and the pose solved again without it, at most DROP_PASSES times
-        (a view bad only at the new solution goes too). The pose is kept while every camera keeps at
-        least the rig's hand_study.min_views_per_camera good views; else, or still with a bad view
-        after the last pass, it is suspect (left out of every analysis), saying why. `dropped_views`:
-        the views left out, each with its kind and share; `solves`: how often it was solved.
-        STUDY_DROP_VIEWS=0: one solve with every view (a suspect view makes the pose suspect)."""
+        hand_study.mask_only_max / mask_only_max_camera: a rod, a cable, a shadow in that photo) is
+        dropped and the pose solved again without it, at most DROP_PASSES times (a view bad only at the
+        new solution goes too). A view whose mask misses the model's fingers (finger_missed over
+        FINGER_MISSED_MAX) is never dropped: it shows a wrong solve, which leaving it out would hide;
+        the pose is suspect. The pose is kept while every camera of the rig's calibration keeps at least
+        the rig's hand_study.min_views_per_camera good views (checked first too: a camera with too few
+        photos makes it suspect at once); else, or still with a bad view after the last pass, it is
+        suspect (left out of every analysis), saying why. `dropped_views`: the views left out, each with
+        its kind and share; `solves`: how often it was solved. STUDY_DROP_VIEWS=0: one solve with every
+        view (a suspect view makes the pose suspect)."""
         frames = self.usable(frames)
         out = self.solve_views(frames, q0, mount, rounds, split)
         if not DROP_VIEWS:
             return out
         hs = self.rig.hand_study
         need = int(hs.get("min_views_per_camera", MIN_VIEWS_PER_CAMERA))
-        cams = sorted({frame(f)[2] for f in frames})
+        cams = sorted(getattr(self, "cameras", None) or {frame(f)[2] for f in frames})
         dropped: list[dict] = []
         solves = 1
+        out["dropped_views"], out["solves"], out["n_views_all"] = dropped, solves, len(frames)
+        left = {c: sum(frame(f)[2] == c for f in frames) for c in cams}
+        if min(left.values()) < need:
+            out["suspect"] = [*out["suspect"], few_views(left, need)]
+            return out
         for _ in range(DROP_PASSES):
             bad = [w for w in suspect(out["quality"], mask_limits(hs)) if w["kind"] in VIEW_KINDS]
             if not bad:
@@ -418,9 +426,7 @@ class StudyFit(LiveHandFit):
                 if view_of(w) not in {view_of(d) for d in dropped}:
                     dropped.append(w)
             if min(left.values()) < need:
-                short = ", ".join(f"camera {c} {n}" for c, n in left.items() if n < need)
-                out["suspect"] = [*out["suspect"], {"kind": "few_views", "views": left,
-                                                    "text": f"too few good views left ({short}; needs {need} a camera)"}]
+                out["suspect"] = [*out["suspect"], few_views(left, need)]
                 break
             out = self.solve_views(keep, q0, mount, rounds, split)
             solves += 1
@@ -527,7 +533,13 @@ FINGER_MISSED_MAX = 0.25
 DROP_VIEWS = os.environ.get("STUDY_DROP_VIEWS", "1") != "0"
 DROP_PASSES = 2                 # re-solves without the bad views (resolve_pc's: then still bad = suspect)
 MIN_VIEWS_PER_CAMERA = HAND_STUDY_DEFAULTS["min_views_per_camera"]
-VIEW_KINDS = ("mask_only", "finger_missed")      # what one view says; full_views / unsettled are the pose's
+VIEW_KINDS = ("mask_only",)     # a view left out for it; finger_missed (a wrong solve), full_views, unsettled: the pose suspect
+
+
+def few_views(left: dict[str, int], need: int) -> dict:
+    """The suspect entry of a pose with a camera under `need` good views (`left`: per camera)."""
+    short = ", ".join(f"camera {c} {n}" for c, n in left.items() if n < need)
+    return {"kind": "few_views", "views": left, "text": f"too few good views left ({short}; needs {need} a camera)"}
 
 
 def mask_limits(hand_study: dict) -> dict[str, float]:
