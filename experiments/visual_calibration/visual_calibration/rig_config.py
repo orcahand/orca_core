@@ -109,7 +109,11 @@ def _staged(raw: dict, uvc: Mapping[str, Mapping] | None) -> dict:
 
 
 def rigs_dir() -> str:
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rigs")
+    """The tracked rigs: experiments/visual_calibration/rigs in a checkout, visual_calibration/rigs
+    in an installed orca_core (the wheel puts them inside the package)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    inside = os.path.join(here, "rigs")
+    return inside if os.path.isdir(inside) else os.path.join(os.path.dirname(here), "rigs")
 
 
 def get_rig_path(name: str = DEFAULT_RIG_NAME, version: str | None = None) -> str:

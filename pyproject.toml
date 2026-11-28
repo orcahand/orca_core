@@ -67,4 +67,19 @@ requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["orca_core"]
+# orca_core, and the camera rig's code (experiments/visual_calibration, run by orca-ui's visual
+# calibration): its packages are imported top-level (`visual_calibration`, `hand_study`), so they
+# ship top-level, beside orca_core; visual_calibration carries the hand model (hand_description/)
+# and the rig's tracked config (rigs/, rig_config.rigs_dir). Mapped with sources, not
+# force-include, so .gitignore holds for every file and an editable install copies nothing.
+only-include = [
+    "orca_core",
+    "experiments/visual_calibration/visual_calibration",
+    "experiments/visual_calibration/hand_study",
+    "experiments/visual_calibration/rigs",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+"experiments/visual_calibration/hand_study" = "hand_study"
+"experiments/visual_calibration/rigs" = "visual_calibration/rigs"
+"experiments/visual_calibration/visual_calibration" = "visual_calibration"

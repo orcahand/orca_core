@@ -1,7 +1,10 @@
 """The hand as the camera sees it: the orcahand_description URDF + link meshes.
 
-The source of truth is the sibling repo ``orcahand_description`` (v2 URDF and
-STLs); ``ORCAHAND_DESCRIPTION`` points elsewhere. Joint angles are degrees in
+The source of truth is the repo ``orcahand_description`` (v2 URDF and STLs). This
+package ships a copy pinned to one of its commits (``hand_description/``, its
+SOURCE.yaml; refreshed with orca_core's tools/sync_hand_description.py), so an
+installed orca_core needs no checkout; ``ORCAHAND_DESCRIPTION`` points at a
+checkout instead (then the only place looked). Joint angles are degrees in
 the URDF's own axis convention (not orca_core's motor signs), keyed by the
 name without the side prefix (``index_mcp``). Lengths in metres.
 """
@@ -18,13 +21,24 @@ import numpy as np
 from orca_core.kinematics.transforms import Transform, rotation_about_axis
 
 DESCRIPTION_ENV = "ORCAHAND_DESCRIPTION"
+BUNDLED = Path(__file__).resolve().parent / "hand_description"     # the pinned copy this package ships
 
 
 def description_root() -> Path | None:
-    """The orcahand_description checkout: $ORCAHAND_DESCRIPTION, else next to the orca_core checkout."""
+    """The hand model's root (v2/models/urdf below it): the orcahand_description checkout
+    $ORCAHAND_DESCRIPTION names, else the copy this package ships; None when that one has none."""
     env = os.environ.get(DESCRIPTION_ENV)
-    root = Path(env) if env else Path(__file__).resolve().parents[4] / "orcahand_description"
+    root = Path(env) if env else BUNDLED
     return root if (root / "v2" / "models" / "urdf").is_dir() else None
+
+
+def bundled_commit() -> str | None:
+    """The orcahand_description commit the shipped copy was taken from (its SOURCE.yaml)."""
+    from orca_core.utils.utils import read_yaml
+    try:
+        return (read_yaml(str(BUNDLED / "SOURCE.yaml")) or {}).get("commit")
+    except Exception:                         # unreadable: the copy is still what it is
+        return None
 
 
 def read_stl(path: Path) -> np.ndarray:
@@ -101,7 +115,8 @@ class HandModel:
     def load(cls, side: str = "right", root: Path | None = None) -> HandModel:
         root = root or description_root()
         if root is None:
-            raise FileNotFoundError(f"orcahand_description not found; set {DESCRIPTION_ENV}")
+            raise FileNotFoundError(f"no hand model: {DESCRIPTION_ENV} names no orcahand_description checkout "
+                                    f"(v2/models/urdf), or this package lacks its copy {BUNDLED}")
         return cls(root / "v2" / "models" / "urdf" / f"orcahand_{side}.urdf", side)
 
     def _topological(self) -> list[Joint]:

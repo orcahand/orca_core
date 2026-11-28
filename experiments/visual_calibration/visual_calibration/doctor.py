@@ -1,8 +1,8 @@
 """Is this Mac ready for the rig? Every check prints ok / warn / error, what it found and the
 exact command that fixes it. Nothing is opened (no camera, no serial port), nothing downloaded.
 
-    python -m visual_calibration.doctor            # from experiments/visual_calibration
-    python -m visual_calibration.doctor --json     # the list run() returns
+    python -m visual_calibration.doctor            # from experiments/visual_calibration, or any
+    python -m visual_calibration.doctor --json     # folder with an installed orca_core: the list run() returns
 
 ``run(checks=None)`` is the contract orca-ui serves at ``GET /api/visual-calibration/doctor``: a
 list of ``{name, status, detail, fix}``, ``status`` one of ok / warn / error, ``fix`` the command
@@ -27,8 +27,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 OK, WARN, ERROR = "ok", "warn", "error"
-EXPERIMENT = Path(__file__).resolve().parents[1]          # experiments/visual_calibration
+EXPERIMENT = Path(__file__).resolve().parents[1]          # experiments/visual_calibration (installed: site-packages)
 CHECKOUT = Path(__file__).resolve().parents[3]            # the orca_core checkout
+# This code runs from an orca_core checkout, not from an installed wheel (which ships
+# visual_calibration and hand_study beside orca_core in site-packages, without the checkout's scripts).
+IN_CHECKOUT = (CHECKOUT / "pyproject.toml").is_file() and (CHECKOUT / "orca_core").is_dir()
 PYTHON_TESTED = (3, 12)
 PYTHON_MIN = (3, 11)
 BIREFNET_FILES = ("config.json", "birefnet.py", "BiRefNet_config.py", "model.safetensors")
@@ -122,6 +125,14 @@ class Probe:
         """A sibling checkout where setup_rig.sh looks for it: $env, else beside orca_core."""
         return Path(self.environ.get(env) or CHECKOUT.parent / name)
 
+    def version(self, dist: str) -> str | None:
+        """The installed version of the distribution `dist`, None when it is not installed."""
+        from importlib import metadata
+        try:
+            return metadata.version(dist)
+        except metadata.PackageNotFoundError:
+            return None
+
 
 def _result(status: str, detail: str, fix: str = "") -> dict:
     return {"status": status, "detail": detail, "fix": "" if status == OK else fix}
@@ -132,12 +143,23 @@ def _q(path) -> str:
 
 
 def _install_rig(p: Probe, *extra: str) -> str:
+    if not IN_CHECKOUT:                       # an installed orca_core: its rig extra, at the version it is
+        version = p.version("orca_core")
+        return " ".join(["uv pip install --python", _q(p.executable), *extra,
+                         _q(f"orca-core[rig]=={version}" if version else "orca-core[rig]")])
     return " ".join(["uv pip install --python", _q(p.executable), *extra, "-r", _q(CHECKOUT / "pyproject.toml"),
                      "--extra rig"])
 
 
 def _setup_rig() -> str:
+    if not IN_CHECKOUT:
+        return "install orca-ui[rig] into a Python 3.12 environment (uv venv --python 3.12)"
     return f"{_q(EXPERIMENT / 'setup_rig.sh')}   # again"
+
+
+def _here() -> str:
+    """`cd` to the experiment for a command run from it: only in a checkout (installed, it is importable anywhere)."""
+    return f"cd {_q(EXPERIMENT)} && " if IN_CHECKOUT else ""
 
 
 def _git_branch(p: Probe, path: Path) -> str | None:
@@ -207,7 +229,7 @@ def check_birefnet_weights(p: Probe) -> dict:
     from hand_study.segment import BIREFNET_REPO, BIREFNET_REVISION
     hub = hub_cache(p.environ, p.home())
     snap = hub / f"models--{BIREFNET_REPO.replace('/', '--')}" / "snapshots" / BIREFNET_REVISION
-    fix = (f"cd {_q(EXPERIMENT)} && {_q(p.executable)} -c "
+    fix = (f"{_here()}{_q(p.executable)} -c "
            "'from hand_study.segment import BiRefNet; BiRefNet()'   # downloads ~450 MB once")
     missing = [f for f in BIREFNET_FILES if not (snap / f).is_file()]
     if not missing:
@@ -221,13 +243,20 @@ def check_birefnet_weights(p: Probe) -> dict:
 
 
 def check_orcahand_description(p: Probe) -> dict:
-    from visual_calibration.hand_model import DESCRIPTION_ENV, description_root
+    from visual_calibration.hand_model import BUNDLED, DESCRIPTION_ENV, bundled_commit, description_root
     root = description_root()
+    if not p.environ.get(DESCRIPTION_ENV):    # the copy this package ships
+        if root is None:
+            return _result(ERROR, f"the hand model this orca_core ships is missing ({BUNDLED})",
+                           f"export {DESCRIPTION_ENV}=<an orcahand_description checkout>, or reinstall orca_core")
+        commit = bundled_commit()
+        return _result(OK, f"the hand model shipped with orca_core: orcahand_description"
+                           f"{f' {commit[:12]}' if commit else ''} ({root})")
     looked = p.place(DESCRIPTION_ENV, "orcahand_description")
     fix = (f"git clone git@github.com:orcahand/orcahand_description.git {_q(looked)}"
-           f"   # or export {DESCRIPTION_ENV}=<its checkout>")
+           f"   # or unset {DESCRIPTION_ENV}: orca_core ships the hand model")
     if root is None:
-        return _result(ERROR, f"no orcahand_description checkout (v2/models/urdf) at {looked}", fix)
+        return _result(ERROR, f"no orcahand_description checkout (v2/models/urdf) at {looked} ({DESCRIPTION_ENV})", fix)
     branch = _git_branch(p, root)
     if branch not in (None, "main"):
         return _result(WARN, f"{root} on {branch}, not main", f"git -C {_q(root)} switch main")
@@ -243,7 +272,7 @@ def check_uvcc(p: Probe) -> dict:
     if cmd[0] == "npx":                     # only what npx has cached: the doctor downloads nothing
         cmd = [cmd[0], "--no-install", "--prefer-offline",
                *(a for a in cmd[1:] if a not in ("--yes", "-y", "--no-install", "--prefer-offline"))]
-    fetch = f"{TOOL} --version   # downloads it once (network); setup_rig.sh does this"
+    fetch = f"{TOOL} --version   # downloads it once (network)" + ("; setup_rig.sh does this" if IN_CHECKOUT else "")
     try:
         r = p.run([*cmd, "--version"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
@@ -259,6 +288,11 @@ def check_uvcc(p: Probe) -> dict:
 
 def check_orca_core(p: Probe) -> dict:
     fix = f"cd {_q(p.place('ORCA_UI', 'orca_ui'))} && ./dev local {_q(CHECKOUT)}   # or {_setup_rig()}"
+    mine = CHECKOUT / "orca_core"             # the orca_core this experiment belongs to
+    if not IN_CHECKOUT:                       # installed: the one the same wheel put beside it
+        version = p.version("orca_core")
+        mine, fix = EXPERIMENT / "orca_core", (f"uv pip install --python {_q(p.executable)} --reinstall "
+                                               + _q(f"orca-core=={version}" if version else "orca-core"))
     try:
         if p.orca_core_file is not None:
             where = Path(p.orca_core_file()).resolve().parent
@@ -267,8 +301,9 @@ def check_orca_core(p: Probe) -> dict:
             where = Path(orca_core.__file__).resolve().parent
     except Exception as e:
         return _result(ERROR, f"orca_core does not import: {e}", fix)
-    if where != (CHECKOUT / "orca_core").resolve():
-        return _result(ERROR, f"orca_core is imported from {where}, not this checkout ({CHECKOUT})", fix)
+    if where != mine.resolve():
+        return _result(ERROR, f"orca_core is imported from {where}, not this checkout ({CHECKOUT})" if IN_CHECKOUT
+                       else f"orca_core is imported from {where}, not the one installed with this rig code ({mine})", fix)
     try:
         board_push = importlib.import_module("orca_core.board_push")
         if not callable(getattr(board_push, "board_contents", None)):
@@ -276,13 +311,20 @@ def check_orca_core(p: Probe) -> dict:
     except Exception as e:
         return _result(ERROR, f"orca_core at {where} lacks the board store ({e}): not internal/rig-calibration?",
                        f"git -C {_q(CHECKOUT)} switch {RIG_BRANCH}")
-    branch = _git_branch(p, CHECKOUT)
+    branch = _git_branch(p, CHECKOUT) if IN_CHECKOUT else None
     if branch not in (None, RIG_BRANCH):
         return _result(WARN, f"{where} on {branch}, not {RIG_BRANCH}", f"git -C {_q(CHECKOUT)} switch {RIG_BRANCH}")
     return _result(OK, f"{where}" + (f" ({branch})" if branch else ""))
 
 
 def check_orca_ui(p: Probe) -> dict:
+    named = p.environ.get("ORCA_UI")                         # a checkout; in a hand run's processes the console's URL
+    if not IN_CHECKOUT and not (named and Path(named).is_dir()):     # installed: orca-ui beside it
+        version = p.version("orca_ui")
+        if version is None:
+            return _result(WARN, f"orca-ui is not installed in {p.executable}",
+                           f"uv pip install --python {_q(p.executable)} 'orca-ui[rig]'")
+        return _result(OK, f"orca-ui {version} (installed)")
     ui = p.place("ORCA_UI", "orca_ui")
     if not (ui / "orca_ui").is_dir():
         return _result(WARN, f"no orca_ui checkout at {ui}",
@@ -300,6 +342,10 @@ def check_firmware(p: Probe) -> dict:
     pinned = p.environ.get(board_push.FIRMWARE_REPO_ENV)
     how = f"{board_push.FIRMWARE_REPO_ENV}={pinned}" if pinned else "beside orca_core"
     optional = " (only needed to write a hand's board)"
+    if not pinned and not IN_CHECKOUT:        # installed: nothing sits beside orca_core to find
+        return _result(WARN, f"no orca_firmware checkout: {board_push.FIRMWARE_REPO_ENV} names none{optional}",
+                       f"git clone git@github.com:orcahand/orca_firmware.git <dir> && git -C <dir> switch "
+                       f"{FIRMWARE_BRANCH} && export {board_push.FIRMWARE_REPO_ENV}=<dir>")
     if not repo.is_dir():
         return _result(WARN, f"no orca_firmware checkout at {repo} ({how}){optional}",
                        f"git clone git@github.com:orcahand/orca_firmware.git {_q(repo)} && "
@@ -385,7 +431,7 @@ def check_camera_identity(p: Probe) -> dict:
         return _result(ERROR, f"{len(names)} camera(s) enabled in {config} ({', '.join(names)}), the rig needs {MIN_CAMERAS}",
                        f"set cameras.b.enabled: true in {config}")
     devices = {c: dict(((rig.cameras[c].get("uvc") or {}).get("device")) or {}) for c in names}
-    fix = f"cd {_q(EXPERIMENT)} && {_q(p.executable)} -m visual_calibration.sweep --assign-cameras"
+    fix = f"{_here()}{_q(p.executable)} -m visual_calibration.sweep --assign-cameras"
     for c, d in devices.items():
         if d.get("vendor") is None or d.get("product") is None:
             return _result(ERROR, f"camera {c}: no uvc.device vendor/product in {config}", fix)
