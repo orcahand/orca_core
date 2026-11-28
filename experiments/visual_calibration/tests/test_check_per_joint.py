@@ -65,6 +65,47 @@ def test_a_joint_over_its_limit_is_checked_again_and_fails_only_twice(tmp_path, 
     looks.clear()
     second["pinky_mcp"] = "pass"
     shoot(val)
+    first_look = (val / "retakes" / "p0-recheck" / "meta.json").stat().st_mtime_ns
     n.check({"name": "check", "kind": "check", "run": "c1", "from": str(val)})
     res = json.loads((tmp_path / "proposed" / "check.json").read_text())
     assert res["ok"] and res["failed"] == [] and res["recheck"]["passed"] == ["ring_pip", "pinky_mcp"]
+    assert (val / "retakes" / "p0-recheck-2" / "meta.json").exists(), "a re-run's recheck beside the first, not in it"
+    assert (val / "retakes" / "p0-recheck" / "meta.json").stat().st_mtime_ns == first_look
+    assert not (val / "retakes" / "p0-recheck" / "p0").exists() and res["attempts"]["p0"] == 1
+
+
+def test_a_joint_the_recheck_cannot_measure_is_not_measured_not_failed(tmp_path, monkeypatch):
+    from hand_study import collect, hardstops, night, quick
+    val = tmp_path / "C01-check"
+    ids = [f"p{k}" for k in range(12)]
+    (val / "configs").mkdir(parents=True)
+    (val / "plan.json").write_text(json.dumps({"configs": [{"id": i, "q": {}} for i in ids]}))
+
+    def shoot(session, limit=None, log=print):
+        for i in ids:
+            (session / "configs" / i).mkdir(parents=True, exist_ok=True)
+            (session / "configs" / i / "meta.json").write_text("{}")
+    shoot(val)
+    looks = []
+
+    def in_force(val_, run, min_solved, m):
+        looks.append(1)
+        joints = {j: {"rms": 1.0, "limit": 2.0, "state": "pass"} for j in JOINTS}
+        joints["thumb_dip"] = {"n": 3, "rms": None, "state": "not measured"}
+        joints["ring_pip"] = ({"n": 12, "rms": 3.0, "limit": 2.0, "state": "fail"} if len(looks) == 1
+                              else {"n": 4, "rms": 1.0, "state": "not measured"})
+        failed = [j for j, d in joints.items() if d["state"] == "fail"]
+        return {"n": 12, "n_all": 12, "poses": 12, "min_solved": min_solved, "unsolved": [], "joints": joints,
+                "failed": failed, "not_measured": [j for j, d in joints.items() if d["state"] == "not measured"],
+                "ok": not failed, "accuracy": {"all": {"rms": 1.2, "max": 3.0}}, "measured_after": None, "differs": []}
+    monkeypatch.setattr(quick, "in_force", in_force)
+    monkeypatch.setattr(collect, "run", shoot)
+    monkeypatch.setattr(hardstops, "OUT", tmp_path / "proposed")
+    n = night.Night.__new__(night.Night)
+    n.log = lambda msg: None
+    n.wait_for_solves = lambda sessions, what: None
+    n.check({"name": "check", "kind": "check", "run": "c1", "from": str(val)})
+    res = json.loads((tmp_path / "proposed" / "check.json").read_text())
+    assert res["ok"] and res["failed"] == [] and res["not_measured"] == ["thumb_dip", "ring_pip"]
+    assert res["recheck"]["not_measured"] == ["ring_pip"] and res["recheck"]["passed"] == []
+    assert res["joints"]["ring_pip"]["first"]["rms"] == 3.0 and len(looks) == 2

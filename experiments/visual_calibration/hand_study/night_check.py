@@ -34,9 +34,15 @@ VALIDATION = protocols.HELDOUT_BLOCK    # the measurement's held-out block (nigh
 
 
 def check_block(in_force: dict) -> tuple[list[dict], list[dict]]:
-    """The check poses commanded under the ranges in force, and those that collide there (skipped)."""
+    """The check poses commanded under the ranges in force, and those that collide there (skipped).
+    Fewer than CHECK_MIN_SOLVED left: the check could never pass, so it is not planned (SystemExit)."""
     b = Builder()
-    return protocols.collision_free(b, protocols.heldout(in_force, ids=protocols.check_ids()))
+    poses, skipped = protocols.collision_free(b, protocols.heldout(in_force, ids=protocols.check_ids()))
+    if len(poses) < CHECK_MIN_SOLVED:
+        raise SystemExit(f"the check cannot be planned: {len(skipped)} of its {len(poses) + len(skipped)} poses "
+                         f"collide under the ranges in force ({', '.join(c['id'] for c in skipped)}), "
+                         f"{len(poses)} left (needs {CHECK_MIN_SOLVED})")
+    return poses, skipped
 
 
 def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: str, of: str, in_force_cfg: Path) -> dict:

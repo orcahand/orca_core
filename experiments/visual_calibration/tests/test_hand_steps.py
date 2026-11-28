@@ -184,6 +184,22 @@ def test_the_check_is_12_of_the_fixed_held_out_poses_with_every_joint_exercised(
         assert max(u) - min(u) >= 0.6, j
 
 
+def test_a_check_with_too_many_poses_colliding_is_not_planned(monkeypatch):
+    from hand_study import protocols
+    from hand_study.configs import JOINTS, ROM
+    rom = {j: list(map(float, ROM[j])) for j in JOINTS}
+    poses, skipped = night_check.check_block(rom)
+    assert len(poses) + len(skipped) == 12 and len(poses) >= night_check.CHECK_MIN_SOLVED
+    real = protocols.collision_free
+
+    def touching(b, configs):
+        kept, skip = real(b, configs)
+        return kept[:9], skip + kept[9:]
+    monkeypatch.setattr(protocols, "collision_free", touching)
+    with pytest.raises(SystemExit, match="3 of its 12 poses collide .* 9 left \\(needs 10\\)"):
+        night_check.check_block(rom)
+
+
 def rows(n_good: int, n_bad: int = 0) -> list[dict]:
     good = [{"id": f"p{k}", "rms_px": 3.0, "motor": {"index_mcp": 0.5}, "measured": {"index_mcp": 41.0}, "split": {}}
             for k in range(n_good)]
@@ -247,6 +263,8 @@ def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_pat
     assert res["ok"] and res["of"] == str(of) and seen["min_solved"] == night_check.CHECK_MIN_SOLVED
     assert seen["measured"]["stops"] == STOPS, "the measured stops, to tell what is in force"
     n = 9
+    for k in range(12):                                     # taken: the retake keeps them in retakes/
+        (tmp_path / "C01-check" / "configs" / f"p{k}").mkdir(parents=True, exist_ok=True)
     with pytest.raises(night.Abort, match="solved 9 of its 12 poses well \\(needs 10\\); not solved well: "
                                           "p9 \\(2 attempts\\), p10 \\(2 attempts\\), p11 \\(2 attempts\\)"):
         n_.check(step)
@@ -290,6 +308,16 @@ def test_a_check_pose_not_solved_well_is_taken_again(tmp_path, monkeypatch):
     taken, res = check_night(tmp_path, monkeypatch, {"p3": 1})
     assert res["ok"] and res["attempts"]["p3"] == 2 and taken["p3"] == 2 and taken["p0"] == 1
     assert (tmp_path / "C01-check" / "retakes" / "p3-1" / "meta.json").exists(), "the first photos kept"
+
+
+def test_a_resumed_check_counts_its_retakes_on_and_keeps_every_look(tmp_path, monkeypatch):
+    """The night resumed after a retake: the next retake of that pose is -2 beside -1, never inside it."""
+    val = tmp_path / "C01-check"
+    (val / "retakes" / "p3-1").mkdir(parents=True)
+    (val / "retakes" / "p3-1" / "meta.json").write_text("{}")
+    taken, res = check_night(tmp_path, monkeypatch, {"p3": 1})
+    assert res["attempts"]["p3"] == 3 and res["attempts"]["p0"] == 1
+    assert (val / "retakes" / "p3-2" / "meta.json").exists() and not (val / "retakes" / "p3-1" / "p3").exists()
 
 
 def test_a_check_pose_still_not_solved_after_its_retake_fails_the_check_loudly(tmp_path, monkeypatch):

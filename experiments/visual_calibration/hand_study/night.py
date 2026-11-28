@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,12 @@ NIGHT = STUDY / "night"
 BENCH = Path.home() / "orca_bench/ser-4485/orcahand-touch-right"
 RETRIES = 3
 WORKERS = 5
+
+
+def retakes_of(session: Path, pose: str) -> list[Path]:
+    """The earlier looks of `pose` kept in retakes/ for a solve (<pose>-<number>; a recheck's are not)."""
+    pat = re.compile(re.escape(pose) + r"-\d+")
+    return sorted(d for d in (session / "retakes").glob(f"{pose}-*") if pat.fullmatch(d.name))
 
 
 class Night:
@@ -584,27 +591,27 @@ class Night:
         """The check after a measurement (night_check): the accuracy per joint on its poses with the
         ranges in force now (quick.in_force), as proposed/check.json beside the measured run's own. A
         pose not solved well is taken again (same target, new photos; the old ones kept in retakes/),
-        at most night_check.CHECK_RETAKES times (`attempts`: how often each was taken). A joint over its
-        limit is checked again: every check pose photographed once more (night_check.RECHECKS) and the
-        joint scored on the new photos; it fails only when it is over its limit there too (`recheck`).
-        Too few poses solved well, or a joint failed: the night ends (Abort)."""
+        at most night_check.CHECK_RETAKES times (`attempts`: how often each was taken for a solve, from
+        retakes/, so a resumed night counts on). A joint over its limit is checked again: every check
+        pose photographed once more (night_check.RECHECKS) and the joint scored on the new photos; it
+        fails only when it is over its limit there too (`recheck`); one the new photos cannot tell is
+        "not measured" (reported, not failed). Too few poses solved well, or a joint failed: the night
+        ends (Abort)."""
         from hand_study import hardstops, night_check, quick
         val = Path(step["from"])
         of = Path(step["of"]) if step.get("of") else None
         measured = paths.read_json(of / "proposed" / "accuracy.json") if of else {}
         if of and measured:
             measured["stops"] = (paths.read_json(of / "proposed" / "hardstops.json") or {}).get("stops") or {}
-        attempts: dict[str, int] = {}
+        ids = [c["id"] for c in json.loads((val / "plan.json").read_text())["configs"]] if (val / "plan.json").exists() else []
         for retake in range(night_check.CHECK_RETAKES + 1):
             self.wait_for_solves([val], "check")
             res = quick.in_force(val, step["run"], night_check.CHECK_MIN_SOLVED, measured or None)
-            for c in json.loads((val / "plan.json").read_text())["configs"] if (val / "plan.json").exists() else []:
-                attempts.setdefault(c["id"], 1)
             if not res["unsolved"] or retake == night_check.CHECK_RETAKES:
                 break
             self.retake(val, res["unsolved"], retake + 1)
-            for p in res["unsolved"]:
-                attempts[p] = attempts.get(p, 1) + 1
+        ids = ids or sorted({p.parent.name for p in val.glob("configs/*/meta.json")} | set(res["unsolved"]))
+        attempts = {p: 1 + len(retakes_of(val, p)) for p in ids}
         if res.get("failed") and getattr(night_check, "RECHECKS", 0):
             first = res
             self.log(f"check: over their limit {', '.join(self._joint_line(first['joints'], j) for j in first['failed'])}; "
@@ -615,10 +622,14 @@ class Night:
             joints = dict(first["joints"])
             for j in first["failed"]:
                 joints[j] = {**again["joints"][j], "first": first["joints"][j]}
-            failed = [j for j in first["failed"] if joints[j]["state"] != "pass"]
+            failed = [j for j in first["failed"] if joints[j]["state"] == "fail"]
+            unknown = [j for j in first["failed"] if joints[j]["state"] == "not measured"]
             res = {**first, "joints": joints, "failed": failed, "ok": first["n"] >= first["min_solved"] and not failed,
+                   "not_measured": [*first.get("not_measured", []), *unknown],
                    "recheck": {"joints": first["failed"], "n": again["n"], "poses": again["poses"],
-                               "accuracy": again["accuracy"], "passed": [j for j in first["failed"] if j not in failed]}}
+                               "accuracy": again["accuracy"],
+                               "passed": [j for j in first["failed"] if joints[j]["state"] == "pass"],
+                               "not_measured": unknown}}
         res["attempts"] = attempts
         res["of"] = str(of) if of else None
         hardstops.OUT.mkdir(parents=True, exist_ok=True)
@@ -640,12 +651,22 @@ class Night:
 
     def retake(self, session: Path, poses: list[str], n) -> None:
         """Photograph `poses` of `session` again, at the same targets: their earlier photos and solve
-        go to retakes/<pose>-<n>, so the collection takes them as not taken yet."""
+        go to retakes/<pose>-<k> (a retake for a solve, `n` an int: k the next number free, retakes_of)
+        or retakes/<pose>-<n>[-2, -3 ...] (`n` a name, "recheck"), never into or over an earlier look:
+        a resumed night keeps them all. The collection then takes them as not taken yet."""
         kept = session / "retakes"
         kept.mkdir(exist_ok=True)
         for p in poses:
-            if (session / "configs" / p).exists():
-                shutil.move(str(session / "configs" / p), str(kept / f"{p}-{n}"))
+            if not (session / "configs" / p).exists():
+                continue
+            if isinstance(n, int):
+                dst = kept / f"{p}-{max(n, 1 + len(retakes_of(session, p)))}"
+            else:
+                dst, k = kept / f"{p}-{n}", 1
+                while dst.exists():
+                    k += 1
+                    dst = kept / f"{p}-{n}-{k}"
+            shutil.move(str(session / "configs" / p), str(dst))
         self.log(f"{session.name}: not solved well, taken again (retake {n}): {', '.join(poses)}")
         collect.run(session, log=self.log)
 
