@@ -6,8 +6,8 @@ built and run with its solve workers, and the fitted hard stops staged in the ru
 proposed/joint_ranges.yaml), made the hand's joint_ranges.yaml in its folder (in force at its next
 connect) only when the run succeeded.
 
-    python -m hand_study.run_hand [--hand-id ID] [--tag TAG] [--workers 2] [--limit N] [--dry]
-    python -m hand_study.run_hand --resume RUN_FOLDER [--workers 2]     # go on where it stopped
+    python -m hand_study.run_hand [--hand-id ID] [--tag TAG] [--workers 3] [--limit N] [--dry]
+    python -m hand_study.run_hand --resume RUN_FOLDER [--workers 3]     # go on where it stopped
     python -m hand_study.run_hand --check [RUN_FOLDER]                  # the ~5 min camera check after it
 
 A measurement succeeded (`outcome`) when its night finished every step (not stopped, no error, not
@@ -617,7 +617,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--hand-id", help="default: the hand connected to orca-ui")
     p.add_argument("--tag", help="default: <hand id>-<run folder>")
-    p.add_argument("--workers", type=int, default=2, help="solve workers beside the runner")
+    p.add_argument("--workers", type=int, default=3, help="solve workers beside the runner (3: Diego, 28 Nov; 2 left the solves behind the photos)")
     p.add_argument("--segmenter", default="birefnet", help="STUDY_SEGMENTER of the workers (as the protocol's)")
     p.add_argument("--motors", default="dynamixel")
     p.add_argument("--hours", type=float, default=3.0)
