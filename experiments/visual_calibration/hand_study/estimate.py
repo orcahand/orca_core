@@ -80,6 +80,56 @@ def plate_in_rig(rig, angle: float):
 
 lf.plate_in_rig = plate_in_rig          # live_fit's projections use it too
 
+# The turntable plate in the photos: a white plate (rev7) is hand to a segmenter that also takes a
+# white-skinned hand (ser-6653, 28 Nov: 10-12 % of camera B's masks). Where the plate's outline is
+# known (config.yaml plate.outline of plate.model), mask pixels on it that the model does not
+# explain are don't-care: no fit cost, not "not hand". Kept: those within PLATE_PAD_PX (fit px) of
+# the model at the round's start pose, so the hand's base in front of the plate still pulls the fit.
+PLATE_PAD_PX = float(os.environ.get("STUDY_PLATE_PAD_PX", "3"))
+PLATE_MARGIN_PX = 2         # fit px round the projected outline
+PLATE_SEGMENTS = 180
+
+
+def plate_outline(rig) -> dict | None:
+    """The plate on the turntable as {radius_mm, z_under_mm}: a disc round the axis from its top face
+    (z 0) down to z_under_mm (plate frame), from config.yaml / rig.yaml plate.outline[plate.model];
+    None when the model or its outline is not known (masks scored as before)."""
+    p = rig.raw.get("plate") or {}
+    model, outlines = p.get("model"), p.get("outline") or {}
+    if not isinstance(model, str) or not isinstance(outlines, dict) or model not in outlines:
+        return None
+    o = outlines[model]
+    try:
+        r, z = float(o["radius_mm"]), float(o.get("z_under_mm") or 0.0)
+    except (TypeError, KeyError, ValueError, AttributeError):
+        r, z = float("nan"), 0.0
+    if not r > 0.0 or not z <= 0.0:
+        raise ValueError(f"plate.outline.{model} must be {{radius_mm: > 0, z_under_mm: <= 0}}, not {o!r}")
+    return {"radius_mm": r, "z_under_mm": z}
+
+
+def _fold_r(distortion: tuple) -> float:
+    """The normalised radius at which the lens's radial distortion stops growing (projections beyond
+    it fold back into the image), at most 3."""
+    k1, k2, _, _, k3 = (tuple(distortion) + (0.0,) * 5)[:5]
+    r = np.linspace(0.0, 3.0, 3001)
+    rd = r * (1 + r ** 2 * (k1 + r ** 2 * (k2 + r ** 2 * k3)))
+    bad = np.nonzero(np.diff(rd) <= 0)[0]
+    return float(r[bad[0]]) if len(bad) else 3.0
+
+
+def project_unfolded(lens, P: np.ndarray) -> np.ndarray:
+    """lens.project, the points beyond the lens model's fold (or behind the camera) pulled in radially
+    to it: they land at the lens model's outermost radius on their own side instead of folding back
+    across the image (the fit's lenses: no fold within r 3, so no change)."""
+    behind = P[:, 2] <= 1.0
+    z = np.where(behind, 1.0, P[:, 2])
+    x, y = P[:, 0] / z, P[:, 1] / z
+    r = np.maximum(np.hypot(x, y), 1e-12)
+    edge = 0.999 * _fold_r(lens.distortion)
+    s = np.where(behind, edge / r, np.minimum(1.0, edge / r))
+    return lens.project(np.c_[x * s, y * s, np.ones(len(x))])
+
 
 RIG_AT = os.environ.get("STUDY_RIG_AT", "")         # refit old photos: the rig calibration in force then
 
@@ -116,6 +166,7 @@ class StudyFit(LiveHandFit):
         self._anchor_area = self.anchor
         self.mode = "area"
         self._unweighted = False
+        self.plate = plate_outline(self.rig)
 
     def link_mult(self, link: str, mode: str) -> float:
         if link in DROP_LINKS:
@@ -252,7 +303,53 @@ class StudyFit(LiveHandFit):
     def prepare(self, img: np.ndarray, angle: float, lens, cam: str = DEFAULT_CAMERA) -> "lf.View":
         view = self._prepare(img, angle, lens, cam)
         keep = self.keep(self.x, angle, lens, img.shape[:2], cam)
-        return view if keep is None else self._clip(view, keep)
+        return self._plate_dont_care(view if keep is None else self._clip(view, keep), lens)
+
+    def plate_px(self, angle: float, lens, shape, offset=(0, 0), cam: str = DEFAULT_CAMERA) -> np.ndarray | None:
+        """Where the plate (self.plate) is in an image `shape` cropped at `offset`, `lens` camera a's at
+        the image's scale; None without a known outline."""
+        if self.plate is None:
+            return None
+        cv2 = lf._cv2()
+        pose = self.cam if cam == DEFAULT_CAMERA else self.cameras[cam][1]
+        to_cam = pose.inverse() @ plate_in_rig(self.rig, angle)
+        lens = self.lens_of(cam, lens)
+        t = np.linspace(0.0, 2 * np.pi, PLATE_SEGMENTS, endpoint=False)
+        r, zs = self.plate["radius_mm"], sorted({0.0, self.plate["z_under_mm"]})
+        rims = [np.round(project_unfolded(lens, to_cam.apply_to_points(
+            np.c_[r * np.cos(t), r * np.sin(t), np.full(len(t), z)])) - offset).astype(np.int32) for z in zs]
+        m = np.zeros(shape, np.uint8)
+        for rim in rims:
+            cv2.fillPoly(m, [rim], 1)
+        if len(rims) == 2:                         # the rim's side between its top and bottom edges
+            a, b = rims
+            for k in range(len(t)):
+                cv2.fillConvexPoly(m, np.array([a[k], a[k - 1], b[k - 1], b[k]]), 1)
+        return m > 0
+
+    def _plate_dont_care(self, view: "lf.View", lens) -> "lf.View":
+        """The view with the plate's don't-care pixels (on the plate, farther than PLATE_PAD_PX from the
+        model at the current pose) out of its mask and edge samples; `plate` (on the plate, or None)
+        kept for quality(). fg and to_fg stay whole: the model's own points on the plate cost nothing."""
+        pl = self.plate_px(view.angle, lens, view.fg.shape, view.offset, view.camera)
+        if pl is None or not (pl & (view.fg > 0)).any():
+            view.plate = pl
+            return view
+        cv2 = lf._cv2()
+        if PLATE_MARGIN_PX > 0:                    # the rim's calibration / segmentation slack
+            k = 2 * PLATE_MARGIN_PX + 1
+            pl = cv2.dilate(pl.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0
+        model = (self.label(self.x, view.angle, lens, view.fg.shape, view.offset, view.camera) > 0).astype(np.uint8)
+        r = int(round(PLATE_PAD_PX))
+        if r > 0:
+            model = cv2.dilate(model, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)))
+        free = pl & (model == 0)
+        fy, fx = np.nonzero((view.fg > 0) & ~free)
+        ey, ex = np.nonzero((view.edges > 0) & ~free)
+        out = lf.View(view.angle, view.offset, view.fg, view.edges, view.to_fg,
+                      lf._even(np.c_[fx, fy], lf.N_FG), lf._even(np.c_[ex, ey], lf.N_EDGE), view.camera)
+        out.plate = pl
+        return out
 
     def _clip(self, view: "lf.View", keep: np.ndarray) -> "lf.View":
         """fg and edges only inside keep; outside it every model point is free (no pull either way)."""
@@ -507,15 +604,21 @@ class StudyFit(LiveHandFit):
 
     def quality(self, views) -> list[dict]:
         """Per view, mask vs. model silhouette at the solution: the share of the mask the model
-        does not explain (rods, cables, shadows) and the share of the model's fingers the mask misses."""
+        does not explain (rods, cables, shadows) and the share of the model's fingers the mask misses.
+        With the plate's outline known, mask the model does not explain on the plate is neither: it
+        is left out of mask_only (both counts) and reported as `plate` (share of the whole mask)."""
         out = []
         fingers = {self.ids[l] for l in self.cloud if lf.group_of(l) >= 2}
         for v in views:
             lab = self.label(self.x, v.angle, self.lens_s, v.fg.shape, v.offset, v.camera)
             model, fg = lab > 0, v.fg > 0
             fin = np.isin(lab, list(fingers))
+            pl = getattr(v, "plate", None)
+            on_plate = fg & ~model & pl if pl is not None else np.zeros_like(fg)
+            n = fg.sum() - on_plate.sum()
             out.append({"angle": round(float(v.angle), 1), **({"camera": v.camera} if v.camera != DEFAULT_CAMERA else {}),
-                        "mask_only": round(float((fg & ~model).sum() / max(fg.sum(), 1)), 3),
+                        "mask_only": round(float((fg & ~model & ~on_plate).sum() / max(n, 1)), 3),
+                        **({"plate": round(float(on_plate.sum() / max(fg.sum(), 1)), 3)} if pl is not None else {}),
                         "model_only": round(float((model & ~fg).sum() / max(model.sum(), 1)), 3),
                         "finger_missed": round(float((fin & ~fg).sum() / max(fin.sum(), 1)), 3)})
         return out
@@ -579,7 +682,7 @@ def suspect(quality: list[dict], mask_only_max=None) -> list[dict]:
         at = {"view": _at(q), "angle": q["angle"], **({"camera": q["camera"]} if q.get("camera") else {})}
         if q["mask_only"] > limit_of(limits, cam):
             why.append({"kind": "mask_only", **at, "share": q["mask_only"],
-                        "text": f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)"})
+                        "text": f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, the plate, shadow?)"})
         if q["finger_missed"] > FINGER_MISSED_MAX:
             why.append({"kind": "finger_missed", **at, "share": q["finger_missed"],
                         "text": f"{_at(q)}: mask misses {q['finger_missed']:.0%} of the fingers"})
