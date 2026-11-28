@@ -96,7 +96,11 @@ plate is not assumed. Found from the photos (which sides are seen at which stop;
 in 1b from the solved camera positions), snapped to `calibration_object.mountings`
 (0/90/180/270°, the connector's bolt pattern) within 15°, else used as found with a warning; recorded in
 calibration.yaml (`mounting: yaw, side0_stop`) and used by the overlay. The stop
-plan is checked to show sides 0, 2 and 1 or 3 for every mounting.
+plan is checked to show sides 0, 2 and 1 or 3 for every mounting. The seat is a
+property of that calibration session only: the hand is always mounted the same way,
+so its pose on the plate (`overlay.hand_in_plate`) takes only the connector's small
+yaw (`tower.yaw` less the seat, = `tower.yaw_from_mounting`), never the seat; the
+per-session check (`checks.quick_check`) finds whichever seat the tower is on now.
 
 - **1a camera** (`calibrate_camera`): a sweep, every photo with its own free
   object pose (plate angles unused) -> lens + tile poses.
@@ -231,7 +235,7 @@ The UI turns the stream 90° by default (0/90/180/270 buttons).
      lens, camera pose, axis and each stop's angle. Once, and again whenever the
      camera is touched (compare to the last run).
   2. **Hand**: swap the object for the hand. Fit only the hand mount on the
-     plate (6 DoF, small, from the tower) once per mounting, then the joints.
+     plate (6 DoF, small, from the connector the tower found) once, then the joints.
   Why: the object stands in the hand's place, so it is in the close camera frame
   and in focus, and it never hides the fingers; each step has few unknowns.
   Conditions: the camera stays put between the steps (rigid mount, focus and
@@ -292,7 +296,7 @@ mount from the tower → least squares on the fingers.
 | Lens (fx, fy, cx, cy, k1, k2, p1, p2, k3) | 9 | step 1; held in step 2 |
 | Camera pose (relative to the rig) | 6 | step 1, calibration object; held in step 2 |
 | Tile poses on the object | 6 per tile, 7 tiles | step 1, ±1 mm/1° from the CAD; tile_r0_s0 held |
-| Hand mount on the plate | 6 | step 2, small, from the tower; once per mounting |
+| Hand mount on the plate | 6 | step 2, small, from the connector the tower found; whatever the tower's seat |
 | Axis tilt | 2 | small, ~0 |
 | Axis offset | 2 | small, ~0 |
 | Angle correction per stop | 1 per stop | small, ~0; the hardstop stop pinned at 0 |

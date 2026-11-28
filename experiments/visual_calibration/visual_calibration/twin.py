@@ -4,7 +4,8 @@ one GLB per part, rig-frame mm, z up) and the live state to pose them.
 twin.json's groups: static and camera fixed, rotor Rz(plate), object Rz(plate) ·
 Rz(mounting yaw). The state gives those as 4×4 matrices (rig frame, mm), the CAD
 next to the solved: for the object the solved one is Rz(plate + stop correction) ·
-offset · tilt · Rz(tower yaw) (overlay.plate_in_rig · object_in_plate)."""
+offset · tilt · Rz(connector yaw + seat last found) (overlay.plate_in_rig · object_in_plate: 1b's
+tower yaw while the tower is on that calibration's seat)."""
 from __future__ import annotations
 
 import json

@@ -212,13 +212,27 @@ def quick_check(rig: RigConfig, detections: Mapping[str, Sequence], angle_deg: f
     (lens, camera pose, tower, stop correction, tiles): the RMS (px) between the detected corners and
     where the calibration puts them. Over `checks.max_quick_px` a camera (or the tower) has moved:
     a QUICK_STOPS sweep with the lens and the tiles held (a rotation session with hold=True)
-    solves the poses again, a full 1a + 1b is not needed."""
-    from visual_calibration.overlay import camera_model, object_in_plate, plate_in_rig
+    solves the poses again, a full 1a + 1b is not needed. The tower may sit on any of the
+    connector's seats (calibration_object.mountings), not only the one it had when the rig was
+    calibrated: the seat that fits the cameras best is used and reported (`seat`, and
+    `calibrated_seat`). On another seat the tower's own seat-to-seat error (not measured; a tenth of
+    a degree is about a pixel) adds to the numbers, so the advice then says so."""
+    from visual_calibration.overlay import (
+        _same_seat,
+        camera_model,
+        found_seat,
+        object_in_plate,
+        plate_in_rig,
+        seats as seats_of,
+        tower_seat,
+    )
     from visual_calibration.rig_calibration import tile_poses_from_calibration
     lim, obj = limits(rig)["max_quick_px"], CalibrationObject.from_config(rig.raw["calibration_object"])
     tiles = tile_poses_from_calibration(rig.load_calibration())
-    plate = plate_in_rig(rig, angle_deg) @ object_in_plate(rig)
-    cams = {}
+    cal, connector_seats = rig.load_calibration(), seats_of(rig)
+    found, calibrated = found_seat(cal, connector_seats), tower_seat(cal, connector_seats)
+    seats = [found] + [m % 360.0 for m in connector_seats if not _same_seat(m, found)]
+    cams, seen = {}, {}
     for k, dets in detections.items():
         lens, pose, source = camera_model(rig, cam=k)
         if source["camera"] != "calibrated" or not dets:
@@ -226,11 +240,28 @@ def quick_check(rig: RigConfig, detections: Mapping[str, Sequence], angle_deg: f
                        "why": "not calibrated" if dets else "no tiles found"}
             continue
         X = np.vstack([tiles.get(d.tile, obj.tiles[d.tile].pose).apply_to_points(obj.spec.corners[d.ids]) for d in dets])
-        uv = lens.project((pose.inverse() @ plate).apply_to_points(X))
-        px = float(np.sqrt(((uv - np.vstack([d.uv for d in dets])) ** 2).sum(1).mean()))
-        cams[k] = {"px": round(px, 3), "corners": len(X), "ok": px <= lim}
+        seen[k] = (lens, pose, X, np.vstack([d.uv for d in dets]))
+
+    def px_on(seat):
+        plate = plate_in_rig(rig, angle_deg) @ object_in_plate(rig, seat)
+        out = {}
+        for k, (lens, pose, X, uv) in seen.items():
+            p = (pose.inverse() @ plate).apply_to_points(X)
+            out[k] = np.inf if (p[:, 2] <= 1.0).any() else float(np.sqrt(((lens.project(p) - uv) ** 2).sum(1).mean()))
+        return out
+
+    by_seat = {s: px_on(s) for s in (seats if seen else seats[:1])}
+    seat = min(by_seat, key=lambda s: (float(np.mean(list(by_seat[s].values()))) if seen else 0.0, s != found))
+    for k, px in by_seat[seat].items():
+        cams[k] = {"px": round(px, 3) if np.isfinite(px) else None, "corners": len(seen[k][2]), "ok": bool(px <= lim)}
+    cams = {k: cams[k] for k in detections}
     moved = [k for k, v in cams.items() if not v["ok"]]
-    return {"angle": round(float(angle_deg), 2), "limit_px": lim, "cameras": cams, "ok": not moved,
-            "advice": None if not moved else
-            f"camera {', '.join(moved)} off the calibration (> {lim:g} px): run a {QUICK_STOPS}-stop sweep with the "
-            "lens and tiles held (rotation session, hold=True) before the hand session"}
+    reseated = not _same_seat(seat, calibrated)
+    sweep = (f"run a {QUICK_STOPS}-stop sweep with the lens and tiles held (rotation session, hold=True) "
+             "before the hand session")
+    advice = None if not moved else \
+        f"camera {', '.join(moved)} off the calibration (> {lim:g} px): {sweep}" if not reseated else \
+        (f"camera {', '.join(moved)} off the calibration (> {lim:g} px) with the tower on seat {seat:g}°, the rig "
+         f"calibrated with it on {calibrated:g}° (its seats differ a little): seat it as then and check again, or {sweep}")
+    return {"angle": round(float(angle_deg), 2), "limit_px": lim, "cameras": cams, "ok": not moved, "seat": seat,
+            "calibrated_seat": calibrated, "advice": advice}
