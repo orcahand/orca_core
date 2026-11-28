@@ -241,7 +241,7 @@ def test_the_mask_check_comes_from_the_rig_config(tmp_path):
                                            "min_views_per_camera": 2, "mask_only": "abort", "plate_speed_deg_s": 30.0,
                                            "plate_settle_s": 0.0, "hand_speed_deg_s": 45.0}
     assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "angle": 10.0, "share": 0.16,
-                                          "text": "10°: 16% of the mask not hand (rods, cables, shadow?)"}]
+                                          "text": "10°: 16% of the mask not hand (rods, cables, the plate, shadow?)"}]
     assert estimate.suspect(QUALITY, 0.2) == []
     on_b = [{**q, "camera": "b"} for q in QUALITY]          # camera B (the hand's cables in view): its own 0.20
     assert estimate.suspect(on_b) == [] and estimate.suspect(on_b, {"*": 0.15}) != []

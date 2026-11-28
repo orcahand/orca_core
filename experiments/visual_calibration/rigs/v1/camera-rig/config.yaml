@@ -249,6 +249,15 @@ hand_study:
   plate_settle_s: 0.0
   hand_speed_deg_s: 45.0
 
+# The turntable plate. With its outline known (outline[model]), the hand study leaves mask on it that the
+# hand model does not explain out of the fit and of the "not hand" share (hand_study/estimate.py): a
+# white plate is hand to the segmenter beside a white-skinned hand. A model without an outline, or
+# none: the masks are scored as they come.
+plate:
+  model: rev7                # the plate on the turntable (rev7, 27 Nov 2026: white, 40 codes; or none)
+  outline:                   # per model, plate frame mm: a disc round the axis, top face z 0 down to z_under_mm
+    rev7: {radius_mm: 110.0, z_under_mm: -6.0}   # tools rig-adapter/rev7_flat/design_rev7.py: r_out, z_under
+
 checks:                      # what the solves flag (visual_calibration/checks.py)
   max_fit_px: 1.0            # 1b overall fit (RMS over all corners)
   max_photo_median_px: 1.0   # 1b median of the per-photo RMS
