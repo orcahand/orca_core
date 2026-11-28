@@ -50,15 +50,27 @@ computer's or the board's.
   the plate, each camera's height must match its mount (A ~250 mm, B ~470 mm).
 - The 12-tile tube (tower v2) is the configured calibration object.
 - The rig board is found only by its USB serial or its rig identity, never "a free board with one motor".
-- `python -m hand_study.run_hand`: one run per hand. It plans over the ranges in force, collects the
-  72-pose block plus the 25-pose check with the solve workers beside it, stages the fitted hard stops in
-  the run (`proposed/joint_ranges.yaml`), computes accuracy before and after (`proposed/accuracy.json`),
-  and only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`.
+- `python -m hand_study.run_hand`: one run per hand, the short protocol (`hand_study/protocols.py`;
+  `--protocol full` for the 4-point block). It plans in joint angles over the model's ranges and commands
+  each joint at the same share of its range under the ranges in force (the same motor targets in every
+  run), collects the 58-pose training block (each joint at its low end, two thirds and high end, 6
+  random) plus the fixed 26-pose held-out set (`hand_study/heldout_v1.json`, the same in every run) at 5
+  plate stops, with the solve workers beside it. A pose's bad photo (mask_only over its camera's
+  limit: A 0.15, B 0.20, or fingers missed) is left out and the pose solved again; the pose stays while
+  each camera keeps 2 good views. It stages the fitted hard stops in the run (`proposed/joint_ranges.yaml`),
+  scores the board's ranges and the fit on the held-out poses (`proposed/accuracy.json`: RMS, median,
+  max, n poses and values, a 95 % bootstrap range), keeps the board's range for a joint whose fit is
+  worse in 95 % of the resamples (and for every joint when the result is still worse overall), fails
+  the run with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (warns above 3.0°), and
+  only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`. The plate
+  turns at 30°/s with no wait after its moves and the hand at 45°/s (config.yaml `hand_study`, the
+  hand run's own; the rig sweep keeps its own).
 - orca-ui › Setup › Visual calibration, per hand: "Mount the hand" (park, swap the tower for the hand,
-  torque off) → "Connect the hand" → **one button, "Calibrate, measure, write, check"** (~75 min):
+  torque off) → "Connect the hand" → **one button, "Calibrate, measure, write, check"** (~50 min):
   orca_core's normal motor calibration (always, the hand on the plate) → the measurement (`run_hand`,
-  ~65 min) → Write to board (read back; skipped, saying why, without a firmware checkout or on a board
-  that keeps no calibration) → a ~5 min camera check → a big window with the results and what to do
+  ~35 min: 58 + 26 poses at ~22 s a pose with 5 stops) → Write to board (read back; skipped, saying why,
+  without a firmware checkout or on a board that keeps no calibration) → a ~8 min camera check → a big
+  window with the results and what to do
   next. A failed step stops the rest and says which and why. Stop and E-STOP end the chain and its
   running step (the run's whole process group, torque off; a board write already writing is left to
   end, about a second). Every step works on the hand the chain was started for: another hand connected
@@ -90,13 +102,15 @@ computer's or the board's.
   only and keeps the board's ranges. `python -m hand_study.write_board` says how the write ended
   (written, not written and why, stopped, E-STOP) and refuses to start with the torque on.
 - **The check** (`run_hand --check`, of a successful measurement of the hand only): a run folder of its
-  own naming the measurement, the calibration in force archived, a baseline pose, then the first 6
-  poses of the measurement's validation block as that run planned them; the accuracy (RMS / max per
-  joint and overall) with the ranges in force, beside the measurement's own check after. Every pose
-  must be solved well: one that is not is taken again (same target), up to twice; a pose still not
-  solved fails the check, named with its attempts. It also fails when the ranges in force are not the
-  measurement's. (In the one button a read-back that differs fails the write before it.) No accuracy
-  pass mark.
+  own naming the measurement, the calibration in force archived, a baseline pose, then the 12 check
+  poses of the held-out set (every joint exercised), commanded at the same shares of the ranges as the
+  measurement's held-out block. Per joint, its RMS with the ranges in force must be at most its
+  held-out RMS in the measurement plus its margin (`scoring.CHECK_MARGIN_DEG`, +0.32° wrist ...
+  +2.02° ring_pip: at most 0.1 % false fails a joint, 1.7 % over the 17); a joint over its limit is
+  checked once more on new photos and fails only twice; a joint with fewer than 6 values is reported
+  as not measured, never failed. 10 of the 12 poses must be solved well (a pose that is not is taken
+  again once). It also fails when the ranges in force are not the measurement's. (In the one button a
+  read-back that differs fails the write before it.)
 - Your extras (Study tab, study maps, ghosts, sandbox, live estimate) are kept but hidden: start
   `orca-ui --research-ui` to get them back.
 
@@ -143,7 +157,7 @@ computer's or the board's.
 4. Dry run: `python -m hand_study.run_hand --dry` (from `experiments/visual_calibration`, with orca-ui
    running and the hand connected). It builds the run and lists its steps; nothing moves.
    `python -m hand_study.run_hand --check --dry` does the same for the check, once a run succeeded.
-5. In the console: "Calibrate, measure, write, check" (~75 min). The window at the end shows per-joint
+5. In the console: "Calibrate, measure, write, check" (~50 min). The window at the end shows per-joint
    ranges, the joints not measured, the board written and read back (or why not), the check's numbers
    beside the run's own, and the next action. Send a photo of it.
 6. E-STOP mid-block, and Stop during the calibration and mid-plate-move: the chain says stopped, no
@@ -181,7 +195,8 @@ onto the board.
   - how long the preflight takes;
   - whether camera B sees enough tiles at the park angle;
   - how far the solves lag behind collection against the 3 h deadline.
-- The check: 6 poses, all solved well (each retaken up to twice): enough, in about 5 minutes?
+- The check: 12 poses, per joint against the measurement's held-out accuracy plus a margin, in about 8
+  minutes: do the margins hold on another hand?
 - Send back the run folder's `proposed/accuracy.json`, `hardstops.json`, the check's run folder's
   `proposed/check.json` and the runs' logs.
 
