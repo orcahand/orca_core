@@ -93,7 +93,7 @@ def test_a_console_follows_the_run_from_its_files():
             (d / f).write_bytes(b"jpg")
     p = run_hand.progress(run)
     assert [(s["name"], s["state"]) for s in p["steps"]] == [("preflight", "done"), ("N07-short", "running"), ("N08-V", "todo")]
-    assert (p["steps"][1]["taken"], p["steps"][1]["poses"], p["steps"][1]["label"]) == (2, 4, "short block")
+    assert (p["steps"][1]["taken"], p["steps"][1]["poses"], p["steps"][1]["label"]) == (2, 4, "training poses")
     assert p["eta_s"] == 4 * 60 // 2 + 2 * 60 and p["state"] == "running"
     assert p["photos"]["b"] == "sessions/t-N07-short/configs/p0/v000_b.jpg" and p["photos"]["a"].startswith("sessions/t-N07-short")
     assert (p["recorded"], p["cut_short"], p["workers"]) == (False, None, [])
@@ -469,3 +469,14 @@ def test_a_hot_plate_motor_is_waited_for_not_a_failed_run(monkeypatch):
     monkeypatch.setattr(hw.time, "time", lambda: clock.__setitem__(0, clock[0] + 60.0) or clock[0])
     with pytest.raises(hw.Abort, match="still at 40.0 °C after 10 min"):
         plate.move(20.0, log=said.append)
+
+
+def test_the_console_s_time_left_follows_the_block_s_own_pace(tmp_path):
+    metas = []
+    for k in range(6):
+        d = tmp_path / f"c{k}"
+        d.mkdir()
+        (d / "meta.json").write_text(json.dumps({"t0": 1000.0 + 20.0 * k}))
+        metas.append(d / "meta.json")
+    assert run_hand.pace(metas) == pytest.approx(20.0)
+    assert run_hand.pace(metas[:4]) is None

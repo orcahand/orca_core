@@ -286,8 +286,8 @@ def finish(run: Path, returncode: int | None) -> dict:
 # What a console shows of a run (orca-ui's "Measure joint ranges"): read from its files, never from the process.
 
 STEP_LABELS = {"preflight": "preflight", "snapshot": "calibration snapshot", "N00-baseline": "baseline pose",
-               "mount": "mount fit", "N07-short": "short block", "N08-V": "validation check",
-               "ranges": "joint ranges fit", "accuracy": "accuracy check", "C01-check": "check poses",
+               "mount": "mount fit", "N07-short": "training poses", "N08-V": "held-out poses",
+               "ranges": "joint ranges fit", "accuracy": "held-out accuracy", "C01-check": "check poses",
                "check": "check accuracy"}
 
 
@@ -486,7 +486,8 @@ def ranges_run(hand_id: str, doc: dict | None) -> tuple[Path | None, str | None]
 
 def progress(run: Path) -> dict:
     """Each step (done, running or to do; a block's poses), the time left (from the spec's minutes, a
-    block's scaled by the poses still to take), and the newest photo of each camera (paths in the run)."""
+    block's scaled by the poses still to take; the block being taken at its own pace once it has
+    taken RATE_AFTER poses), and the newest photo of each camera (paths in the run)."""
     spec, state = night_files(run)
     current = state.get("step") if state.get("state") == "running" else None
     steps, left_s = [], 0.0
@@ -497,9 +498,11 @@ def progress(run: Path) -> dict:
         seconds = 60.0 * float(st.get("minutes") or 0)
         if st.get("session"):
             total = min(int(st["poses"]), int(st.get("limit") or st["poses"]))
-            taken = len(list(Path(st["session"]).glob("configs/*/meta.json")))
+            metas = list(Path(st["session"]).glob("configs/*/meta.json"))
+            taken = len(metas)
             item.update(poses=total, taken=min(taken, total))
-            seconds *= max(total - taken, 0) / max(total, 1)
+            rate = pace(metas) if item["state"] == "running" else None
+            seconds = (rate * max(total - taken, 0)) if rate else seconds * max(total - taken, 0) / max(total, 1)
         if item["state"] == "running" and not st.get("session"):
             seconds = max(seconds - (time.time() - float(state.get("step_t0") or time.time())), 0.0)
         if not done:
@@ -512,6 +515,17 @@ def progress(run: Path) -> dict:
             "workers": read_json(run / "night" / "workers.json") or [],
             "eta_s": round(left_s) if spec and state.get("state") not in ("done", "aborted") else None,
             "photos": last_photos(run, spec), "drift": drift(run, spec)}
+
+
+RATE_AFTER = 5             # poses a block takes before its own pace sets its time left
+
+
+def pace(metas: list[Path]) -> float | None:
+    """A block's seconds per pose from its poses' start times (meta.json t0), once it has RATE_AFTER."""
+    if len(metas) < RATE_AFTER:
+        return None
+    t = sorted(float(m["t0"]) for m in (read_json(p) for p in metas) if m.get("t0"))
+    return (t[-1] - t[0]) / (len(t) - 1) if len(t) >= RATE_AFTER and t[-1] > t[0] else None
 
 
 _SOLVED: dict[str, tuple[float, float | None]] = {}    # a solved pose's (t0, rms_px; None: suspect): read once
