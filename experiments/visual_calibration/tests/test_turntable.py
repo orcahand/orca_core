@@ -493,21 +493,54 @@ def test_the_low_point_waits_for_a_lagging_motor(monkeypatch):
     assert lag[0] == 0 and abs(t.angle() - 90.0) < 0.1
 
 
-def test_a_plate_that_never_gets_below_its_target_is_an_error(monkeypatch):
-    """Stuck under stall_lag_deg (3.5°, more than OVERSHOOT_DEG) above the low point, the ramp sees no
-    stall; turning up from there would end turning down, or by less than the backlash. An error:
-    torque off, nothing turned up."""
+def test_a_plate_that_stops_short_of_its_low_point(monkeypatch, caplog):
+    """Under load (cable pull, droop near the PWM cap) the plate stopped at 179.03° on a dip toward
+    177° for 180°, and the move failed though 0.97° is more than the backlash. Low enough: at least
+    LOW_ENOUGH_DEG (backlash + margin) below the target. Not low enough: one deeper dip (2 x
+    OVERSHOOT_DEG), then an error. How far short it stopped is said (a warning)."""
+    import logging
     monkeypatch.setattr(tt, "LOW_WAIT_S", 0.05)
     monkeypatch.setattr(tt, "TICK_S", 0.001)
+    caplog.set_level(logging.WARNING, logger=tt.__name__)
     t = Turntable.open(cfg(), mock=True)
     t.home()
-    t.move(135.0)
-    for stuck in (90.2, 89.5):                                                 # above it; under it by < MIN_UP
-        t.client._min_pos = t.zero + np.radians(stuck)
-        goals = _goals(t, monkeypatch)
-        with pytest.raises(TurntableError, match="did not get below 90°"):
+    free = t.client._min_pos
+
+    def case(stuck, freed_on_second_dip=False):
+        t.move(135.0)
+        t.client._min_pos = t.zero + np.radians(stuck)                       # it gets no lower than this
+        goals, dip, dips = _goals(t, monkeypatch), t._dip, []
+
+        def spy(*a):
+            if dips and freed_on_second_dip:
+                t.client._min_pos = free
+            dips.append(a[1])
+            return dip(*a)
+        monkeypatch.setattr(t, "_dip", spy)
+        caplog.clear()
+        try:
             t.move(90.0, hold=True)
-        assert all(a > b for a, b in zip(goals, goals[1:])) and not t.torque and abs(t.angle() - stuck) < 0.01
-        monkeypatch.undo()
-        monkeypatch.setattr(tt, "LOW_WAIT_S", 0.05)
-        monkeypatch.setattr(tt, "TICK_S", 0.001)
+            return goals, dips, None
+        except TurntableError as e:
+            return goals, dips, e
+        finally:
+            monkeypatch.undo()
+            monkeypatch.setattr(tt, "LOW_WAIT_S", 0.05)
+            monkeypatch.setattr(tt, "TICK_S", 0.001)
+            t.client._min_pos = free
+
+    goals, dips, err = case(89.03)                                             # 0.97° below: low enough
+    assert err is None and dips == [87.0] and abs(t.angle() - 90.0) < 0.1 and t.torque
+    assert goals[-1] == pytest.approx(90.0) and goals[-2] < goals[-1]
+    assert "stopped 2.03° short of its low point 87°" in caplog.text
+    goals, dips, err = case(89.5, freed_on_second_dip=True)                    # 0.5°: short, then deeper
+    assert err is None and dips == [87.0, 84.0] and abs(t.angle() - 90.0) < 0.1
+    assert min(goals) == pytest.approx(84.0, abs=0.01) and goals[-1] == pytest.approx(90.0)
+    assert caplog.text.count("short of its low point") == 1
+    for stuck in (89.5, 90.2):                                                 # still stuck: an error
+        goals, dips, err = case(stuck)
+        assert err is not None and "did not get below 90° on the way down" in str(err)
+        assert dips == [87.0, 84.0] and not t.torque and abs(t.angle() - stuck) < 0.01
+        i = next(k for k, g in enumerate(goals) if g < 90.0)
+        assert max(goals[i:]) < 90.0 + 0.3, "nothing turned it up toward the target"
+        assert caplog.text.count("short of its low point") == 2
