@@ -480,3 +480,20 @@ def test_the_console_s_time_left_follows_the_block_s_own_pace(tmp_path):
         metas.append(d / "meta.json")
     assert run_hand.pace(metas) == pytest.approx(20.0)
     assert run_hand.pace(metas[:4]) is None
+
+
+def test_the_time_left_is_not_stretched_by_a_cooling_pause():
+    """progress() of a running block: a 600 s cooling pause in 12 poses leaves the pace at 22 s a pose."""
+    run = paths.new_run(RigConfig.load(), "ser-0003", protocol="night_quick")
+    block = run / "sessions" / "t-N08-V"
+    (run / "night").mkdir()
+    (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": [
+        {"name": "N08-V", "kind": "collect", "session": str(block), "poses": 26, "minutes": 60}]}))
+    (run / "night" / "t.state.json").write_text(json.dumps({"state": "running", "step": "N08-V", "done": {}}))
+    t = 1000.0
+    for k in range(12):
+        (block / "configs" / f"p{k:02d}").mkdir(parents=True)
+        (block / "configs" / f"p{k:02d}" / "meta.json").write_text(json.dumps({"t0": t}))
+        t += 22.0 + (600.0 if k == 5 else 0.0)
+    p = run_hand.progress(run)
+    assert p["steps"][0]["taken"] == 12 and p["eta_s"] == round(22.0 * (26 - 12))

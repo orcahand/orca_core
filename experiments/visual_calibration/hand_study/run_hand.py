@@ -518,14 +518,21 @@ def progress(run: Path) -> dict:
 
 
 RATE_AFTER = 5             # poses a block takes before its own pace sets its time left
+PACE_LAST = 10             # the gaps between its last poses' starts the pace is the median of
 
 
 def pace(metas: list[Path]) -> float | None:
-    """A block's seconds per pose from its poses' start times (meta.json t0), once it has RATE_AFTER."""
+    """A block's seconds per pose, once it has RATE_AFTER poses: the median gap between consecutive
+    starts (meta.json t0) of its last PACE_LAST + 1 poses, so a cooling pause or a retake does not
+    stretch the time left of every pose after it."""
     if len(metas) < RATE_AFTER:
         return None
     t = sorted(float(m["t0"]) for m in (read_json(p) for p in metas) if m.get("t0"))
-    return (t[-1] - t[0]) / (len(t) - 1) if len(t) >= RATE_AFTER and t[-1] > t[0] else None
+    if len(t) < RATE_AFTER:
+        return None
+    last = t[-(PACE_LAST + 1):]
+    rate = statistics.median(b - a for a, b in zip(last, last[1:]))
+    return rate if rate > 0 else None
 
 
 _SOLVED: dict[str, tuple[float, float | None]] = {}    # a solved pose's (t0, rms_px; None: suspect): read once
