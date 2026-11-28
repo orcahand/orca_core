@@ -307,7 +307,8 @@ def test_a_rig_takes_its_board_s_rig_id_in_place(orca_home):
     out = rig_home.adopt_id(BOARD, "rig-1")
     assert (out["id"], out["usb_serial"], out["folder"]) == ("rig-1", BOARD, str(folder))
     backup = Path(out["backup"])
-    assert tree(orca_home) == sorted(before + [str(backup.relative_to(orca_home))]), "nothing moved, only a backup added"
+    assert tree(orca_home) == sorted(before + [str(backup.relative_to(orca_home)), "rigs/rig-1"]), \
+        "nothing moved: only a backup and the rigs/rig-1 tombstone added"
     assert backup.read_text() == RIG_YAML, "the backup is rig.yaml as it was"
     assert (folder / "rig.yaml").read_text() == f"id: rig-1\nusb_serial: {BOARD}\n\n" + RIG_YAML, "comments kept"
     assert rig_home.rig_dir("rig-1") == rig_home.rig_dir(BOARD) == folder
@@ -315,7 +316,7 @@ def test_a_rig_takes_its_board_s_rig_id_in_place(orca_home):
     text = (folder / "rig.yaml").read_text()
     assert rig_home.remember(BOARD, "rig-1") == "rig-1" and (folder / "rig.yaml").read_text() == text, \
         "the console's connect finds the board recorded: rig.yaml is not written again"
-    assert rig_home.local_rig_id() == BOARD and not (orca_home / "rigs" / "rig-1").exists()
+    assert rig_home.local_rig_id() == BOARD and not (orca_home / "rigs" / "rig-1").is_dir()
     for rig in (RigConfig.load(), RigConfig.load(rig_id="rig-1"), RigConfig.load(rig_id=BOARD)):
         assert rig.home == str(folder) and rig.cameras["b"]["uvc"]["absolute_focus"] == 21
         assert rig.load_calibration()["calibrated_at"] == "2026-11-01T00:00:00"
@@ -340,8 +341,8 @@ def test_a_board_given_a_rig_id_keeps_the_rig_its_usb_serial_is_filed_under(orca
     rig_home.adopt_id(BOARD, "rig-1", usb_serial=BOARD)
     assert rig_home.rig_id(BOARD, "rig-1") == rig_home.rig_id(BOARD) == "rig-1"
     added = set(tree(orca_home)) - set(before)
-    assert rig_home.rig_dir("rig-1") == folder and not (orca_home / "rigs" / "rig-1").exists()
-    assert {Path(a).name.split(".before-")[0] for a in added} <= {"rig.yaml"}, added
+    assert rig_home.rig_dir("rig-1") == folder and not (orca_home / "rigs" / "rig-1").is_dir()
+    assert {Path(a).name.split(".before-")[0] for a in added} <= {"rig.yaml", "rig-1"}, added
 
 
 @pytest.mark.no_rig
@@ -475,3 +476,37 @@ def test_a_rig_id_another_board_has_is_refused(orca_home):
     assert rig_home.rig_id(None, "rig-1") == "rig-1", "the id alone (offline) still names the rig"
     assert rig_home.remember("FEDCBA9876543210", "rig-2") == "rig-2" and rig_home.rig_dir("rig-2").is_dir(), \
         "that board with its own rig ID: its own rig"
+
+
+@pytest.mark.no_rig
+def test_a_rig_that_takes_an_id_leaves_a_file_of_that_name_so_older_code_cannot_split_it(orca_home):
+    """Review 28 Nov: code that does not read rig.yaml's id (plate-hold, rig-calibration) takes a board
+    saying rig-1 for a new rig and starts rigs/rig-1/. A file there makes it fail loudly instead."""
+    from orca_core.utils.utils import read_yaml
+    folder = filed_by_usb_serial(orca_home)
+    out = rig_home.adopt_id(BOARD, "rig-1")
+    stone = orca_home / "rigs" / "rig-1"
+    assert out["tombstone"] == str(stone) and stone.is_file()
+    assert stone.read_text() == rig_home.tombstone_text("rig-1", BOARD) and BOARD in stone.read_text()
+    with pytest.raises(NotADirectoryError):
+        read_yaml(stone / "rig.yaml")                                   # what older code's remember() reads first
+    with pytest.raises(FileExistsError):
+        stone.mkdir(parents=True, exist_ok=True)                       # what it then makes
+    assert rig_home.rig_dir("rig-1") == folder and rig_home.rig_id(BOARD, "rig-1") == "rig-1"
+    assert [r["folder"] for r in rig_home.describe()] == [BOARD] and rig_home.local_rig_id() == BOARD
+    assert rig_home.adopt_id(BOARD, "rig-1")["unchanged"] and stone.read_text() == rig_home.tombstone_text("rig-1", BOARD)
+    stone.unlink()
+    rig_home.adopt_id(BOARD, "rig-1")                                  # taken before the tombstone: laid now
+    assert stone.is_file()
+    stone.write_text("something else\n")
+    with pytest.raises(rig_home.RigIdError, match="exists"):
+        rig_home.adopt_id(BOARD, "rig-1")
+
+
+@pytest.mark.no_rig
+def test_a_failed_adoption_leaves_no_tombstone(orca_home, monkeypatch):
+    filed_by_usb_serial(orca_home)
+    monkeypatch.setattr(rig_home, "rig_id", lambda *a: "elsewhere")
+    with pytest.raises(rig_home.RigIdError, match="not found"):
+        rig_home.adopt_id(BOARD, "rig-1")
+    assert not (orca_home / "rigs" / "rig-1").exists() and not list((orca_home / "rigs").glob(".*"))

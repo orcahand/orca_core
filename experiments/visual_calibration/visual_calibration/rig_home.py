@@ -221,6 +221,26 @@ def _with_record(text: str, doc: dict, record: dict) -> str:
     return yaml.safe_dump({**doc, **record}, sort_keys=False, default_flow_style=False)
 
 
+def tombstone_text(rig_id: str, folder: str) -> str:
+    return (f"not a rig folder: rig {rig_id} is filed under {folder} (its rig.yaml's id). This file keeps "
+            f"code that does not read that id from starting an empty rigs/{rig_id}/ beside it.\n")
+
+
+def _is_tombstone(path: Path, rig_id: str, folder: str) -> bool:
+    try:
+        return path.is_file() and not path.is_symlink() and path.read_text(encoding="utf-8") == tombstone_text(rig_id, folder)
+    except OSError:
+        return False
+
+
+def _lay_tombstone(path: Path, rig_id: str, folder: str) -> bool:
+    """`path` made a file naming the rig's folder (True), unless it is that file already (False)."""
+    if _is_tombstone(path, rig_id, folder):
+        return False
+    _write_atomic(path, tombstone_text(rig_id, folder))
+    return True
+
+
 def _write_atomic(path: Path, text: str) -> None:
     """`path` holds `text` whole, or stays as it was: a temp file beside it, on disk, renamed over it."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -245,7 +265,9 @@ def adopt_id(folder_id: str, new_id: str, usb_serial: str | None = None, dry_run
     """Give the rig in folder `folder_id` its board's rig ID `new_id` in place: its rig.yaml records
     ``id: new_id`` and the board's ``usb_serial`` (written atomically, comments kept; the file as it
     was is kept beside it, rig.yaml.before-<new_id>.<time>). Nothing moves: every path and record
-    that names the folder stays valid, and `rig_dir(new_id)` finds it.
+    that names the folder stays valid, and `rig_dir(new_id)` finds it. ``rigs/<new_id>`` is made a
+    file (`tombstone_text`), so code that does not read the id fails there (NotADirectoryError)
+    instead of starting an empty rig folder of that name.
 
     Refused (RigIdError or RigConflictError, nothing changed) unless `new_id` is a rig ID no other rig has (no folder
     named by it, no other rig.yaml recording it), the folder has no other id, and the board is
@@ -259,7 +281,7 @@ def adopt_id(folder_id: str, new_id: str, usb_serial: str | None = None, dry_run
     if folder.is_symlink() or not folder.is_dir():
         raise RigIdError(f"no rig folder {folder}")
     own = rigs_root() / new_id
-    if own != folder and (own.exists() or own.is_symlink()):
+    if own != folder and (own.exists() or own.is_symlink()) and not _is_tombstone(own, new_id, folder.name):
         raise RigIdError(f"{own} exists: a rig is filed under {new_id} already")
     if taken := [c.name for c in _claims(new_id) if c != folder]:
         raise RigIdError(f"rig folder {', '.join(taken)} has the id {new_id} already")
@@ -290,16 +312,20 @@ def adopt_id(folder_id: str, new_id: str, usb_serial: str | None = None, dry_run
     stamp = datetime.now(timezone.utc).astimezone()
     backup = folder / f"{RIG_FILE}.before-{new_id}.{stamp:%Y%m%dT%H%M%S}"
     plan = {"folder": str(folder), **record, "rig_yaml": str(path), "backup": str(backup) if text else None,
-            "dry_run": dry_run}
+            "tombstone": str(own) if own != folder else None, "dry_run": dry_run}
     if all(doc.get(k) == v for k, v in record.items()):
+        if own != folder and not dry_run:
+            _lay_tombstone(own, new_id, folder.name)
         return {**plan, "backup": None, "unchanged": True}
     new = _with_record(text, doc, record)
     if dry_run:
         return {**plan, "new_rig_yaml": new}
     if text:
         _write_atomic(backup, text)
+    laid = False
     try:
         _write_atomic(path, new)
+        laid = own != folder and _lay_tombstone(own, new_id, folder.name)
         from visual_calibration.rig_config import RigConfig
         found = {"rig_dir(new id)": rig_dir(new_id), "rig_dir(folder)": rig_dir(folder.name),
                  "by USB serial": rig_dir(rig_id(usb_serial)),
@@ -313,13 +339,17 @@ def adopt_id(folder_id: str, new_id: str, usb_serial: str | None = None, dry_run
         else:
             path.unlink(missing_ok=True)
         backup.unlink(missing_ok=True)
+        if laid:
+            own.unlink(missing_ok=True)
         raise
     logger.info("rig folder %s has the id %s", folder.name, new_id)
     return {**plan, "adopted_at": stamp.isoformat(timespec="seconds")}
 
 
 def _show(a) -> dict:
-    out: dict = {"orca_home": str(orca_home()), "rigs": describe(), "local_rig_id": local_rig_id()}
+    root = rigs_root()
+    out: dict = {"orca_home": str(orca_home()), "rigs": describe(), "local_rig_id": local_rig_id(),
+                 "tombstones": sorted(p.name for p in root.iterdir() if p.is_file()) if root.is_dir() else []}
     try:
         if a.usb_serial or a.identity:
             out["rig_id"] = rig_id(a.usb_serial, a.identity)

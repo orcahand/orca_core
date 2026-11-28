@@ -30,7 +30,9 @@ are the rig's, not the repo's: they live in `<ORCA_HOME>/rigs/<rig id>/` (defaul
 is the rig board's rig ID (`rig-...`) if it has one, else its USB serial (pinned in
 `turntable.yaml`). A rig filed under its USB serial before its board got a rig ID keeps that
 folder and takes the ID in place: `python -m visual_calibration.rig_home adopt-id <folder> <rig ID>`
-records it as `id` in the folder's `rig.yaml`, which the rig is then found by. A file still left in
+records it as `id` in the folder's `rig.yaml`, which the rig is then found by, and leaves a file
+`rigs/<rig ID>` so that code which does not read the id fails there instead of starting an empty
+rig folder of that name. A file still left in
 `rigs/v1/camera-rig/` is read, with a warning, until the rig has its own; nothing moves it.
 
 **Measuring a hand** (orca-ui running with the hand connected, the rig calibrated):
