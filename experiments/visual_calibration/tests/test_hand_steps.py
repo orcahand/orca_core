@@ -171,6 +171,17 @@ def test_only_a_successful_run_s_ranges_may_go_onto_the_board():
     assert "is not on this computer" in run_hand.ranges_run("ser-0002", ranges_file(run))[1], "another hand's run"
 
 
+def test_ranges_measured_before_the_rig_moved_to_its_rig_id_may_still_go_onto_the_board():
+    """The hand's joint_ranges.yaml (and its board's copy) name the rig by the id it had then."""
+    from visual_calibration import rig_home
+    run = measured()
+    doc, old = ranges_file(run), paths.run_info(run)["rig"]
+    rig_home.migrate(old, "rig-1")
+    moved = rig_home.rig_dir("rig-1") / run.relative_to(rig_home.rigs_root() / old)
+    assert run_hand.ranges_run(HAND, doc) == (moved, None) and run_hand.latest_successful(HAND) == moved
+    assert run_hand.latest_successful(HAND, rig_id=old) == moved == run_hand.latest_run(HAND, rig_id="rig-1")
+
+
 def test_the_check_is_the_start_of_the_validation_set_and_needs_all_of_it_solved():
     assert night_check.CHECK_POSES in range(5, 9) and night_check.CHECK_MIN_SOLVED == night_check.CHECK_POSES
 

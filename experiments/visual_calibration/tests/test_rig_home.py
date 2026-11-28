@@ -1,6 +1,7 @@
 """The rig's own files live in its folder under ORCA_HOME, named by its board; the config stays in the repo."""
 import logging
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -276,15 +277,143 @@ turntable:
 """
 
 
+def filed_by_usb_serial(orca_home, runs=("20261101-000000",), ended=True):
+    """A rig filed under its board's USB serial, as one is before its board has a rig ID: its rig.yaml
+    (with comments), a calibration, a session, and runs of ser-0001."""
+    folder = rig_home.rig_dir(BOARD)
+    (folder / "sessions" / "20261101-000000-rotation").mkdir(parents=True)
+    (folder / "rig.yaml").write_text(RIG_YAML)
+    (folder / "calibration.yaml").write_text("calibrated_at: '2026-11-01T00:00:00'\nhistory: []\n")
+    for name in runs:
+        run = folder / "runs" / "ser-0001" / name
+        run.mkdir(parents=True)
+        info = {"rig": BOARD, "hand": "ser-0001", **({"ended": "2026-11-01T01:00:00+0000"} if ended else {})}
+        (run / "run.yaml").write_text(yaml.safe_dump(info))
+    return folder
+
+
+@pytest.mark.no_rig
+def test_a_rig_moves_to_its_board_s_rig_id_and_its_old_id_still_finds_it(orca_home):
+    from hand_study import paths, run_hand
+    old = filed_by_usb_serial(orca_home)
+    assert rig_home.rig_id(BOARD) == BOARD and RigConfig.load().home == str(old)
+    out = rig_home.migrate(BOARD, "rig-1")
+    new = orca_home / "rigs" / "rig-1"
+    assert not old.exists() and (new / "calibration.yaml").is_file() and out["to"] == str(new)
+    assert out["formerly"] == [BOARD] and out["usb_serial"] == BOARD and out["unfinished_runs"] == []
+    text = (new / "rig.yaml").read_text()
+    assert text.endswith(RIG_YAML) and "# tuned on the tower" in text, "the rig.yaml's comments are kept"
+    assert (orca_home / "rigs" / "rig-1" / Path(out["backup"]).name).read_text() == RIG_YAML
+    assert yaml.safe_load(text) == {**yaml.safe_load(RIG_YAML), "id": "rig-1", "usb_serial": BOARD, "formerly": [BOARD]}
+    assert rig_home.rig_dir(BOARD) == rig_home.rig_dir("rig-1") == new
+    assert rig_home.rig_id(BOARD) == rig_home.rig_id(BOARD, "rig-1") == rig_home.local_rig_id() == "rig-1"
+    assert rig_home.remember(BOARD, "rig-1") == "rig-1" and (new / "rig.yaml").read_text() == text, \
+        "the console's connect finds the board recorded: rig.yaml is not written again"
+    for rig in (RigConfig.load(), RigConfig.load(rig_id="rig-1"), RigConfig.load(rig_id=BOARD)):
+        assert rig.home == str(new) and rig.cameras["b"]["uvc"]["absolute_focus"] == 21
+        assert rig.load_calibration()["calibrated_at"] == "2026-11-01T00:00:00"
+        assert rig.raw["turntable"]["board"]["usb_serial"] == BOARD, "the board pin still marks the rig board"
+    assert run_hand.hand_runs("ser-0001", BOARD) == run_hand.hand_runs("ser-0001", "rig-1") == \
+        [new / "runs" / "ser-0001" / "20261101-000000"]
+    assert paths.new_run(RigConfig.load(rig_id=BOARD), "ser-0001").parent == new / "runs" / "ser-0001"
+    assert paths.run_info(run_hand.hand_runs("ser-0001")[0])["rig"] == "rig-1", "a new run names the new id"
+
+
 @pytest.mark.no_rig
 def test_a_board_given_a_rig_id_keeps_the_rig_its_usb_serial_is_filed_under(orca_home):
     """Provisioned after its rig was filed under its USB serial: the rig keeps its folder, no second
-    one is started, its rig.yaml is not written again."""
-    folder = rig_home.rig_dir(BOARD)
-    folder.mkdir(parents=True)
-    (folder / "rig.yaml").write_text(RIG_YAML)
+    one is started, its rig.yaml is not written again; once migrated, the rig ID is the rig's."""
+    folder = filed_by_usb_serial(orca_home)
     assert rig_home.rig_id(BOARD, "rig-1") == rig_home.remember(BOARD, "rig-1") == BOARD
     assert not (orca_home / "rigs" / "rig-1").exists() and (folder / "rig.yaml").read_text() == RIG_YAML
     assert rig_home.rig_id("FEDCBA9876543210", "rig-2") == "rig-2", "a new board with a rig ID: a new rig"
+    rig_home.migrate(BOARD, "rig-1")
+    assert rig_home.rig_id(BOARD, "rig-1") == rig_home.rig_id(BOARD, "turntable-01") == "rig-1"
+    rig_home.rig_dir("rig-3").mkdir()
+    assert rig_home.rig_id(BOARD, "rig-3") == "rig-3", "a rig filed under the rig ID: that one"
+
+
+@pytest.mark.no_rig
+def test_a_migration_is_refused_when_it_could_lose_or_split_the_rig(orca_home):
+    import os
+    old = filed_by_usb_serial(orca_home, runs=("20261101-000000",), ended=False)
+    before = sorted(p.relative_to(orca_home) for p in orca_home.rglob("*"))
+    with pytest.raises(rig_home.RigIdError, match="did not end"):
+        rig_home.migrate(BOARD, "rig-1")
+    run = old / "runs" / "ser-0001" / "20261101-000000" / "run.yaml"
+    run.write_text(yaml.safe_dump({"rig": BOARD, "hand": "ser-0001", "runner_pid": os.getpid()}))
+    with pytest.raises(rig_home.RigIdError, match="still running"):
+        rig_home.migrate(BOARD, "rig-1", allow_unfinished=True)
+    with pytest.raises(rig_home.RigIdError, match="names board"):
+        rig_home.migrate(BOARD, "rig-1", usb_serial="FEDCBA9876543210")
     rig_home.rig_dir("rig-1").mkdir()
-    assert rig_home.rig_id(BOARD, "rig-1") == "rig-1", "a rig filed under the rig ID: that one"
+    with pytest.raises(rig_home.RigIdError, match="exists"):
+        rig_home.migrate(BOARD, "rig-1")
+    rig_home.rig_dir("rig-1").rmdir()
+    with pytest.raises(rig_home.RigIdError, match="no rig folder"):
+        rig_home.migrate("rig-9", "rig-1")
+    twin = rig_home.rig_dir("rig-3")
+    twin.mkdir()
+    (twin / "rig.yaml").write_text(yaml.safe_dump({"usb_serial": BOARD}))
+    with pytest.raises(rig_home.RigIdError, match="one board, one rig folder"):
+        rig_home.migrate(BOARD, "rig-1", allow_unfinished=True)
+    (twin / "rig.yaml").unlink()
+    twin.rmdir()
+    assert sorted(p.relative_to(orca_home) for p in orca_home.rglob("*")) == before, "nothing changed"
+    run.write_text(yaml.safe_dump({"rig": BOARD, "hand": "ser-0001", "runner_pid": 999999999}))
+    plan = rig_home.migrate(BOARD, "rig-1", allow_unfinished=True, dry_run=True)
+    assert plan["dry_run"] and [r["alive"] for r in plan["unfinished_runs"]] == [False] and old.is_dir()
+    assert rig_home.migrate(BOARD, "rig-1", allow_unfinished=True)["unfinished_runs"][0]["runner_pid"] == 999999999
+
+
+@pytest.mark.no_rig
+def test_a_migration_whose_result_is_not_found_is_undone(orca_home, monkeypatch):
+    old = filed_by_usb_serial(orca_home)
+    monkeypatch.setattr(rig_home, "rig_id", lambda *a: "elsewhere")
+    with pytest.raises(rig_home.RigIdError, match="not found"):
+        rig_home.migrate(BOARD, "rig-1")
+    assert old.is_dir() and not (orca_home / "rigs" / "rig-1").exists()
+    assert sorted(p.name for p in old.iterdir()) == ["calibration.yaml", "rig.yaml", "runs", "sessions"]
+    assert (old / "rig.yaml").read_text() == RIG_YAML
+
+
+@pytest.mark.no_rig
+def test_migrating_back_keeps_every_id_the_rig_had(orca_home):
+    filed_by_usb_serial(orca_home)
+    rig_home.migrate(BOARD, "rig-1")
+    out = rig_home.migrate("rig-1", BOARD)
+    old = orca_home / "rigs" / BOARD
+    assert out["formerly"] == ["rig-1"] and rig_home.rig_dir("rig-1") == rig_home.rig_dir(BOARD) == old
+    assert rig_home.rig_id(BOARD) == rig_home.rig_id(BOARD, "rig-1") == BOARD
+    doc = yaml.safe_load((old / "rig.yaml").read_text())
+    assert {k: v for k, v in doc.items() if k not in rig_home.RIG_FILE_KEYS} == yaml.safe_load(RIG_YAML)
+    assert sorted(p.name for p in old.glob("rig.yaml.before-*"))[0].startswith("rig.yaml.before-")
+    assert RigConfig.load().home == str(old)
+
+
+@pytest.mark.no_rig
+def test_an_id_two_rigs_say_they_had_finds_neither(orca_home):
+    for rid in ("rig-1", "rig-2"):
+        rig_home.rig_dir(rid).mkdir(parents=True)
+        (rig_home.rig_dir(rid) / "rig.yaml").write_text(yaml.safe_dump({"formerly": ["OLDBOARD0001"]}))
+    with pytest.raises(rig_home.RigIdError, match="several rigs"):
+        rig_home.rig_dir("OLDBOARD0001")
+    assert RigConfig.load(rig_id="OLDBOARD0001").home is None
+
+
+@pytest.mark.no_rig
+def test_the_command_line_shows_the_rigs_and_migrates(orca_home, capsys):
+    import json
+    filed_by_usb_serial(orca_home)
+    assert rig_home.main(["show", "--usb-serial", BOARD, "--identity", "rig-1", "--rig-id", BOARD]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["rig_id"] == BOARD and shown["rig_dir"].endswith(BOARD)
+    assert shown["rigs"] == [{"folder": BOARD, "rig_yaml": True, "id": None, "usb_serials": [BOARD], "formerly": [],
+                              "files": ["calibration.yaml", "rig.yaml"], "sessions": 1, "runs": 1}]
+    assert rig_home.main(["migrate", BOARD, "rig-1", "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] and rig_home.rig_dir(BOARD).name == BOARD
+    assert rig_home.main(["migrate", BOARD, "rig-1"]) == 0
+    capsys.readouterr()
+    assert rig_home.main(["migrate", BOARD, "rig-1"]) == 1 and "refused" in capsys.readouterr().err
+    assert rig_home.main(["show", "--usb-serial", BOARD]) == 0
+    assert json.loads(capsys.readouterr().out)["rig_id"] == "rig-1"
