@@ -3,7 +3,7 @@
 #
 #   <dir>/orca_core              internal/rig-calibration      (this script's checkout)
 #   <dir>/orca_ui                internal/rig-calibration
-#   <dir>/orca_firmware          internal/board-calibration-store   (optional: board writes)
+#   <dir>/orca_firmware          wip/fw4-assembler (or a main with FW 4)   (optional: board writes)
 #   <dir>/orcahand_description   main
 #
 #   experiments/visual_calibration/setup_rig.sh [--no-firmware] [--no-weights] [--update]
@@ -66,7 +66,7 @@ ok "git $(git --version | awk '{print $3}'), uv $(uv --version | awk '{print $2}
 
 step "Checkouts"
 branch_of() { git -C "$1" branch --show-current 2>/dev/null || true; }
-check_checkout() {   # name dir branch required|optional; a wrong branch: required stops, optional warns
+check_checkout() {   # name dir branch required|optional [another branch taken]; a wrong branch: required stops, optional warns
     if [ ! -d "$2/.git" ] && [ ! -f "$2/.git" ]; then
         if [ "$4" = required ]; then
             die "$1: no git checkout at $(q "$2") (clone it there, or set its path: see --help)"
@@ -75,7 +75,7 @@ check_checkout() {   # name dir branch required|optional; a wrong branch: requir
         return 1
     fi
     b=$(branch_of "$2")
-    if [ "$b" = "$3" ]; then
+    if [ "$b" = "$3" ] || { [ -n "${5:-}" ] && [ "$b" = "$5" ]; }; then
         ok "$1 at $(q "$2") ($b)"
     elif [ "$4" = required ]; then
         die "$1 at $(q "$2") is on '${b:-a detached HEAD}', not $3; nothing was changed. Switch it, then run this again:   git -C $(q "$2") switch $3"
@@ -90,7 +90,10 @@ HAVE_DESCRIPTION=1
 check_checkout orcahand_description "$DESCRIPTION" main optional || HAVE_DESCRIPTION=0
 [ "$HAVE_DESCRIPTION" = 1 ] || die "orcahand_description is needed for the hand fit: git clone git@github.com:orcahand/orcahand_description.git $(q "$DESCRIPTION")"
 HAVE_FIRMWARE=1
-check_checkout orca_firmware "$FIRMWARE" internal/board-calibration-store optional || HAVE_FIRMWARE=0
+check_checkout orca_firmware "$FIRMWARE" wip/fw4-assembler optional main || HAVE_FIRMWARE=0   # main once FW 4 is on it
+if [ "$HAVE_FIRMWARE" = 1 ] && [ ! -f "$FIRMWARE/tools/bench/cal_store.py" ]; then   # e.g. a main before FW 4
+    warn "orca_firmware at $(q "$FIRMWARE") has no tools/bench/cal_store.py (no FW 4 yet): \"Write to board\" stays hidden:   git -C $(q "$FIRMWARE") switch wip/fw4-assembler"
+fi
 
 PY=$UI/.venv/bin/python
 doctor() { (cd "$HERE" && "$PY" -m visual_calibration.doctor "$@"); }

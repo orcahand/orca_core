@@ -35,7 +35,11 @@ IN_CHECKOUT = (CHECKOUT / "pyproject.toml").is_file() and (CHECKOUT / "orca_core
 PYTHON_TESTED = (3, 12)
 PYTHON_MIN = (3, 11)
 BIREFNET_FILES = ("config.json", "birefnet.py", "BiRefNet_config.py", "model.safetensors")
-FIRMWARE_BRANCH = "internal/board-calibration-store"
+FIRMWARE_BRANCH = "wip/fw4-assembler"          # orca_firmware's FW 4 with the board store, until it lands on main
+# The branches whose tools/bench/cal_store.py the doctor takes as FW 4's: main counts once it has the file
+# (FW 4 merged); a main without it fails the file check first. Any other branch with the file is warned of:
+# internal/board-calibration-store has one too, without the board-id check before a restore.
+FIRMWARE_BRANCHES = (FIRMWARE_BRANCH, "main")
 RIG_BRANCH = "internal/rig-calibration"          # orca_core's and orca_ui's
 MIN_CAMERAS = 2
 
@@ -356,8 +360,8 @@ def check_firmware(p: Probe) -> dict:
     if not (repo / ".arduino" / "bin" / "arduino-cli").exists():
         return _result(WARN, f"{repo}: no toolchain in .arduino/{optional}", f"cd {_q(repo)} && ./setup.sh")
     branch = _git_branch(p, repo)
-    if branch not in (None, FIRMWARE_BRANCH):
-        return _result(WARN, f"{repo} on {branch}, not {FIRMWARE_BRANCH}{optional}", f"git -C {_q(repo)} switch {FIRMWARE_BRANCH}")
+    if branch not in (None, *FIRMWARE_BRANCHES):
+        return _result(WARN, f"{repo} on {branch}, not {FIRMWARE_BRANCH} (or a main with FW 4){optional}", f"git -C {_q(repo)} switch {FIRMWARE_BRANCH}")
     if not pinned:
         return _result(WARN, f"{repo} with its toolchain, but {board_push.FIRMWARE_REPO_ENV} is not set: orca-ui hides "
                              "\"Write to board\"", f"export {board_push.FIRMWARE_REPO_ENV}={_q(repo)}   # rig-console.sh sets it")

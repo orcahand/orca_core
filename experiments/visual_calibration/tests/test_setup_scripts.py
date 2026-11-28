@@ -10,7 +10,7 @@ import pytest
 HERE = Path(__file__).resolve().parents[1]
 BASH = "/bin/bash" if Path("/bin/bash").exists() else shutil.which("bash")
 BRANCHES = {"orca_core": "internal/rig-calibration", "orca_ui": "internal/rig-calibration",
-            "orca_firmware": "internal/board-calibration-store", "orcahand_description": "main"}
+            "orca_firmware": "wip/fw4-assembler", "orcahand_description": "main"}
 
 pytestmark = pytest.mark.skipif(BASH is None or shutil.which("git") is None, reason="needs bash and git")
 
@@ -80,6 +80,21 @@ def test_the_optional_checkouts_on_another_branch_are_warnings(tmp_path):
     assert "WARN  orcahand_description at" in r.stdout and "is on 'v1-fix', not main" in r.stdout
     assert "WARN  orca_firmware: no git checkout" in r.stdout
     assert r.returncode == 1 and "uv sync in" in r.stderr                    # went on to the environment
+
+
+@pytest.mark.parametrize("branch, line", [("wip/fw4-assembler", "ok    orca_firmware at"), ("main", "ok    orca_firmware at"),
+                                          ("internal/board-calibration-store", "WARN  orca_firmware at")])
+def test_the_firmware_is_the_assemblers_branch_or_main(tmp_path, branch, line):
+    exp = layout(tmp_path, branches={**BRANCHES, "orca_firmware": branch})
+    fake_tool(tmp_path / "bin", "uv", 'case "$1" in --version) echo "uv 0.0.0";; *) exit 1;; esac')
+    r = run(exp / "setup_rig.sh", tmp_path, "--no-firmware")
+    assert f"{line} {tmp_path / 'orca_firmware'}" in r.stdout
+    if line.startswith("WARN"):
+        assert f"not wip/fw4-assembler:   git -C {tmp_path / 'orca_firmware'} switch wip/fw4-assembler" in r.stdout
+    assert "has no tools/bench/cal_store.py (no FW 4 yet)" in r.stdout              # the fake checkouts are empty
+    (tmp_path / "orca_firmware" / "tools" / "bench").mkdir(parents=True)
+    (tmp_path / "orca_firmware" / "tools" / "bench" / "cal_store.py").write_text("")
+    assert "has no tools/bench/cal_store.py" not in run(exp / "setup_rig.sh", tmp_path, "--no-firmware").stdout
 
 
 def test_setup_without_uv_says_how_to_install_it(tmp_path):
