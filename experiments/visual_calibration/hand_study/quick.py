@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from hand_study import analysis, hardstops
+from hand_study import analysis, hardstops, scoring
 from hand_study.configs import JOINTS
 from hand_study.lut import fit_rows
 
@@ -41,18 +41,33 @@ def repeat(R: list[dict], a: str, b: str) -> dict | None:
 
 
 def check(val: Path, run: str, stops: dict[str, dict], recorded: list[str] | None = None) -> dict:
-    """The hand's accuracy on its validation block (true minus predicted, deg): orca_core's linear map
-    under calibration `run` with the ranges in force before (the archived ones) and after: the fitted
+    """The hand's accuracy on its held-out block (true minus predicted, deg) with orca_core's linear map
+    under calibration `run`: the ranges in force before (the archived ones: the board's) and the fitted
     `stops` (hardstops.fit) of the joints `recorded` in joint_ranges.yaml (default: every joint the fit
-    identified), the old range for the rest."""
+    identified), the old range for the rest; which of them are written (scoring.choose: the fit, unless
+    clearly worse than the board's, overall and per joint), the report of each (scoring.summary:
+    `report` before / fit / chosen) and the verdict on the ranges written (scoring.verdict: ok, warn,
+    fail; `why`). `after`: the ranges written (the fit's, with the board's for the joints in `kept`)."""
     V_all = analysis.rows([val])
     V = hardstops.good(V_all)
-    kept = set(recorded if recorded is not None else (j for j, s in stops.items() if s["identifiable"]))
+    planned = len((json.loads((val / "plan.json").read_text()) if (val / "plan.json").exists() else {}).get("configs")
+                  or []) or len(V_all)
+    rec = set(recorded if recorded is not None else (j for j, s in stops.items() if s["identifiable"]))
+    changed = sorted(j for j in rec if j in stops and list(stops[j]["new"]) != list(stops[j]["old"]))
     before = hardstops.Linear(run)
-    after = hardstops.Linear(run, {j: stops[j]["new"] if j in kept else stops[j]["old"] for j in JOINTS})
-    return {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "recorded": sorted(kept),
+    fit = hardstops.Linear(run, {j: stops[j]["new"] if j in rec else stops[j]["old"] for j in JOINTS})
+    c = scoring.choose(V, before, fit, changed)
+    after = hardstops.Linear(run, {j: stops[j]["new"] if j in rec and j not in c["keep"] else stops[j]["old"]
+                                   for j in JOINTS})
+    report = {k: scoring.summary(c[f"E_{k}"], c["idx"]) for k in ("board", "fit", "chosen")}
+    state, why = scoring.verdict(report["chosen"], planned)
+    return {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "planned": planned, "recorded": sorted(rec),
             "before": hardstops.accuracy(V, lambda r, j: before.joint(j, r["motor"][j])),
-            "after": hardstops.accuracy(V, lambda r, j: after.joint(j, r["motor"][j]))}
+            "after": hardstops.accuracy(V, lambda r, j: after.joint(j, r["motor"][j])),
+            "report": report, "worse_overall": c["worse_overall"], "worse": c["worse"], "kept": c["keep"],
+            "verdict": state, "why": why, "excluded": list(analysis.EXCLUDED),
+            "rules": {"clearly_worse": scoring.CLEARLY_WORSE, "boot": scoring.BOOT, "min_poses": scoring.MIN_HELDOUT_POSES,
+                      "warn_rms": scoring.WARN_RMS_DEG, "fail_rms": scoring.FAIL_RMS_DEG}}
 
 
 def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None) -> dict:

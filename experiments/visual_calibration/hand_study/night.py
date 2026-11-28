@@ -558,17 +558,27 @@ class Night:
         self.note(f"joint ranges staged for {self.spec['hand']}: {', '.join(res['joint_ranges']['recorded']) or 'none'}")
 
     def accuracy(self, step: dict) -> None:
-        """The hand's accuracy on the validation block before and after the ranges step's stops
-        (quick.check), as proposed/accuracy.json beside its hardstops.json."""
-        from hand_study import hardstops, quick
+        """The hand's accuracy on the held-out block with the board's ranges and the ranges step's fit
+        (quick.check), as proposed/accuracy.json beside its hardstops.json; the joints whose fit is
+        clearly worse than the board's keep the board's range (hardstops.keep_board, staged again);
+        a measurement whose ranges score too few poses or too high an RMS is not accepted (Abort)."""
+        from hand_study import hardstops, quick, scoring
         val = Path(step["from"])
         self.wait_for_solves([val], "accuracy")
         fit = paths.read_json(hardstops.OUT / "hardstops.json")
         res = quick.check(val, step["run"], fit["stops"], (fit.get("joint_ranges") or {}).get("recorded"))
+        if res["kept"] and self.spec.get("hand"):
+            fit = hardstops.keep_board(fit, res["kept"], self.spec["hand"])
+            res["joint_ranges"] = fit["joint_ranges"]
         paths.write_json(hardstops.OUT / "accuracy.json", res)
-        a, b = res["before"]["all"] or {}, res["after"]["all"] or {}
-        self.log(f"accuracy on {res['n']} validation poses: rms {a.get('rms')} -> {b.get('rms')} deg, "
-                 f"max {a.get('max')} -> {b.get('max')} deg")
+        rep = res["report"]
+        self.log(f"accuracy: {scoring.line(rep['board'], rep['chosen'])}; the fit alone {rep['fit']['rms']}"
+                 + (f"; the board's range kept for {', '.join(f'{j} ({w})' for j, w in res['kept'].items())}"
+                    if res["kept"] else "") + f"; verdict {res['verdict']}" + (f": {res['why']}" if res["why"] else ""))
+        if res["kept"]:
+            self.note(f"board's range kept for {', '.join(res['kept'])}: the fit was clearly worse on the held-out poses")
+        if res["verdict"] == "fail":
+            raise Abort(f"the measurement is not accepted: {res['why']}")
 
     def check(self, step: dict) -> None:
         """The short check after a measurement (night_check): the accuracy on its few poses with the

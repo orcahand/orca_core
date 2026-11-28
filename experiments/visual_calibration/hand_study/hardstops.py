@@ -264,9 +264,25 @@ def main(sessions: list[Path], run: str, lut_path: Path | None = None, hand_id: 
            "train": compare(R, stops, lut), "inverted": L.inverted}
     paths.write_json(OUT / "hardstops.json", out)
     if hand_id:
-        source = f"{measured_by()}, sessions {', '.join(s.name for s in sessions)}, calibration {run}"
-        out["joint_ranges"] = record_ranges(hand_id, stops, source, before=ranges_before(run), stage=OUT)
+        out["joint_ranges"] = record_ranges(hand_id, stops, source_of(out), before=ranges_before(run), stage=OUT)
         paths.write_json(OUT / "hardstops.json", out)
+    return out
+
+
+def source_of(fit: dict) -> str:
+    """joint_ranges.yaml's source for a fit (hardstops.json): the rig, the run, its sessions, its calibration."""
+    return f"{measured_by()}, sessions {', '.join(fit['sessions'])}, calibration {fit['run']}"
+
+
+def keep_board(fit: dict, keep: dict[str, str], hand_id: str) -> dict:
+    """The fit `fit` (hardstops.json) with the joints in `keep` ({joint: why}) back on the range in force
+    before the run (the board's): each one's `new` becomes its `old`, its fitted range kept as `fit`
+    and why as `kept`; the ranges staged again (record_ranges) and hardstops.json written. Returns it."""
+    stops = {j: ({**s, "fit": s["new"], "new": list(s["old"]), "kept": keep[j]} if j in keep else s)
+             for j, s in fit["stops"].items()}
+    out = {**fit, "stops": stops, "kept": keep}
+    out["joint_ranges"] = record_ranges(hand_id, stops, source_of(out), before=ranges_before(fit["run"]), stage=OUT)
+    paths.write_json(OUT / "hardstops.json", out)
     return out
 
 
