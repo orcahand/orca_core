@@ -95,16 +95,21 @@ def check_camera(rig, uvcc: Uvcc | None, grab: Callable, detector, at_deg: float
     stats = frame_stats(gray, dets, detector.obj, rig.raw["calibration_object"].get("letters"))
     path = reference_path(rig, cam)
     ref = read_yaml(str(path)) if path.exists() else None
-    problems = []
+    problems, note = [], None
     if ref:
+        then, now = (ref.get("uvc") or {}).get("absolute_exposure_time"), rig.cameras[cam]["uvc"].get("absolute_exposure_time")
+        if then is not None and now is not None and then != now:   # 28 Nov: 100 -> 300, the references at 100
+            note = (f"brightness and sharpness not compared: the reference was taken at exposure {then}, the camera at {now} "
+                    "(--save-reference takes a new one)")
         if abs(ref["stop"] - at_deg) > 0.5:
             problems.append(f"the reference is at {ref['stop']}°, the plate at {at_deg:.2f}°")
         else:
-            problems = compare(stats, ref)
+            problems = compare(stats, ref, same_exposure=note is None)
     if problems:
         raise CameraSettingsError(("camera check: " if cam == DEFAULT_CAMERA else f"camera {cam} check: ")
                                   + "; ".join(problems))
-    return {"uvc": settings, "frame": stats, "at_deg": at_deg, "reference": bool(ref)}
+    return {"uvc": settings, "frame": stats, "at_deg": at_deg, "reference": bool(ref),
+            **({"reference_note": note} if note else {})}
 
 
 def save_reference(rig, check: dict, cam: str = DEFAULT_CAMERA) -> Path:

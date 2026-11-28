@@ -49,6 +49,9 @@ computer's or the board's.
   under `/api/visual-calibration/cameras`). The browser only previews. A preflight proves which camera
   is which: each one's exposure is cut through uvcc and exactly one stream must darken. With the tower on
   the plate, each camera's height must match its mount (A ~250 mm, B ~470 mm).
+- The full rig calibration tunes each camera's focus on the tower, never its exposure (28 Nov): that is
+  config.yaml's, 300 (30 ms) for the hand photos. An exposure in a rig's rig.yaml (an earlier tuning
+  wrote one) is ignored at load and dropped at its next save (`camera_tune.py`; `rig_config.RIG_FIXED_UVC`).
 - The 12-tile tube (tower v2) is the configured calibration object.
 - The rig board is found only by its USB serial or its rig identity, never "a free board with one motor".
 - `python -m hand_study.run_hand`: one run per hand, the short protocol (`hand_study/protocols.py`;

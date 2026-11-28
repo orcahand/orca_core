@@ -524,9 +524,9 @@ class RigCameras:
         return report
 
     def tune(self, detector, check: Callable[[], None] | None = None) -> dict:
-        """Every camera's focus and exposure tuned on the tower (camera_tune.tune), after a preflight
-        proved which camera is which: {camera: what came of it}. The cameras are left at the tuned
-        values, not saved; the next preflight sets what the config (and the rig's rig.yaml) says.
+        """Every camera's focus tuned on the tower (camera_tune.tune; the exposure is fixed, the rig
+        design's), after a preflight proved which camera is which: {camera: what came of it}. The
+        cameras are left at the tuned focus, not saved; the next preflight sets what the config (and the rig's rig.yaml) says.
         Whatever comes of it (tuned, refused, stopped), the cameras are no longer checked: no still
         until that preflight has locked the controls again. --mock: nothing to tune ({camera:
         {"tuned": False}})."""

@@ -16,7 +16,7 @@ import subprocess
 
 import yaml
 
-from visual_calibration.rig_config import RigConfig, RigConfigError, flat, merged
+from visual_calibration.rig_config import RigConfig, RigConfigError, flat, merged, without_fixed_uvc
 
 FILES = {"config.yaml": (), "turntable.yaml": ("turntable",)}
 
@@ -87,8 +87,12 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
         raise SystemExit(f"{e}\n(checked against git HEAD's {' and '.join(FILES)}, which the rig loads over once "
                          "the checkout is put back: commit a new key there first, or take it out of the checkout; "
                          "nothing written)") from e
+    kept = flat(without_fixed_uvc(edits, path))
     print(f"Wrote {path}:")
-    print("\n".join(f"  {k}: {v!r}" for k, v in flat(edits).items()))
+    print("\n".join(f"  {k}: {v!r}" for k, v in kept.items()))
+    left = [k for k in flat(edits) if k not in kept]
+    if left:
+        print(f"Not written (the exposure is config.yaml's only, never a rig's): {', '.join(left)}")
     print(f"Now put the checkout back: git -C {rig.path} checkout -- {' '.join(FILES)}")
     return 0
 

@@ -36,7 +36,8 @@ cameras:
     nominal_pose: null
     # The camera's UVC controls (uvcc names and units: exposure in 100 µs; auto_exposure_mode
     # 1 = manual). A sweep sets and reads them back before the motor moves (visual_calibration/uvc.py).
-    # Tuned 2026-11-07 on the rig: 10 ms, gain 0 (20 ms clips the lit tile margins);
+    # Tuned 2026-11-07 on the rig: 10 ms, gain 0 (20 ms clipped the lit tile margins then); 30 ms
+    # since 26 Nov, for every photo: the hand's at 10 ms had their whites at ~150/255;
     # focus 60 balances the bottom row (A, D) with the upper tiles; the lens has some
     # hysteresis, the corners do not care within 55..70. In-camera sharpening hardly matters.
     uvc:
@@ -44,7 +45,7 @@ cameras:
       auto_focus: 0
       absolute_focus: 70                      # 0 far .. 255 near (rig330 at 190 mm, 2026-11-09: 70 balances A/B/C; was 60 at 240 mm)
       auto_exposure_mode: 1
-      absolute_exposure_time: 100             # 10 ms: a multiple of the 100 Hz light flicker
+      absolute_exposure_time: 300             # 30 ms, a multiple of the 100 Hz flicker: chosen 26 Nov for the hand photos (never tuned, never in rig.yaml)
       auto_exposure_priority: 0               # fixed frame rate
       gain: 0
       auto_white_balance_temperature: 0
@@ -82,7 +83,7 @@ cameras:
       auto_focus: 0
       absolute_focus: 60                      # ~310 mm to the hand: retune on the rig
       auto_exposure_mode: 1
-      absolute_exposure_time: 100
+      absolute_exposure_time: 300             # 30 ms, as camera a's
       auto_exposure_priority: 0
       gain: 0
       auto_white_balance_temperature: 0

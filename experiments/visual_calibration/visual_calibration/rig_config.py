@@ -12,11 +12,12 @@
 in its folder under ORCA_HOME (rig_home). Plan: ``README.md``.
 
 What differs from rig to rig (its cameras' serials, the holes they are bolted in, its board's USB
-serial, a tuned focus or exposure) lives in the rig's folder, not the tracked files: the keys of
+serial, a tuned focus) lives in the rig's folder, not the tracked files: the keys of
 ``<rig folder>/rig.yaml`` (but rig_home's own, RIG_FILE_KEYS), nested as in config.yaml
 (turntable.yaml under ``turntable:``), are laid over them at load (`RigConfig.local`). Every key must be one of the
 tracked files' (LOCAL_NEW_KEYS excepted), of the same kind, and the result must validate;
-`RigConfig.save_local` merges new values in. Without a rig id, the rig is the one this computer
+`RigConfig.save_local` merges new values in. A camera's exposure is the rig design's, never a rig's
+own (RIG_FIXED_UVC): one in rig.yaml is ignored at load and dropped at the next save. Without a rig id, the rig is the one this computer
 has a rig.yaml for (rig_home.local_rig_id) when turntable.yaml pins no board or that rig.yaml's
 board, else the one turntable.yaml pins (local_rig_mismatch says why, the doctor shows it)."""
 
@@ -48,7 +49,10 @@ HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20
                        "hand_speed_deg_s": 45.0}   # config.yaml `hand_study`
 HAND_RUN_SPEED_MAX = {"plate_speed_deg_s": 45.0, "hand_speed_deg_s": 90.0}   # what a rig may set at most
 MASK_ONLY_MODES = ("abort", "warn")
-RIG_LOCAL_UVC = ("absolute_focus", "absolute_exposure_time")   # tuned by the full rig calibration, kept in rig.yaml
+RIG_LOCAL_UVC = ("absolute_focus",)            # tuned by the full rig calibration, kept in rig.yaml
+RIG_FIXED_UVC = ("absolute_exposure_time", "auto_exposure_mode", "auto_exposure_priority")   # the exposure:
+                                                # config.yaml's only (28 Nov); in rig.yaml (tuned before) ignored
+_warned_fixed: set = set()
 _warned_left: set = set()
 
 
@@ -90,10 +94,39 @@ def _home_of(tracked: dict, rig_id: str | None) -> str | None:
         return None
 
 
+def without_fixed_uvc(local: dict, where: str) -> dict:
+    """`local` (rig.yaml's values) without the camera controls only config.yaml sets (RIG_FIXED_UVC,
+    in cameras.<c>.uvc or the old camera.uvc), each one left out said once a file; a block left
+    empty by it goes too."""
+    out, dropped = copy.deepcopy(local), []
+    cams = out.get("cameras")
+    blocks = [(f"cameras.{c}", cams, c) for c in cams] if isinstance(cams, dict) else []
+    blocks += [("camera", out, "camera")] if isinstance(out.get("camera"), dict) else []
+    for name, parent, key in blocks:
+        block = parent[key]
+        uvc = block.get("uvc") if isinstance(block, dict) else None
+        if not isinstance(uvc, dict) or not set(uvc) & set(RIG_FIXED_UVC):
+            continue
+        dropped += [f"{name}.uvc.{k}: {uvc.pop(k)}" for k in RIG_FIXED_UVC if k in uvc]
+        if not uvc:
+            del block["uvc"]
+        if not block:
+            del parent[key]
+    if isinstance(cams, dict) and not cams and dropped:
+        del out["cameras"]
+    if dropped and where not in _warned_fixed:
+        _warned_fixed.add(where)
+        logger.warning("%s: %s ignored: the exposure is the rig design's (config.yaml), never a rig's own",
+                       where, ", ".join(dropped))
+    return out
+
+
 def save_rig_local_uvc(rig: "RigConfig", values: Mapping[str, Mapping]) -> str:
     """Write the controls the full rig calibration tuned, {camera: {control: value}} (RIG_LOCAL_UVC,
     ints in uvcc units), into the rig's rig.yaml as cameras.<c>.uvc.<control>: RigConfig.save_local,
-    so every later load of the rig (and so every preflight) sets them over config.yaml's."""
+    so every later load of the rig (and so every preflight) sets them over config.yaml's. An
+    exposure (RIG_FIXED_UVC: a tuning staged before 28 Nov) is left out, never written."""
+    values = {c: {k: v for k, v in controls.items() if k not in RIG_FIXED_UVC} for c, controls in values.items()}
     bad = {k for v in values.values() for k in v} - set(RIG_LOCAL_UVC)
     if bad:
         raise RigConfigError(f"rig.yaml keeps only {', '.join(RIG_LOCAL_UVC)}, not {', '.join(sorted(bad))}")
@@ -102,8 +135,10 @@ def save_rig_local_uvc(rig: "RigConfig", values: Mapping[str, Mapping]) -> str:
 
 
 def _staged(raw: dict, uvc: Mapping[str, Mapping] | None) -> dict:
-    """`uvc` {camera: {control: value}} as a layer over the merged config (the old `camera:` block is "a")."""
-    if not uvc:
+    """`uvc` {camera: {control: value}} but the exposure (RIG_FIXED_UVC) as a layer over the merged
+    config (the old `camera:` block is "a")."""
+    uvc = {c: {k: x for k, x in (v or {}).items() if k not in RIG_FIXED_UVC} for c, v in (uvc or {}).items()}
+    if not any(uvc.values()):
         return {}
     if raw.get("cameras"):
         return {"cameras": {c: {"uvc": dict(v)} for c, v in uvc.items() if c in raw["cameras"] and v}}
@@ -206,13 +241,15 @@ def flat(d: dict, keys: tuple = ()) -> dict[str, object]:
 
 
 def read_local(home: str | None) -> dict:
-    """The rig's own values: its rig.yaml but rig_home's keys ({} without the file)."""
+    """The rig's own values: its rig.yaml but rig_home's keys and an exposure (RIG_FIXED_UVC) ({}
+    without the file)."""
     if not home:
         return {}
-    doc = read_yaml(os.path.join(home, LOCAL_FILE)) or {}
+    path = os.path.join(home, LOCAL_FILE)
+    doc = read_yaml(path) or {}
     if not isinstance(doc, dict):
-        raise RigConfigError(f"{os.path.join(home, LOCAL_FILE)}: not a mapping")
-    return {k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}
+        raise RigConfigError(f"{path}: not a mapping")
+    return without_fixed_uvc({k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}, path)
 
 
 def _read_tracked(path: str) -> dict:
@@ -351,7 +388,7 @@ class RigConfig:
         `rig_id`, else of the board turntable.yaml pins. A rig loaded from a folder of its own
         (`path`: a copy for a test, or of a past calibration) keeps its files there. `uvc` {camera:
         {control: value}} goes over config.yaml and rig.yaml for this load only (the full
-        calibration's tuned values before they are saved)."""
+        calibration's tuned focus before it is saved; an exposure there is ignored, RIG_FIXED_UVC)."""
         # An explicit path is a self-contained rig folder: its calibration files (and rig.yaml) are
         # read and written there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
         loaded = {"name": name, "version": version, "path": path, "rig_id": rig_id, "uvc": uvc}
@@ -382,11 +419,11 @@ class RigConfig:
     def save_local(self, values: dict, tracked: dict | None = None) -> str:
         """Merge `values` (nested as in config.yaml, turntable.yaml under `turntable:`) into this rig's
         rig.yaml, checked (check_local) and validated as the rig would load over `tracked` (default
-        the checkout's config.yaml + turntable.yaml; rig_local: git HEAD's); rig_home's keys kept.
-        Returns the file. RigConfigError without a rig id or for a value that does not fit."""
+        the checkout's config.yaml + turntable.yaml; rig_local: git HEAD's); rig_home's keys kept, an
+        exposure (RIG_FIXED_UVC) dropped, from the file or from `values`. Returns the file. RigConfigError without a rig id or for a value that does not fit."""
         path = self.own_file(LOCAL_FILE)
         doc = read_yaml(path) or {}
-        local = merged({k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}, values)
+        local = without_fixed_uvc(merged({k: v for k, v in doc.items() if k not in RIG_FILE_KEYS}, values), path)
         tracked = _read_tracked(self.path) if tracked is None else copy.deepcopy(tracked)
         check_local(tracked, local, path)
         try:

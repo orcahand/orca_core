@@ -1,5 +1,5 @@
-"""Focus and exposure tuning (visual_calibration.camera_tune) on a simulated camera: a rendered tile,
-blurred away from its true focus (with the lens' hysteresis), brightened with the exposure."""
+"""Focus tuning (visual_calibration.camera_tune) on a simulated camera: a rendered tile, blurred away
+from its true focus (with the lens' hysteresis), brightened with the exposure (fixed, never tuned)."""
 import numpy as np
 import pytest
 
@@ -135,52 +135,21 @@ def test_a_tuned_focus_finding_fewer_corners_than_the_config_s_is_not_kept(detec
     assert r["focus"]["corners"]["tuned"] >= r["focus"]["corners"]["config"]
 
 
-def test_exposure_is_flicker_safe_bright_and_unclipped(detector):
-    assert camera_tune.exposure_candidates(1) == [100, 200, 300]            # 50 Hz: 10 ms steps, one frame at most
-    assert camera_tune.exposure_candidates(2) == [83, 167, 250, 333]       # 60 Hz
-    cam = Camera(sharp=60, gain=240 / 300)                                 # 300 (30 ms): whites ~240
-    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1})
-    assert r["absolute_exposure_time"] == 300 and r["exposure"]["ok"]
-    assert cam.state["absolute_exposure_time"] == 300 and ("gain", 0) not in cam.sets and \
-        all(k in ("absolute_focus", "absolute_exposure_time") for k, _ in cam.sets), "nothing else is touched"
-    t = r["exposure"]["tried"]
-    assert t[100]["white"] < t[200]["white"] < t[300]["white"] < camera_tune.CLIP_LEVEL
-    cam = Camera(sharp=60, gain=240 / 200)                                 # 300 clips the whites: 200 it is
-    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1})
-    assert r["absolute_exposure_time"] == 200 and r["exposure"]["tried"][300]["clipped"] > camera_tune.MAX_CLIPPED
-
-
-class Jitter:
-    """The tile detector, losing `drop` corners every other frame (as the real one does now and then)."""
-
-    def __init__(self, detector, drop):
-        self.detector, self.obj, self.drop, self.calls = detector, detector.obj, drop, 0
-
-    def detect(self, img):
-        from dataclasses import replace
-        self.calls += 1
-        dets = self.detector.detect(img)
-        if self.calls % 2 or not dets:
-            return dets
-        d = dets[0]
-        return [replace(d, ids=d.ids[:-self.drop], uv=d.uv[:-self.drop]), *dets[1:]]
-
-
-def test_exposure_never_takes_a_clipped_one_when_the_corner_count_jitters(detector):
-    """Review 26 Nov: a detector losing a corner now and then had no exposure "stable", and the
-    tuner then took the most corners, clipped or not (300, 8% of the tile pixels clipped)."""
-    cam = Camera(sharp=60, gain=240 / 200)                                 # 300 clips the whites
-    r = camera_tune.tune(cam, cam.grab, Jitter(detector, 1), {"power_line_frequency": 1})
-    assert r["absolute_exposure_time"] == 200 and r["exposure"]["ok"], "a corner's jitter is still stable"
-    cam = Camera(sharp=60, gain=240 / 200)
-    r = camera_tune.tune(cam, cam.grab, Jitter(detector, 6), {"power_line_frequency": 1})
-    assert r["absolute_exposure_time"] == 200 and not r["exposure"]["ok"] and "unclipped" in r["exposure"]["why"]
-    assert r["exposure"]["tried"][300]["clipped"] > camera_tune.MAX_CLIPPED
-    cam = Camera(sharp=60, gain=4.0)                                       # every exposure clips
-    r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1, "absolute_exposure_time": 100})
-    assert r["absolute_exposure_time"] == 100 and not r["exposure"]["ok"]
-    assert "config.yaml's 100" in r["exposure"]["why"]
-    assert cam.state["absolute_exposure_time"] == 100
+def test_the_exposure_is_the_rig_design_s_never_tuned(detector):
+    """28 Nov: tuned on the tower's white tiles the exposure came out at 100 (10 ms), where the most
+    corners were, and the hand photos were half as bright; the rig design's 300 is kept, whatever
+    the tower would pick (100 finds the most corners here, 300 clips its whites)."""
+    design = RigConfig.load().cameras["a"]["uvc"]["absolute_exposure_time"]
+    assert design == 300 == RigConfig.load().cameras["b"]["uvc"]["absolute_exposure_time"]
+    for gain in (240 / 300, 240 / 100):                                    # 300 unclipped, then clipped
+        cam = Camera(sharp=60, gain=gain, exposure=300)
+        r = camera_tune.tune(cam, cam.grab, detector, {"power_line_frequency": 1, "absolute_exposure_time": 300})
+        assert r["absolute_exposure_time"] == 300 and cam.state["absolute_exposure_time"] == 300
+        assert r["exposure"] == {"fixed": True, "ok": True, "why": None, "value": 300}
+        assert all(k == "absolute_focus" for k, _ in cam.sets), "only the focus is set"
+    cam = Camera(sharp=60)
+    r = camera_tune.tune(cam, cam.grab, detector, {})
+    assert r["absolute_exposure_time"] is None and r["exposure"]["fixed"] and r["was"] == {"absolute_focus": None}
 
 
 def test_no_tower_in_view_is_refused_before_anything_is_set(detector):

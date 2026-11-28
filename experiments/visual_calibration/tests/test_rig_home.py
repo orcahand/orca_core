@@ -160,11 +160,11 @@ def test_saved_values_merge_into_the_rig_s_file(orca_home):
     from visual_calibration.rig_config import RigConfigError
     rig_home.remember("USB1", "rig-1")                          # a board with a rig ID: rig.yaml {id, usb_serial}
     rig = RigConfig.load(rig_id="rig-1")
-    path = rig.save_local({"cameras": {"b": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 300}}}})
+    path = rig.save_local({"cameras": {"b": {"uvc": {"absolute_focus": 21, "gain": 2}}}})
     rig.save_local({"cameras": {"b": {"uvc": {"absolute_focus": 25}}, "a": {"mount": {"distance": 270.0}}}})
     doc = yaml.safe_load(open(path))
     assert doc["id"] == "rig-1" and doc["usb_serial"] == "USB1"                 # kept
-    assert {k: v for k, v in doc.items() if k not in ("id", "usb_serial")} == {"cameras": {"b": {"uvc": {"absolute_focus": 25, "absolute_exposure_time": 300}},
+    assert {k: v for k, v in doc.items() if k not in ("id", "usb_serial")} == {"cameras": {"b": {"uvc": {"absolute_focus": 25, "gain": 2}},
                                             "a": {"mount": {"distance": 270.0}}}}
     with pytest.raises(RigConfigError, match="not a hole.*nothing written"):
         rig.save_local({"cameras": {"a": {"mount": {"height": 255.0}}}})
@@ -188,7 +188,7 @@ def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
     cfg, table = yaml.safe_load(head["config.yaml"]), yaml.safe_load(head["turntable.yaml"])
     cfg["cameras"]["a"]["mount"].update(distance=270.0, height=260.0, tilt=7.0)
     cfg["cameras"]["a"]["uvc"]["device"]["serial"] = "1D026354"
-    cfg["cameras"]["b"]["uvc"].update(absolute_focus=21, absolute_exposure_time=300)
+    cfg["cameras"]["b"]["uvc"].update(absolute_focus=21, absolute_exposure_time=200)
     table["board"]["usb_serial"] = RIG_SERIAL
     (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     (path / "turntable.yaml").write_text(yaml.safe_dump(table, sort_keys=False))
@@ -199,7 +199,7 @@ def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
     edits = rig_local.checkout_edits(str(path), run=git)
     assert edits == {"cameras": {"a": {"mount": {"distance": 270.0, "height": 260.0, "tilt": 7.0},
                                        "uvc": {"device": {"serial": "1D026354"}}},
-                                 "b": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 300}}},
+                                 "b": {"uvc": {"absolute_focus": 21, "absolute_exposure_time": 200}}},
                      "turntable": {"board": {"usb_serial": RIG_SERIAL}}}
     rig = RigConfig.load(path=str(path))
     rig.save_local(edits)
@@ -208,6 +208,8 @@ def test_the_rig_s_edits_in_the_checkout_move_to_its_rig_yaml(tmp_path):
     back = RigConfig.load(path=str(path))
     assert back.cameras["a"]["mount"]["distance"] == 270.0 and back.raw["turntable"]["board"]["usb_serial"] == RIG_SERIAL
     assert back.cameras["b"]["uvc"]["absolute_focus"] == 21
+    assert back.cameras["b"]["uvc"]["absolute_exposure_time"] == 300 and "absolute_exposure_time" not in \
+        yaml.safe_load((path / "rig.yaml").read_text())["cameras"]["b"]["uvc"], "the exposure is config.yaml's only"
 
 
 def test_the_import_checks_against_git_head_so_the_rig_loads_once_the_checkout_is_put_back(tmp_path, monkeypatch):
@@ -245,12 +247,13 @@ def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_hom
     from visual_calibration.rig_config import save_rig_local_uvc, RigConfigError
     base = RigConfig.load(rig_id="rig-4")
     assert rig_home.remember("0123456789ABCDEF", "rig-4") == "rig-4"
-    path = save_rig_local_uvc(base, {"b": {"absolute_focus": 21, "absolute_exposure_time": 300}})
+    path = save_rig_local_uvc(base, {"b": {"absolute_focus": 21, "absolute_exposure_time": 100}})   # staged before 28 Nov
     assert path == str(orca_home / "rigs" / "rig-4" / "rig.yaml")
     doc = yaml.safe_load(open(path).read())
     assert doc["usb_serial"] == "0123456789ABCDEF", "the board's serial is kept beside them"
     rig = RigConfig.load(rig_id="rig-4")
-    assert rig.cameras["b"]["uvc"]["absolute_focus"] == 21 and rig.cameras["b"]["uvc"]["absolute_exposure_time"] == 300
+    assert rig.cameras["b"]["uvc"]["absolute_focus"] == 21 and rig.cameras["b"]["uvc"]["absolute_exposure_time"] == 300, \
+        "the focus the rig's, the exposure never: config.yaml's"
     assert rig.cameras["b"]["uvc"]["gain"] == 0, "every other control stays config.yaml's"
     assert rig.cameras["a"]["uvc"] == base.cameras["a"]["uvc"]
     assert RigConfig.load(rig_id="rig-5").cameras["b"]["uvc"] == base.cameras["b"]["uvc"], "another rig: its own"
@@ -259,13 +262,44 @@ def test_tuned_camera_controls_in_the_rig_s_folder_replace_the_config_s(orca_hom
     assert (staged.cameras["b"]["uvc"]["absolute_focus"], staged.cameras["b"]["uvc"]["absolute_exposure_time"]) == (30, 300), \
         "staged over rig.yaml over config.yaml"
     assert staged.reload().cameras["b"]["uvc"]["absolute_focus"] == 30, "reloaded as it was loaded"
-    assert RigConfig.load(rig_id="rig-4").local["cameras"]["b"]["uvc"] == {"absolute_focus": 21, "absolute_exposure_time": 300}
+    assert RigConfig.load(rig_id="rig-4").local["cameras"]["b"]["uvc"] == {"absolute_focus": 21}
     with pytest.raises(rig_home.RigConflictError, match="replaces that one"):
         rig_home.remember("FEDCBA9876543210", "rig-4")                 # another board says rig-4: never taken
     assert yaml.safe_load(open(path).read())["usb_serial"] == "0123456789ABCDEF", "the rig's board is kept"
     assert RigConfig.load(rig_id="rig-4").cameras["b"]["uvc"]["absolute_focus"] == 21
     with pytest.raises(RigConfigError, match="keeps only"):
         save_rig_local_uvc(base, {"a": {"gain": 3}})
+
+
+def test_an_exposure_a_tuning_left_in_rig_yaml_no_longer_wins(orca_home, caplog):
+    """28 Nov: this rig's calibration wrote camera a's exposure 100 (10 ms) into its rig.yaml, and the
+    hand photos came out half as bright. Loaded, it is config.yaml's 300; the next save drops it."""
+    from visual_calibration import rig_config
+    from visual_calibration.rig_config import save_rig_local_uvc
+    assert rig_home.remember("0123456789ABCDEF", "rig-6") == "rig-6"
+    path = orca_home / "rigs" / "rig-6" / "rig.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["cameras"] = {"a": {"uvc": {"absolute_focus": 33, "absolute_exposure_time": 100}},
+                      "b": {"uvc": {"absolute_exposure_time": 200}}}
+    path.write_text(yaml.safe_dump(doc))
+    rig_config._warned_fixed.clear()
+    with caplog.at_level(logging.WARNING, logger="visual_calibration.rig_config"):
+        rig = RigConfig.load(rig_id="rig-6")
+        RigConfig.load(rig_id="rig-6")
+    assert (rig.cameras["a"]["uvc"]["absolute_focus"], rig.cameras["a"]["uvc"]["absolute_exposure_time"]) == (33, 300)
+    assert rig.cameras["b"]["uvc"]["absolute_exposure_time"] == 300
+    assert len([r for r in caplog.records if "ignored" in r.getMessage()]) == 1, "said once"
+    assert "cameras.a.uvc.absolute_exposure_time: 100" in caplog.text
+    save_rig_local_uvc(rig, {"a": {"absolute_focus": 40}})
+    doc = yaml.safe_load(path.read_text())
+    assert doc["cameras"]["a"]["uvc"] == {"absolute_focus": 40} and doc["usb_serial"] == "0123456789ABCDEF"
+    assert "b" not in doc["cameras"], "dropped from the file at the save, the block it leaves empty too"
+    staged = RigConfig.load(rig_id="rig-6", uvc={"a": {"absolute_focus": 41, "absolute_exposure_time": 100}})
+    assert (staged.cameras["a"]["uvc"]["absolute_focus"], staged.cameras["a"]["uvc"]["absolute_exposure_time"]) == (41, 300)
+    assert staged.raw["camera"]["uvc"]["absolute_exposure_time"] == 300, "nor in the old camera: block"
+    doc["cameras"]["a"]["uvc"]["auto_exposure_mode"] = 8                     # auto exposure: not a rig's either
+    path.write_text(yaml.safe_dump(doc))
+    assert RigConfig.load(rig_id="rig-6").cameras["a"]["uvc"]["auto_exposure_mode"] == 1
 
 
 BOARD = "0123456789ABCDEF0123456789ABCDEF"

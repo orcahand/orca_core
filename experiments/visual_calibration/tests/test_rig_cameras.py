@@ -60,8 +60,8 @@ class FakeStream:
         if self.on_still:
             self.on_still()
         serial = self.world.streams[self.index]
-        exposure = self.world.controls.get(serial, {}).get("absolute_exposure_time", 100)
-        return np.full((24, 32, 3), min(250, 1.2 * exposure) + 10 * self.index, np.uint8)
+        exposure = self.world.controls.get(serial, {}).get("absolute_exposure_time", 300)
+        return np.full((24, 32, 3), min(240, 0.4 * exposure) + 10 * self.index, np.uint8)
 
     def close(self):
         self._stopped = True
@@ -113,7 +113,7 @@ def test_serial_picks_the_index_and_the_blink_proves_it(rig):
     r = cams.preflight()
     assert cams.indices == {"a": 0, "b": 1} and r["identified_by"] == "serial" and "reordered" not in r
     assert r["blink"]["a"]["a"] > 0.8 and r["blink"]["a"]["b"] == 0.0
-    assert world.controls["SA"]["absolute_exposure_time"] == 100         # the blink put it back
+    assert world.controls["SA"]["absolute_exposure_time"] == 300         # the blink put it back
     frames = cams.stills()
     assert set(frames) == {"a", "b"} and frames["a"][0, 0, 0] == 120 and frames["b"][0, 0, 0] == 130
     with pytest.raises(UnknownCamera):
@@ -413,7 +413,7 @@ def test_a_tune_leaves_the_cameras_unchecked_however_it_ends(rig, monkeypatch, e
             raise camera_tune.TuneError("sees 0 tile corners")
         if ends == "stopped":
             raise RuntimeError("stopped")
-        return {"absolute_focus": 33, "absolute_exposure_time": 100}
+        return {"absolute_focus": 33, "absolute_exposure_time": 300}
     monkeypatch.setattr(camera_tune, "tune", tune)
     if ends == "tuned":
         assert set(cams.tune(detector=None)) == {"a", "b"}

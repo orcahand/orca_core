@@ -161,6 +161,28 @@ def test_a_blurred_camera_stops_the_sweep_before_the_motor_moves(rig, tmp_path):
     assert log is None and saved == [] and moves == [90.0]          # only the test's own move to the parked stop
 
 
+def test_a_reference_taken_at_another_exposure_is_not_held_to_its_brightness(rig, tmp_path):
+    """Review 28 Nov: the tracked references were taken at exposure 100; at config.yaml's 300 the
+    frame is ~3x brighter and every sweep stopped on it. Brightness and sharpness (it goes with the
+    contrast) are not compared then; the tiles found and their scale (the focus) still are."""
+    from visual_calibration import sweep
+    _, page = _page()
+    _sweep(rig, tmp_path, page, FakeUvcc(camera_as_found()), save_ref=True)
+    path = sweep.reference_path(rig)
+    ref = yaml.safe_load(path.read_text())
+    assert ref["uvc"]["absolute_exposure_time"] == 300
+    _, bright = _page(gain=0.6)                                   # as a frame at another exposure
+    t, log, _ = _sweep(rig, tmp_path / "2", bright, FakeUvcc(camera_as_found()))
+    assert log is None, "same exposure: the brightness is held"
+    ref["uvc"]["absolute_exposure_time"] = 100
+    path.write_text(yaml.safe_dump(ref))
+    t, log, _ = _sweep(rig, tmp_path / "3", bright, FakeUvcc(camera_as_found()))
+    assert log is not None and "exposure 100" in log["camera"]["reference_note"]
+    _, zoomed = _page(zoom=1.03, gain=0.6)
+    t, log, _ = _sweep(rig, tmp_path / "4", zoomed, FakeUvcc(camera_as_found()))
+    assert log is None, "the scale (the focus) still is"
+
+
 def test_hand_sweep_checks_the_controls_only(rig, tmp_path):
     empty = np.full((1200, 1600), 128, np.uint8)
     _, log, saved = _sweep(rig, tmp_path, empty, FakeUvcc(camera_as_found()), hand=True)
