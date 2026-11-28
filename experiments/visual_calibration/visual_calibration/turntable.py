@@ -15,7 +15,9 @@ torque goes off (motor.hold_after_move: false): only a sweep and a hand run hold
 it at their stops (hold=True) through the photos, and release it at their end.
 A held move is refused above MAX_HOLD_TEMP_C (a hand run's plate then cools and
 tries again: hand_study.hw.Turntable), and a latched hardware error is said by
-name before any move (state() reports both).
+name before any move (state() reports both). Every move ends turning up, away from the
+hard stop: one that would end turning down first goes OVERSHOOT_DEG below its target, so
+the gears' backlash always sits on the same side at a stop (Turntable._move, low_point).
 
 The motor cannot tell the two sides of the arm apart: with the direction
 (gear_ratio's sign) wrong, homing ends on the other side and the travel still
@@ -59,6 +61,16 @@ STALL_TICKS = 3                # lag on this many ticks in a row: a stall (one b
 PROBE_TRIES, PROBE_TIMEOUT_S = 3, 0.5     # the motor CDC sometimes misses the first ORCA_ID?
 MAX_HOLD_TEMP_C = 60.0         # a move that holds the plate is refused above this (Present Temperature)
 HEALTH_EVERY_S = 5.0           # temperature and hardware error read at most this often (a poll holds the bus)
+# Every move ends turning up (away from the hard stop): the gears' backlash then always sits on
+# the same side. Measured 2026-11-28 with the plate's printed codes: a plate that arrived turning
+# down sat 0.6-0.7° further than one that arrived turning up, at the same motor angle.
+OVERSHOOT_DEG = 3.0            # a move down first goes this far below its target, then up to it
+DEAD_BAND_DEG = 0.3            # a target this little below a plate held up is no move down: >3 encoder
+                               # counts (0.088° each; a held plate reads a count or two off its goal)
+MIN_UP_DEG = 1.0               # an up leg this long takes up the backlash from either side
+LOW_FLOOR_DEG = 0.5            # a low point never below this: not into the hard stop at a move's speed
+LOW_ARRIVE_DEG = 0.5           # the low point counts as reached this close (the motor may lag the ramp)
+LOW_WAIT_S = 2.0               # at most this long for it; then the last leg starts from where it is
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +215,7 @@ class Turntable:
         self.hardware_error: list[str] | None = None
         self._health_at = float("-inf")                      # when they were last read (monotonic)
         self._last_motor: float | None = None
+        self._arrived_up = False                              # held since a move that ended turning up
         self._abort: Callable[[], object] | None = None
 
     @classmethod
@@ -248,6 +261,7 @@ class Turntable:
             self._hold()
             self._off_failed = False
         elif not on:
+            self._arrived_up = False               # a free plate: its backlash side is unknown again
             try:
                 failed = self.client.set_torque_enabled([self.motor_id], False)
             except Exception as e:
@@ -423,6 +437,7 @@ class Turntable:
     def _to_stop(self, direction: float) -> float:
         """Ramp toward a stop (-1: the hard stop, +1: the arm's other side), at most the
         travel + search_margin_deg, until it stalls. The motor rad there."""
+        self._arrived_up = False
         start, reach = self._motor(), self.travel + float(self.cfg["search_margin_deg"])
         if not self._ramp(start, start + direction * np.radians(reach) * self.ratio,
                           float(self.cfg["homing_speed_deg_s"]), stop_on_stall=True):
@@ -451,26 +466,80 @@ class Turntable:
         self._back_off(zero, -1.0)
 
     def move(self, angle: float, settle_s: float = 0.0, hold: bool | None = None,
-             abort: Callable[[], object] | None = None, speed_deg_s: float | None = None) -> TurntableState:
+             abort: Callable[[], object] | None = None, speed_deg_s: float | None = None,
+             approach_up: bool = True) -> TurntableState:
         """hold=True: the torque stays on at the angle (a sweep's photo); else per hold_after_move.
         abort: see _op (a one-button chain's Stop / E-STOP ends the move within a tick). speed_deg_s:
-        this move's plate speed (a hand run's own), at most MAX_SPEED_DEG_S; None: motor.speed_deg_s."""
+        this move's plate speed (a hand run's own), at most MAX_SPEED_DEG_S; None: motor.speed_deg_s.
+        approach_up=False: no low point (a hand run's steps on the way to a stop, not the last one)."""
         if speed_deg_s is not None and not 0 < float(speed_deg_s) <= MAX_SPEED_DEG_S:
             raise TurntableError(f"a plate speed of {speed_deg_s}°/s: between 0 and {MAX_SPEED_DEG_S:g}°/s")
-        self._op(self._move, angle, settle_s, speed_deg_s, hold=hold, abort=abort)
+        self._op(self._move, angle, settle_s, speed_deg_s, approach_up, hold=hold, abort=abort)
         return self.state()
 
-    def _move(self, angle: float, settle_s: float = 0.0, speed_deg_s: float | None = None) -> None:
+    def _move(self, angle: float, settle_s: float = 0.0, speed_deg_s: float | None = None,
+              approach_up: bool = True) -> None:
+        """To the angle, always arriving turning up: a target the move would reach turning down, or
+        by too short an up leg to take up the backlash, is reached by way of low_point(), then up.
+        Every caller gets it here: a manual move, park, a sweep's and a hand run's stops, the motor
+        calibration's stops. A plate held since it arrived turning up (_arrived_up) needs no low
+        point for a target at or above it (DEAD_BAND_DEG: a move to where it is does not jiggle);
+        any other plate (released since, homed, stopped) needs an up leg of MIN_UP_DEG or more."""
         if self.zero is None:
             raise TurntableError("home the turntable first")
         if not 0.0 <= angle <= self.travel:
             raise TurntableError(f"{angle:g}° is outside the travel 0..{self.travel:g}°")
-        target = self.zero + np.radians(angle) * self.ratio
         speed = float(self.cfg["speed_deg_s"] if speed_deg_s is None else speed_deg_s)
-        self._ramp(self._motor(), target, speed, stop_on_stall=False)
+        loaded, self._arrived_up = self._arrived_up, False
+        up = angle >= self.angle() + (-DEAD_BAND_DEG if loaded else MIN_UP_DEG)
+        low = None if up or not approach_up else self.low_point(angle)
+        if low is not None:
+            below = self._motor_at(low)
+            self._ramp(self._motor(), below, speed, stop_on_stall=False)
+            self._reach(below)
+            self._check_abort()                    # a Stop / E-STOP in the first leg: no second one
+            if not self.torque:
+                raise TurntableError("the torque went off on the way down: stopped before the last leg")
+            at, need = self.angle(), angle - min(MIN_UP_DEG, (angle - low) / 2)
+            if not self._read_ok() or at > need:
+                raise TurntableError(f"the plate did not get below {angle:g}° on the way down (at {at:.1f}°, "
+                                     f"wanted {need:.1f}° or less): blocked?")
+        self._ramp(self._motor(), self._motor_at(angle), speed, stop_on_stall=False)
         if not self.mock:
             self.client.wait_for_motion_complete(timeout=3.0)
             time.sleep(settle_s)
+        self._arrived_up = up or low is not None
+
+    def _motor_at(self, angle: float) -> float:
+        return float(self.zero + np.radians(angle) * self.ratio)
+
+    @staticmethod
+    def low_point(angle: float) -> float | None:
+        """Where a move to `angle` (plate degrees) that would not end turning up first goes:
+        OVERSHOOT_DEG below it, never below LOW_FLOOR_DEG (not into the hard stop at the move's
+        speed). A target within DEAD_BAND_DEG of the floor has none: 0° itself is reached turning
+        down (as homing found it), and a target under OVERSHOOT_DEG + the floor turns up only by
+        what is left (under ~0.7° above the floor: not all of the backlash)."""
+        low = max(LOW_FLOOR_DEG, angle - OVERSHOOT_DEG)
+        return low if angle - low > DEAD_BAND_DEG else None
+
+    def _reach(self, goal: float) -> None:
+        """Wait (abort checked every tick) until the motor is within LOW_ARRIVE_DEG of its goal: the
+        ramp's goal runs ahead, so the last leg turns up from below the target, not from the lag.
+        After LOW_WAIT_S it returns as it is (said in the log; _move then checks the plate is low
+        enough to turn up from)."""
+        tol = np.radians(LOW_ARRIVE_DEG * abs(self.ratio))
+        deadline = time.monotonic() + LOW_WAIT_S
+        while True:
+            self._check_abort()
+            off = abs(self._motor() - goal)
+            if off <= tol and self._read_ok():
+                return
+            if time.monotonic() >= deadline:
+                logger.warning("turntable: %.1f° short of the low point after %g s",
+                               np.degrees(off) / abs(self.ratio), LOW_WAIT_S)
+                return
+            time.sleep(TICK_S)
 
     def calibrate(self, save: bool = True, abort: Callable[[], object] | None = None) -> dict:
         """abort: see _op (E-STOP ends it within a tick: no zero, travel or file from a stopped run)."""

@@ -639,17 +639,19 @@ class Turntable:
             wait = HAND_SETTLE_S - (time.time() - HAND_MOVED[0])
             if wait > 0:                       # the hand's last target is fresh: let it settle first
                 time.sleep(wait)
-            self._step(round(cur + (angle - cur) * k / n, 3))
+            self._step(round(cur + (angle - cur) * k / n, 3), last=k == n)
         got = float(self.state()["angle"])
         if abs(got - angle) > self.MISS_DEG:
             raise ApiError(f"turntable missed the stop: at {got:.2f}, wanted {angle:.2f}")
 
-    def _step(self, to: float) -> None:
-        """One move; refused because the motor is hot: cool, then the same move again."""
+    def _step(self, to: float, last: bool = True) -> None:
+        """One move; refused because the motor is hot: cool, then the same move again. Only the last
+        step to a stop ends turning up (orca-ui's approach_up: a step down first goes below its
+        target, then up; the steps on the way skip that)."""
         while True:
             PLATE_MOVING[0] = time.time() + 30.0
             try:
-                call(TT + "/move", {"angle": to, "hold": self.hold,
+                call(TT + "/move", {"angle": to, "hold": self.hold, **({} if last else {"approach_up": False}),
                                     **({"speed_deg_s": self.speed_deg_s} if self.speed_deg_s is not None else {}),
                                     **({"settle_s": self.settle_s} if self.settle_s is not None else {})})
                 return
