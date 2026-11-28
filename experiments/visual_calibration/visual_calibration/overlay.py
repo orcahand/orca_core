@@ -12,11 +12,14 @@ rotates it for display), so nothing here depends on the page's turn; lengths mm.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 from orca_core.kinematics.transforms import Transform
 
 from visual_calibration.calibration_object import CalibrationObject
 from visual_calibration.camera import Lens, look_at, nominal_lens
+from visual_calibration.mounting import MOUNTINGS, config_mountings, wrap
 from visual_calibration.rig_calibration import (
     _rot,
     _rz,
@@ -30,6 +33,7 @@ from visual_calibration.rig_config import DEFAULT_CAMERA, RigConfig
 
 IMAGE_UP = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
 DEFAULT_IMAGE_UP = "+x"     # the BRIOs stand portrait: the rig's up is the raw image's +x (26 Nov photos, both)
+SEAT_TOL_DEG = 0.05         # two tower seats are the same within this (calibration.yaml keeps 0.01°)
 
 
 def _roll(eye: np.ndarray, target: np.ndarray, lens: Lens, up: str = DEFAULT_IMAGE_UP) -> Transform:
@@ -81,13 +85,69 @@ def plate_in_rig(rig: RigConfig, angle_deg: float) -> Transform:
         Transform.from_rotation_translation(M, np.array([off[0], off[1], 0.0]))
 
 
+def _same_seat(a: float, b: float) -> bool:
+    return abs(float(wrap(a - b))) < SEAT_TOL_DEG
+
+
+def _yaw_of(block) -> float | None:
+    v = (block or {}).get("yaw")
+    return None if v is None else float(v)
+
+
+def _snap(yaw: float, mountings: Sequence[float]) -> float:
+    """The connector seat (calibration_object.mountings) nearest `yaw`, in [0, 360); 0 stays 0.0."""
+    seat = float(min(mountings, key=lambda m: abs(float(wrap(yaw - m))))) % 360.0
+    return 0.0 if _same_seat(seat, 0.0) else seat
+
+
+def _measured_yaw(cal: dict) -> float | None:
+    """The tower's turn on the plate as the calibration has it: 1b's tower.yaw, else the found
+    mounting (1a, before any 1b), else None."""
+    t = _yaw_of(cal.get("tower"))
+    return t if t is not None else _yaw_of(cal.get("mounting"))
+
+
+def tower_seat(cal: dict, mountings: Sequence[float] = MOUNTINGS) -> float:
+    """The seat (deg, one of `mountings`) the tower sat on in the session that solved tower.yaw
+    (else the found mounting, else 0): the seat nearest tower.yaw. Unambiguous: what is left (the
+    gauge's small yaw, at most a few degrees, or a connector bolted off square) is far below half
+    a seat. A property of that session only: the tower may sit on any seat."""
+    yaw = _measured_yaw(cal)
+    return 0.0 if yaw is None else _snap(yaw, mountings)
+
+
+def connector_yaw(cal: dict, mountings: Sequence[float] = MOUNTINGS) -> float:
+    """The connector's turn on the plate (deg): the tower's turn less its seat (tower_seat), i.e.
+    the gauge's small yaw (tower.yaw_from_mounting) plus any turn of the connector itself; 0 (the
+    CAD) before any calibration. Seat 0: tower.yaw exactly as calibration.yaml has it."""
+    yaw = _measured_yaw(cal)
+    if yaw is None:
+        return 0.0
+    seat = _snap(yaw, mountings)
+    return yaw if seat == 0.0 else yaw - seat
+
+
+def found_seat(cal: dict, mountings: Sequence[float] = MOUNTINGS) -> float:
+    """The seat the tower was last found on (deg): calibration.yaml mounting snapped to a seat (1a
+    or 1b, whichever was applied last), else the 1b's own (tower_seat), else 0."""
+    m = _yaw_of(cal.get("mounting"))
+    return tower_seat(cal, mountings) if m is None else _snap(m, mountings)
+
+
+def seats(rig: RigConfig) -> list[float]:
+    """The connector's seats the tower can sit on (calibration_object.mountings)."""
+    return config_mountings(rig.raw["calibration_object"])
+
+
 def hand_in_plate(rig: RigConfig) -> Transform:
-    """URDF base frame (mm) in the plate frame. reference.hand_mount is the hand on the
-    CAD connector seat; the hand sits on the same rods as the tower, so it turns with the
-    tower's found mounting (object_in_plate)."""
+    """URDF base frame (mm) in the plate frame. reference.hand_mount is the hand on the CAD
+    connector seat (thumb toward camera A at the park stop), always mounted the same way: it turns
+    with the connector (connector_yaw), never with the seat the tower happened to sit on when the
+    rig was calibrated (calibration.yaml mounting, tower_seat: that session's only)."""
     m = (rig.raw.get("reference") or {}).get("hand_mount") or {}
-    return object_in_plate(rig) @ Transform.from_xyz_rpy(m.get("translation", [0, 0, 0]),
-                                                         np.deg2rad(m.get("rotation", [0, 0, 0])))
+    yaw = connector_yaw(rig.load_calibration(), seats(rig))
+    connector = Transform.from_rotation_translation(_rz(np.array([yaw]))[0], np.zeros(3))
+    return connector @ Transform.from_xyz_rpy(m.get("translation", [0, 0, 0]), np.deg2rad(m.get("rotation", [0, 0, 0])))
 
 
 def mounting(rig: RigConfig) -> dict | None:
@@ -95,10 +155,15 @@ def mounting(rig: RigConfig) -> dict | None:
     return rig.load_calibration().get("mounting")
 
 
-def object_in_plate(rig: RigConfig) -> Transform:
-    """The tower's turn on the plate: 1b's solved yaw, else the found mounting, else the CAD."""
-    cal = rig.load_calibration()
-    yaw = float((cal.get("tower") or {}).get("yaw", (mounting(rig) or {}).get("yaw", 0.0)))
+def object_in_plate(rig: RigConfig, seat: float | None = None) -> Transform:
+    """The tower's turn on the plate when it sits on `seat` (deg, one of the connector's seats): the
+    connector (connector_yaw) turned by the seat. seat None: the seat it was last found on
+    (found_seat). On the calibration's own seat: tower.yaw (else the found mounting) as it stands."""
+    cal, ms = rig.load_calibration(), seats(rig)
+    seat = found_seat(cal, ms) if seat is None else float(seat)
+    yaw = _measured_yaw(cal)
+    if yaw is None or not _same_seat(seat, tower_seat(cal, ms)):
+        yaw = connector_yaw(cal, ms) + seat
     return Transform.from_rotation_translation(_rz(np.array([yaw]))[0], np.zeros(3))
 
 

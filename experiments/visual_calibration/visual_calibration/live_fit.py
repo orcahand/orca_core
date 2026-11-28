@@ -10,9 +10,9 @@ fitted to that, with the applied rig calibration at the plate angle:
   rendered depth-ordered (links painted far to near, labelled by group: tower,
   palm, thumb, each finger), so a finger crossing the palm has an outline too.
 Unknowns: a small 6-DoF correction of the mount (plate axes, about the hand's
-base origin) on top of the found mounting x CAD hand mount, and the joints within
-their URDF limits, warm-started from the last frame. Kept views (other plate
-angles, same pose) add their residuals.
+base origin) on top of the connector's yaw x CAD hand mount (overlay.hand_in_plate; never the
+tower's seat), and the joints within their URDF limits, warm-started from the last frame.
+Kept views (other plate angles, same pose) add their residuals.
 
 Observability, per joint: the share of its motion the view sees (across the line
 of sight, not hidden), its 1-sigma from the fit's Jacobian at 1 px noise, and for

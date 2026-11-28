@@ -310,6 +310,56 @@ def test_overlay_and_quick_check_per_camera(two_camera_rig):
     assert len(w) == 1 and w[0]["values"]["camera"] == "b" and "cameras.b.mount" in w[0]["fix"]
 
 
+def park_frames(rig, obj, r, angle, seat=None, knock=0.0):
+    """Each camera's tile detections at plate `angle`, the tower on `seat` (None: as calibrated),
+    camera b turned `knock` degrees."""
+    from visual_calibration.overlay import camera_model, object_in_plate, plate_in_rig
+    T = plate_in_rig(rig, angle) @ object_in_plate(rig, seat)
+    out = {}
+    for c in "ab":
+        lens, pose, _ = camera_model(rig, cam=c)
+        if c == "b":
+            pose = Transform.from_rotation_translation(pose.rotation @ _rot(np.array([knock, 0, 0])), pose.translation)
+        dets = []
+        for n, tile in r.tile_poses.items():
+            to_cam = pose.inverse() @ T
+            p = to_cam.apply_to_points(tile.apply_to_points(obj.spec.corners))
+            out_normal = to_cam.rotation @ -tile.rotation[:, 2]
+            if (p[:, 2] < 1).any() or out_normal @ -p.mean(0) / np.linalg.norm(p.mean(0)) < np.cos(np.deg2rad(65)):
+                continue
+            uv = lens.project(p)
+            ok = np.all((uv > 20) & (uv < np.array(SIZE) - 20), axis=1)
+            if ok.sum() >= 6:
+                dets.append(TileDetection(n, np.flatnonzero(ok), uv[ok], 12))
+        out[c] = dets
+    return out
+
+
+@pytest.mark.parametrize("calibrated_on", [0.0, 180.0])
+def test_quick_check_finds_the_tower_on_any_seat(tmp_path, calibrated_on):
+    """The tower seated otherwise than when the rig was calibrated (either way round): the check
+    finds its seat and compares the cameras as before; a knocked camera is still caught."""
+    from visual_calibration.checks import quick_check
+    from visual_calibration.overlay import found_seat
+    rig, obj, poses, r = make_rig(tmp_path)
+    cal = rig.load_calibration()
+    if calibrated_on:                    # the same solve, written as if the tower had sat turned 180°
+        cal["tower"]["yaw"] = round((cal["tower"]["yaw"] + calibrated_on) % 360.0, 3)
+        cal["mounting"] = {**cal["mounting"], "yaw": calibrated_on}
+        rig.save_calibration(cal, keep_history=False)
+    assert found_seat(rig.load_calibration()) == calibrated_on
+    angle = 90.0
+    for seat in (0.0, 90.0, 180.0, 270.0):
+        good = quick_check(rig, park_frames(rig, obj, r, angle, seat), angle)
+        assert good["ok"] and good["seat"] == seat and all(v["px"] < 0.01 for v in good["cameras"].values())
+    bad = quick_check(rig, park_frames(rig, obj, r, angle, (calibrated_on + 180.0) % 360.0, knock=1.0), angle)
+    assert not bad["ok"] and bad["cameras"]["b"]["px"] > 1.0 and bad["cameras"]["a"]["ok"]
+    assert bad["seat"] == (calibrated_on + 180.0) % 360.0 and bad["calibrated_seat"] == calibrated_on
+    assert f"tower on seat {bad['seat']:g}°" in bad["advice"] and "5-stop sweep" in bad["advice"]
+    same = quick_check(rig, park_frames(rig, obj, r, angle, calibrated_on, knock=1.0), angle)
+    assert not same["ok"] and "seat" not in same["advice"] and "camera b" in same["advice"]
+
+
 def test_old_single_camera_config_loads_as_camera_a(tmp_path):
     path = tmp_path / "v1" / "camera-rig"
     shutil.copytree(get_rig_path(), path)

@@ -91,6 +91,24 @@ def test_a_rig_as_calibrated_comes_out_zero_wherever_the_tower_stands(rig):
     assert r["rotation_session"] == "20261124-085000"
 
 
+def test_the_check_does_not_care_which_seat_the_tower_was_calibrated_on_or_sits_on(rig):
+    """The rig calibration done with the tower on seat 0 (26 Nov) or turned 180° (28 Nov 18:34), the
+    tower now on any seat: the same numbers. A guard: the check solves the tower's pose from each
+    camera in the tower's own frame and never reads calibration.yaml's tower or mounting."""
+    base = _calibration(rig)
+    seats = ({"tower": {"yaw": 359.291, "yaw_from_mounting": -0.709}, "mounting": {"yaw": 0.0, "side0_stop": 180.0}},
+             {"tower": {"yaw": 179.743, "yaw_from_mounting": -0.257}, "mounting": {"yaw": 180.0, "side0_stop": 0.0}})
+    b = moved(POSES["b"], (0.2, 0.0, 0.1), (0.5, 0.0, 0.0))
+    results = []
+    for extra in seats:
+        _write(rig, {**base, **extra})
+        for yaw in (0.0, 180.0, 90.0):
+            r = rig_check.check(rig, stills(rig, tower_in_rig(yaw, (3.0, -2.0)), {**POSES, "b": b}))
+            results.append((r["rotation_deg"], r["translation_mm"]))
+    assert results[0][0] == pytest.approx(np.linalg.norm([0.2, 0.0, 0.1]), abs=2e-3)
+    assert all(x == pytest.approx(results[0], abs=1e-6) for x in results)
+
+
 @pytest.mark.parametrize("deg, mm", [((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)), ((0.0, 0.0, 0.0), (2.0, -1.0, 0.0)),
                                      ((0.2, -0.3, 0.4), (0.0, 1.5, 3.0))])
 def test_camera_b_moved_by_a_known_amount_is_measured(rig, deg, mm):
