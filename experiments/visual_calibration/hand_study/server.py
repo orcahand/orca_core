@@ -1,6 +1,9 @@
 """The study's progress and report page: http://127.0.0.1:5010
 
     python -m hand_study.server [--port 5010]
+
+The hand's and the plate's state come from the orca-ui that $ORCA_UI names, as for the rest of hand_study
+(hw.UI: a URL there, else http://127.0.0.1:5001; setup_rig.sh's ORCA_UI is a checkout path).
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hand_study import analysis
+from hand_study import analysis, hw
 from hand_study.analysis import STUDY
 
 WEB = Path(__file__).parent / "web"
@@ -254,7 +257,7 @@ def progress() -> dict:
                                 "angles": plan.get("angles")})
     for key, path in (("hand", "/status"), ("turntable", "/visual-calibration/turntable")):
         try:
-            d = json.load(urllib.request.urlopen("http://127.0.0.1:5001/api" + path, timeout=2))
+            d = json.load(urllib.request.urlopen(hw.UI + path, timeout=2))   # the console ORCA_UI names, as hw
             out[key] = {"torque": d.get("torque_enabled", d.get("torque")), "state": d.get("state"),
                         "angle": d.get("angle"), "busy": d.get("busy")}
         except Exception as e:

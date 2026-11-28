@@ -12,7 +12,10 @@ from pathlib import Path
 
 import numpy as np
 
-UI = os.environ.get("ORCA_UI", "http://127.0.0.1:5001") + "/api"
+# orca-ui sets ORCA_UI to its URL for a run's processes; setup_rig.sh and the doctor take ORCA_UI as the orca_ui
+# checkout, so a path there means the default console.
+_NAMED = os.environ.get("ORCA_UI", "")
+UI = (_NAMED if _NAMED.startswith(("http://", "https://")) else "http://127.0.0.1:5001").rstrip("/") + "/api"
 WS = UI.replace("http", "ws", 1)[:-4] + "/ws"
 TT = "/visual-calibration/turntable"
 RAMP_DEG_S = 30.0
