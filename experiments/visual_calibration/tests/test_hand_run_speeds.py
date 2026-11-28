@@ -38,7 +38,7 @@ def test_a_hand_run_asks_for_its_own_plate_speed_and_wait_and_moves_the_hand_at_
             moves.append(speed)
 
         def sample(self):
-            return {"temp_c": [34.0]}
+            return {"temp_c": [34.0, None]}
 
     class Camera:
         names = ["a"]

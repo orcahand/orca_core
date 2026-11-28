@@ -536,18 +536,35 @@ class Hand:
             time.sleep(1.0 / RAMP_HZ)
         self.target = goal
 
+    SAMPLE_TRIES = 5              # a motor read without a position or current (a bus dropout) is read again
+    SAMPLE_RETRY_S = 0.2
+
+    def read_motors(self) -> list[dict]:
+        """The motors' direct reads with every position and current present: a read missing one (a bus
+        dropout answers None) is taken again, up to SAMPLE_TRIES times; still missing, an ApiError
+        naming the motors (the night's recovery reconnects and the pose is taken again)."""
+        for k in range(self.SAMPLE_TRIES):
+            m = self.motors()["motors"]
+            missing = [x.get("id") for x in m if x.get("position") is None or x.get("current_ma") is None]
+            if m and not missing:
+                return m
+            time.sleep(self.SAMPLE_RETRY_S)
+        raise ApiError(f"motor reads without a position or current {self.SAMPLE_TRIES} times running "
+                       f"(motors {', '.join(map(str, missing)) or 'none answered'}): a bus dropout?")
+
     def sample(self, n: int = 5, period: float = 0.1) -> dict:
-        """Averaged motor positions/currents and the orca_core joint estimate, at rest."""
+        """Averaged motor positions/currents and the orca_core joint estimate, at rest (read_motors:
+        a read with a reading missing is taken again)."""
         pos, cur, est, temps, errs, tac = [], [], [], [], [], []
         for _ in range(n):
             f = self.s.get("tactile.forces").get("forces")
             if f:
                 tac.append(f)
-            m = self.motors()["motors"]
+            m = self.read_motors()
             pos.append([x["position"] for x in m])
             cur.append([x["current_ma"] for x in m])
-            temps.append([x["temp_c"] for x in m])
-            errs.append([x["hw_error"] for x in m])
+            temps.append([x.get("temp_c") for x in m])
+            errs.append([x["hw_error"] or 0 for x in m])
             est.append(self.estimate())
             time.sleep(period)
         ids = [x["id"] for x in m]
@@ -556,7 +573,8 @@ class Hand:
         return {
             "motor_ids": ids, "motor_joint": joints,
             "motor_pos": pos.mean(0).tolist(), "motor_pos_std": pos.std(0).tolist(),
-            "current_ma": cur.mean(0).tolist(), "temp_c": np.max(temps, 0).tolist(),
+            "current_ma": cur.mean(0).tolist(),
+            "temp_c": [max((t for t in col if t is not None), default=None) for col in zip(*temps)],
             "hw_error": np.max(errs, 0).tolist(),
             "estimate": {j: float(np.mean([e[j] for e in est if e.get(j) is not None] or [np.nan])) for j in est[-1]},
             "target": dict(self.target or {}),

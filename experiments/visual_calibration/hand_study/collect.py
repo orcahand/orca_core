@@ -189,7 +189,7 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
             progress["last_s"] = round(time.time() - meta["t0"], 1)
             write_json(session / "progress.json", progress)
             beat(f"{session.name} {c['id']}")
-            if max(meta["after"]["temp_c"]) >= 60.0:
+            if max((t for t in meta["after"]["temp_c"] if t is not None), default=0.0) >= 60.0:
                 progress["state"] = "cooling"
                 write_json(session / "progress.json", progress)
                 hand.cool_if_hot(log)
