@@ -2,6 +2,7 @@
 hand_study beside orca_core): the hand model it carries, the tracked rigs inside the package, and
 the doctor's view of an install, where no checkout sits around it."""
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import yaml
 
 from visual_calibration import doctor, hand_model, rig_config
 from visual_calibration.hand_model import BUNDLED, DESCRIPTION_ENV, HandModel, description_root
+from visual_calibration.rig_config import RigConfig
 
 
 def test_the_shipped_hand_model_is_the_default_and_whole(monkeypatch):
@@ -100,3 +102,47 @@ def test_the_doctor_of_an_install_flags_a_foreign_orca_core_or_a_missing_ui(inst
     versions.pop("orca_ui")
     r = doctor.run(["orca_ui"], probe=_probe(site))[0]
     assert r["status"] == "warn" and r["fix"] == "uv pip install --python /venv/bin/python 'orca-ui[rig]'"
+
+
+def test_the_wheel_leaves_out_every_tracked_motor_calibration():
+    """rigs/v1/camera-rig/turntable_calibration*.yaml is rig v1's own (its board, 9 Nov): pyproject's
+    wheel `exclude` keeps it out, and only it (fnmatch, as the glob reads with hatch's `**`)."""
+    import fnmatch
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        pytest.skip("no TOML parser (Python 3.10)")
+    root = Path(rig_config.__file__).resolve().parents[3]
+    if not (root / "pyproject.toml").is_file():
+        pytest.skip("not a checkout")
+    exclude = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"]["wheel"]["exclude"]
+    rigs = root / "experiments" / "visual_calibration" / "rigs"
+    for f in rigs.rglob("*.yaml"):
+        rel = str(f.relative_to(root))
+        out = any(fnmatch.fnmatch(rel, g) for g in exclude)
+        assert out == f.name.startswith("turntable_calibration"), rel
+
+
+def test_an_installed_rig_reads_only_its_own_calibrations(tmp_path, monkeypatch, orca_home):
+    """Installed, a rig with no motor calibration of its own has none: never the one a wheel might
+    still carry in visual_calibration/rigs (another rig's), as a checkout's left-behind file is read."""
+    from visual_calibration import status
+    tracked = Path(rig_config.get_rig_path())
+    site = tmp_path / "site-packages" / "visual_calibration"
+    rig_dir = site / "rigs" / "v1" / "camera-rig"
+    shutil.copytree(tracked, rig_dir)
+    (rig_dir / "turntable_calibration.yaml").write_text("calibrated_at: '2026-11-09T00:00:00'\nzero_in_turn_deg: 1.0\n"
+                                                        "board: {usb_serial: FC95}\n")
+    (rig_dir / "calibration.yaml").write_text("calibrated_at: '2026-11-09T00:00:00'\nhistory: []\n")
+    assert rig_config.in_checkout()
+    monkeypatch.setattr(rig_config, "__file__", str(site / "rig_config.py"))
+    assert not rig_config.in_checkout() and Path(rig_config.get_rig_path()) == rig_dir
+    rig = RigConfig.load(rig_id="rig-5")
+    own = orca_home / "rigs" / "rig-5"
+    assert rig.turntable_calibration_path == str(own / "turntable_calibration.yaml")
+    assert rig.calibration_path == str(own / "calibration.yaml") and rig.load_calibration() == {}
+    assert status._motor(rig)["status"] == "missing"
+    monkeypatch.setattr(rig_config, "__file__", str(tracked.parents[2] / "visual_calibration" / "rig_config.py"))
+    assert rig_config.in_checkout()                  # a checkout still reads the file left there, with a warning
+    rig.path = str(rig_dir)
+    assert rig.turntable_calibration_path == str(rig_dir / "turntable_calibration.yaml")

@@ -110,6 +110,13 @@ def _staged(raw: dict, uvc: Mapping[str, Mapping] | None) -> dict:
     return {"camera": {"uvc": dict(uvc[DEFAULT_CAMERA])}} if uvc.get(DEFAULT_CAMERA) else {}
 
 
+def in_checkout() -> bool:
+    """This code runs from an orca_core checkout (experiments/visual_calibration/visual_calibration),
+    not from an installed wheel (visual_calibration beside orca_core in site-packages). As doctor.IN_CHECKOUT."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    return os.path.isfile(os.path.join(root, "pyproject.toml")) and os.path.isdir(os.path.join(root, "orca_core"))
+
+
 def rigs_dir() -> str:
     """The tracked rigs: experiments/visual_calibration/rigs in a checkout, visual_calibration/rigs
     in an installed orca_core (the wheel puts them inside the package)."""
@@ -466,9 +473,12 @@ class RigConfig:
 
     def _in_force(self, name: str) -> str:
         """The rig's file `name` to read: its own; until it has one, a file left in the checkout
-        (read with a warning, never moved)."""
+        (read with a warning, never moved). Installed (no checkout), only its own: a tracked file is
+        another rig's."""
         left = os.path.join(self.path, name)
         own = os.path.join(self.home, name) if self.home else None
+        if not in_checkout():
+            return self.own_file(name)
         if own and (os.path.exists(own) or not os.path.exists(left)):
             return own
         if not os.path.exists(left):
