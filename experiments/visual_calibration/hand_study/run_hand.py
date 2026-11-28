@@ -43,7 +43,7 @@ from pathlib import Path
 from orca_core import hand_store, write_standalone_config
 from orca_core.utils.utils import read_yaml, write_yaml_atomic
 
-from hand_study import paths
+from hand_study import paths, protocols
 from visual_calibration.rig_config import RigConfig
 
 HERE = Path(__file__).parents[1]
@@ -76,6 +76,15 @@ def run_config(run: Path, model: str, roms: dict[str, list[float]]) -> Path:
     doc["joint_roms"] = {**doc["joint_roms"], **roms}
     write_yaml_atomic(path, doc)
     return path
+
+
+REFERENCE_FILE = "reference.yaml"
+
+
+def reference_config(run: Path, model: str) -> Path:
+    """The model's complete config in the run with the model's own ranges: the frame every run plans
+    its poses in, whatever ranges are in force (protocols: planned on a fixed reference)."""
+    return Path(write_standalone_config(str(run / "bench" / model / REFERENCE_FILE), model_name=model))
 
 
 def run_env(run: Path, cfg: Path) -> dict:
@@ -141,9 +150,12 @@ def watch_workers(procs: list[subprocess.Popen], logs: list[Path], path: Path) -
 
 
 def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, motors: str, hours: float,
-         limit: int | None, dry: bool, check: Path | bool | None = None) -> tuple[Path, bool]:
-    """A new run of the hand: a measurement, or with `check` the camera check of the measurement
-    run `check` (True: the hand's newest successful one on this rig)."""
+         limit: int | None, dry: bool, check: Path | bool | None = None,
+         protocol: str = protocols.DEFAULT) -> tuple[Path, bool]:
+    """A new run of the hand: a measurement with `protocol` (protocols.DESIGNS: the console's
+    "short", or "full"), or with `check` the camera check of the measurement run `check` (True: the
+    hand's newest successful one on this rig)."""
+    protocols.design(protocol)
     hand, model, roms = the_hand(hand_id)
     of = None
     if check:
@@ -156,15 +168,17 @@ def main(hand_id: str | None, tag: str | None, workers: int, segmenter: str, mot
         if not o["successful"]:
             raise SystemExit(f"{of} is not a successful measurement of {hand} ({o['why']}): check a successful one")
     run = paths.new_run(the_rig(), hand, protocol=CHECK if of else MEASURE, model=model,
-                        **({"check_of": str(of)} if of else {}))
+                        **({"check_of": str(of)} if of else {"design": protocol}))
     tag = tag or f"{hand}-{run.name}"
     write_yaml_atomic(run / paths.RUN_FILE, {**paths.run_info(run), "tag": tag})
     cfg = run_config(run, model, roms)
+    ref = reference_config(run, model)
     env = run_env(run, cfg)
     plan = (["hand_study.night_check", tag, "--run", "c" + run.name, "--of", str(of)] if of
-            else ["hand_study.night_quick", tag, "--run", "q" + run.name])
-    subprocess.run([sys.executable, "-m", *plan, "--bench", str(cfg.parent), "--hand", hand, "--motors", motors],
-                   cwd=HERE, env=env, check=True)
+            else ["hand_study.night_quick", tag, "--run", "q" + run.name, "--protocol", protocol])
+    subprocess.run([sys.executable, "-m", *plan, "--bench", str(cfg.parent), "--hand", hand, "--motors", motors,
+                    "--in-force", str(cfg)],
+                   cwd=HERE, env={**env, "STUDY_ROM_CONFIG": str(ref)}, check=True)   # planned over the model's ranges
     spec_path = run / "night" / f"{tag}.json"
     spec = json.loads(spec_path.read_text())
     if limit:                                   # a dry run: a few poses per block
@@ -577,10 +591,14 @@ if __name__ == "__main__":
     p.add_argument("--check", nargs="?", const=True, type=Path, metavar="RUN_FOLDER",
                    help="the ~5 min camera check of a measurement with the ranges in force (default: the "
                         "hand's newest successful one on this rig)")
+    p.add_argument("--protocol", default=protocols.DEFAULT, choices=sorted(protocols.DESIGNS),
+                   help="the measurement's training block: short (the console's: 3 points per joint + 6 random) "
+                        "or full (4 points per joint + 6 random); both score the same held-out set")
     a = p.parse_args()
     watch_console()
     if a.resume:
         _, complete = go(a.resume.expanduser().absolute(), a.workers, a.segmenter, a.hours)
     else:
-        _, complete = main(a.hand_id, a.tag, a.workers, a.segmenter, a.motors, a.hours, a.limit, a.dry, a.check)
+        _, complete = main(a.hand_id, a.tag, a.workers, a.segmenter, a.motors, a.hours, a.limit, a.dry, a.check,
+                           a.protocol)
     sys.exit(0 if complete else 1)

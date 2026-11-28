@@ -44,13 +44,14 @@ def check_block(of: Path) -> Builder:
     return b
 
 
-def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: str, of: str) -> dict:
+def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: str, of: str,
+         in_force_cfg: Path | None = None) -> dict:
     assert os.environ.get("STUDY_ROM_CONFIG"), "set STUDY_ROM_CONFIG to the hand's config.yaml"
     base = Builder()
     base.add("zero", {}, kind="repeat", ref="open", side="start", visit=0)
     blocks = [("N00-baseline", base, None), ("C01-check", check_block(Path(of)), "pending")]
     night = {"tag": tag, "hand": hand, "check_of": of, "runs": {"A": run, "B": run}, "angles": SPARSE_ANGLES,
-             "bench": str(bench), "motors": motors, "track_ma": track_ma, "rom_config": os.environ["STUDY_ROM_CONFIG"],
+             "bench": str(bench), "motors": motors, "track_ma": track_ma, "rom_config": str(in_force_cfg or os.environ["STUDY_ROM_CONFIG"]),
              "steps": [{"name": "preflight", "kind": "preflight", "minutes": 1},
                        {"name": "snapshot", "kind": "snapshot", "run": run, "minutes": 1}], "sessions": []}
     for name, b, mount in blocks:
@@ -79,9 +80,10 @@ if __name__ == "__main__":
     p.add_argument("--bench", type=Path, required=True)
     p.add_argument("--hand", required=True, help="the hand's id (orca_core's hand store)")
     p.add_argument("--of", required=True, help="the measurement run checked (its folder)")
+    p.add_argument("--in-force", type=Path, help="the run's config: the ranges in force")
     p.add_argument("--motors", default="feetech")
     p.add_argument("--track-ma", type=float, default=500.0)
     a = p.parse_args()
-    n = main(a.tag, a.run, a.bench.expanduser(), a.motors, a.track_ma, a.hand, a.of)
+    n = main(a.tag, a.run, a.bench.expanduser(), a.motors, a.track_ma, a.hand, a.of, a.in_force)
     for s in n["steps"]:
         print(f"{s['name']:14s} {s.get('poses', ''):>4} poses {s['minutes']:4d} min")
