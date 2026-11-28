@@ -1,5 +1,6 @@
 """The check after a write, per joint (scoring.check_joints, quick.in_force, night.check): 12 held-out
-poses, each joint against the measurement's held-out accuracy plus its margin, checked again once."""
+poses, each joint against the measurement's RMS on the same poses plus its margin (paired), checked
+again once."""
 import json
 
 import numpy as np
@@ -9,17 +10,60 @@ from hand_study import scoring
 from hand_study.configs import JOINTS
 
 
-def test_a_check_joint_passes_within_its_margin_and_is_not_measured_without_values():
+def test_a_check_joint_is_compared_with_the_measurement_on_the_same_poses():
     E = np.full((12, len(JOINTS)), 1.0)
+    R = np.full((12, len(JOINTS)), 1.0)
     E[:, JOINTS.index("ring_pip")] = 4.0
     E[:7, JOINTS.index("thumb_dip")] = np.nan                      # 5 values: not measured, never failed
-    ref = {j: 1.0 for j in JOINTS}
-    out = scoring.check_joints(E, {**ref, "pinky_abd": None})
+    R[:7, JOINTS.index("pinky_abd")] = np.nan                      # 5 paired: no reference, never failed
+    E[:3, JOINTS.index("wrist")] = 9.0                             # only where the measurement has none:
+    R[:3, JOINTS.index("wrist")] = np.nan                          # left out of the paired RMS
+    out = scoring.check_joints(E, R)
     assert out["ring_pip"]["state"] == "fail" and out["ring_pip"]["limit"] == round(1.0 + scoring.CHECK_MARGIN_DEG["ring_pip"], 2)
-    assert out["wrist"]["state"] == "pass" and out["thumb_dip"]["state"] == "not measured"
-    assert out["pinky_abd"]["state"] == "no reference"
-    assert set(scoring.CHECK_MARGIN_DEG) == set(JOINTS)
+    assert out["wrist"]["state"] == "pass" and out["wrist"]["rms"] == 1.0 and (out["wrist"]["n"], out["wrist"]["n_check"]) == (9, 12)
+    assert out["thumb_dip"]["state"] == "not measured" and out["pinky_abd"]["state"] == "no reference"
+    assert set(scoring.CHECK_MARGIN_DEG) == set(JOINTS) == set(scoring.JOINT_WARN_DEG)
     assert min(scoring.CHECK_MARGIN_DEG.values()) == scoring.CHECK_MARGIN_DEG["wrist"]
+
+
+class Line:
+    """hardstops.Linear stand-in: index_mcp predicted 3.0 under the fitted range [5, 95] (or in force:
+    `IN_FORCE`), 0.0 under the board's; every other joint 0.0."""
+    IN_FORCE = False
+    rom: dict = {}
+
+    def __init__(self, run, rom=None):
+        self.fitted = self.IN_FORCE if rom is None else rom["index_mcp"] == [5.0, 95.0]
+
+    def joint(self, j, m):
+        return 3.0 if j == "index_mcp" and self.fitted else 0.0
+
+
+def test_the_check_s_reference_is_the_measurement_s_written_ranges_on_the_check_poses(tmp_path, monkeypatch):
+    """The measurement wrote index_mcp's fit (3.0° better than the board's): the check's reference is
+    that fit's RMS on the same poses (0°), so a check 2.5° off fails; the board's (3°) would pass it."""
+    from hand_study import analysis, hardstops, protocols, quick
+    ids = [c["id"] for c in protocols.heldout_doc()["configs"]]
+    held = [{"id": i, "rms_px": 5.0, "motor": {j: 0.0 for j in JOINTS}, "split": {},
+             "measured": {j: 3.0 if j == "index_mcp" else 0.2 for j in JOINTS}} for i in ids]
+    stops = {j: {"old": [0.0, 90.0], "new": [0.0, 90.0], "identifiable": True} for j in JOINTS}
+    stops["index_mcp"]["new"] = [5.0, 95.0]
+    monkeypatch.setattr(hardstops, "Linear", Line)
+    monkeypatch.setattr(analysis, "rows", lambda sessions: held)
+    val = tmp_path / "t-N08-V"
+    val.mkdir()
+    measured = quick.check(val, "q1", stops)
+    assert not measured["kept"] and set(measured["check_poses"]) == set(protocols.check_ids())
+    assert measured["check_poses"]["v-open-a"]["index_mcp"] == 0.0
+    check = [{**r, "measured": {**r["measured"], "index_mcp": 5.5}} for r in held if r["id"] in protocols.check_ids()]
+    monkeypatch.setattr(analysis, "rows", lambda sessions: check)
+    monkeypatch.setattr(Line, "IN_FORCE", True)
+    res = quick.in_force(tmp_path / "C01-check", "c1", 10, measured)
+    j = res["joints"]["index_mcp"]
+    assert (j["reference"], j["rms"], j["n"], j["state"]) == (0.0, 2.5, 12, "fail") and res["failed"] == ["index_mcp"]
+    assert res["joints"]["wrist"]["reference"] == 0.2 and res["joints"]["wrist"]["state"] == "pass"
+    old = quick.in_force(tmp_path / "C01-check", "c1", 10, {k: v for k, v in measured.items() if k != "check_poses"})
+    assert old["joints"]["index_mcp"]["state"] == "no reference" and old["ok"], "a measurement from before: no reference"
 
 
 def test_a_joint_over_its_limit_is_checked_again_and_fails_only_twice(tmp_path, monkeypatch):

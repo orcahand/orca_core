@@ -581,7 +581,10 @@ class Night:
         rep = res["report"]
         self.log(f"accuracy: {scoring.line(rep['board'], rep['chosen'])}; the fit alone {rep['fit']['rms']}"
                  + (f"; the board's range kept for {', '.join(f'{j} ({w})' for j, w in res['kept'].items())}"
-                    if res["kept"] else "") + f"; verdict {res['verdict']}" + (f": {res['why']}" if res["why"] else ""))
+                    if res["kept"] else "") + f"; verdict {res['verdict']}" + (f": {res['why']}" if res["why"] else "")
+                 + (f"; above their own warn level: {self._warn_line(res['joint_warn'])}" if res.get("joint_warn") else ""))
+        if res.get("joint_warn"):
+            self.note(f"held-out RMS above the joint's own warn level: {', '.join(res['joint_warn'])}")
         if res["kept"]:
             self.note(f"board's range kept for {', '.join(res['kept'])}: the fit was clearly worse on the held-out poses")
         if res["verdict"] == "fail":
@@ -643,6 +646,10 @@ class Night:
         if not res["ok"]:
             from hand_study.run_hand import check_failed
             raise Abort(check_failed(res))
+
+    @staticmethod
+    def _warn_line(warn: dict) -> str:
+        return ", ".join(f"{j} {w['rms']}° (warns over {w['level']}°)" for j, w in warn.items())
 
     @staticmethod
     def _joint_line(joints: dict, j: str) -> str:

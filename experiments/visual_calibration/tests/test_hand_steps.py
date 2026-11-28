@@ -356,7 +356,7 @@ def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_
                                                     "solved well: v-random-3")
     joints = {"ring_pip": {"rms": 5.1, "limit": 4.0, "state": "fail", "first": {"rms": 4.8}}}
     (check / "proposed" / "check.json").write_text(json.dumps({**res, "ok": False, "joints": joints, "failed": ["ring_pip"]}))
-    assert run_hand.check_outcome(check)["why"] == ("1 joint over the measurement's held-out accuracy plus its margin: "
+    assert run_hand.check_outcome(check)["why"] == ("1 joint over the measurement's RMS on the same poses plus its margin: "
                                                     "ring_pip 5.1° over its limit 4.0° (first 4.8°)")
     assert run_hand.progress(check)["check"] and not run_hand.progress(of)["check"]
 

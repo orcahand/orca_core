@@ -135,3 +135,13 @@ def test_quick_check_scores_the_board_the_fit_and_what_is_written(tmp_path, monk
     assert res["report"]["chosen"]["joints"]["ring_pip"]["rms"] == pytest.approx(0.3)
     assert res["after"]["ring_pip"]["rms"] == pytest.approx(0.3), "after: the ranges written"
     assert res["report"]["chosen"]["poses"] == n and res["report"]["chosen"]["values"] == n * len(JOINTS)
+    assert res["joint_warn"] == {} and res["check_poses"] == {}, "no check pose among v0..v21"
+
+
+def test_a_joint_above_its_own_warn_level_warns_and_leaves_the_verdict_alone():
+    n = 22
+    level = scoring.JOINT_WARN_DEG["wrist"]
+    s = scoring.summary(scoring.errors(rows({"wrist": [level + 0.5] * n}, n), lambda r, j: 0.0))
+    assert scoring.joint_warnings(s) == {"wrist": {"rms": round(level + 0.5, 2), "level": level}}
+    assert scoring.verdict(s, 26)[0] == "ok"
+    assert scoring.JOINT_WARN_DEG["wrist"] < scoring.JOINT_WARN_DEG["pinky_mcp"]

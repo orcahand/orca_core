@@ -426,7 +426,7 @@ def check_failed(res: dict) -> str:
             return (f"{j} {d.get('rms')}° over its limit {d.get('limit')}°"
                     + (f" (first {first.get('rms')}°)" if first else ""))
         parts.append(f"{len(res['failed'])} joint{'s' if len(res['failed']) > 1 else ''} over the measurement's "
-                     f"held-out accuracy plus its margin: {', '.join(one(j) for j in res['failed'])}")
+                     f"RMS on the same poses plus its margin: {', '.join(one(j) for j in res['failed'])}")
     if res["n"] < res["min_solved"]:
         parts.append(f"the check solved {res['n']} of its {res['poses']} poses well (needs {res['min_solved']})"
                      + (f"; not solved well: {', '.join(named)}" if named else ""))

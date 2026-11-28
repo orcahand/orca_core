@@ -4,8 +4,9 @@ just measured, once the hand reconnected), a baseline pose that fixes the mount,
 poses of the fixed held-out set (protocols.check_ids: chosen so every joint is exercised, in its low
 and high quarter where the set has one), commanded under the ranges in force at the same shares of
 the ranges as every measurement's held-out block (the same motor targets); then the hand's accuracy
-on them per joint with the ranges in force, against the measurement's own held-out accuracy plus a
-per-joint margin (scoring.check_joints, quick.in_force, proposed/check.json). A joint over its limit
+on them per joint with the ranges in force, against the measurement's own RMS on the same poses with
+the ranges it wrote plus a per-joint margin (paired: scoring.check_joints, quick.in_force,
+proposed/check.json); fewer than CHECK_MIN_SOLVED of them collision-free there, it is not planned. A joint over its limit
 is checked once more on new photos of the check poses; it fails the check only when it is over its
 limit again. About 8 minutes. hand_study.run_hand --check makes the run folder and that config and
 runs it all.

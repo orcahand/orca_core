@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from hand_study import analysis, hardstops, scoring
+from hand_study import analysis, hardstops, protocols, scoring
 from hand_study.configs import JOINTS
 from hand_study.lut import fit_rows
 
@@ -47,7 +47,10 @@ def check(val: Path, run: str, stops: dict[str, dict], recorded: list[str] | Non
     identified), the old range for the rest; which of them are written (scoring.choose: the fit, unless
     clearly worse than the board's, overall and per joint), the report of each (scoring.summary:
     `report` before / fit / chosen) and the verdict on the ranges written (scoring.verdict: ok, warn,
-    fail; `why`). `after`: the ranges written (the fit's, with the board's for the joints in `kept`)."""
+    fail; `why`), with the joints above their own warn level (`joint_warn`, scoring.joint_warnings: a
+    warning, the verdict unchanged). `after`: the ranges written (the fit's, with the board's for the
+    joints in `kept`); `check_poses`: their errors on the check poses (protocols.check_ids), each
+    check's paired reference (in_force)."""
     V_all = analysis.rows([val])
     V = hardstops.good(V_all)
     planned = len((json.loads((val / "plan.json").read_text()) if (val / "plan.json").exists() else {}).get("configs")
@@ -61,14 +64,17 @@ def check(val: Path, run: str, stops: dict[str, dict], recorded: list[str] | Non
                                    for j in JOINTS})
     report = {k: scoring.summary(c[f"E_{k}"], c["idx"]) for k in ("board", "fit", "chosen")}
     state, why = scoring.verdict(report["chosen"], planned)
+    E_after = scoring.errors(V, lambda r, j: after.joint(j, r["motor"][j]))
     return {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "planned": planned, "recorded": sorted(rec),
             "before": hardstops.accuracy(V, lambda r, j: before.joint(j, r["motor"][j])),
             "after": hardstops.accuracy(V, lambda r, j: after.joint(j, r["motor"][j])),
             "report": report, "worse_overall": c["worse_overall"], "worse": c["worse"], "effect": c["effect"],
-            "kept": c["keep"],
+            "kept": c["keep"], "joint_warn": scoring.joint_warnings(report["chosen"]),
+            "check_poses": scoring.pose_errors(V, E_after, protocols.check_ids()),
             "verdict": state, "why": why, "excluded": list(analysis.EXCLUDED),
             "rules": {"clearly_worse": scoring.CLEARLY_WORSE, "min_effect": scoring.MIN_EFFECT_DEG, "boot": scoring.BOOT, "min_poses": scoring.MIN_HELDOUT_POSES,
-                      "warn_rms": scoring.WARN_RMS_DEG, "fail_rms": scoring.FAIL_RMS_DEG}}
+                      "warn_rms": scoring.WARN_RMS_DEG, "fail_rms": scoring.FAIL_RMS_DEG,
+                      "joint_warn": scoring.JOINT_WARN_DEG}}
 
 
 def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None) -> dict:
@@ -76,12 +82,12 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     force when calibration `run` was archived: after a measurement, the ones it recorded (and wrote
     to the board). `n` of the `poses` taken were solved well (`n_all` solved at all, as quick.check
     counts), `unsolved` the block's poses that were not (its plan's, taken or not). `joints`: each
-    joint's RMS here against the measurement's held-out RMS of it plus its margin
-    (scoring.check_joints), `failed` those over their limit, `not_measured` those the check could not
-    tell (reported, not failed). `ok`: at least `min_solved` were solved well and no joint failed.
-    `measured`: the measurement's quick.check, whose `after` accuracy is shown beside and is each
-    joint's reference; `differs`: the joints it recorded whose range in force here is not the one it
-    measured (the hand was not reconnected, or its file changed since)."""
+    joint's RMS here against the measurement's own RMS on the same poses with the ranges it wrote
+    (its `check_poses`, paired: scoring.check_joints) plus its margin, `failed` those over their
+    limit, `not_measured` those the check could not tell (reported, not failed). `ok`: at least
+    `min_solved` were solved well and no joint failed. `measured`: the measurement's quick.check,
+    whose `after` accuracy is shown beside; `differs`: the joints it recorded whose range in force
+    here is not the one it measured (the hand was not reconnected, or its file changed since)."""
     V_all = analysis.rows([val])
     V = hardstops.good(V_all)
     now = hardstops.Linear(run)
@@ -89,9 +95,8 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     planned = [c["id"] for c in (json.loads((val / "plan.json").read_text()) if (val / "plan.json").exists()
                                  else {}).get("configs") or []] or taken
     unsolved = [p for p in planned if p not in {r["id"] for r in V}]
-    after = (measured or {}).get("after") or {}
     joints = scoring.check_joints(scoring.errors(V, lambda r, j: now.joint(j, r["motor"][j])),
-                                  {j: (after.get(j) or {}).get("rms") for j in JOINTS})
+                                  scoring.errors_of(V, (measured or {}).get("check_poses") or {}))
     failed = [j for j, d in joints.items() if d["state"] == "fail"]
     out = {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "min_solved": min_solved,
            "poses": len(taken), "unsolved": unsolved, "joints": joints, "failed": failed,

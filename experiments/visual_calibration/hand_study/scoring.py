@@ -25,19 +25,33 @@ MIN_HELDOUT_POSES = 20      # fewer held-out poses scored: the measurement is no
 WARN_RMS_DEG = 3.0          # held-out RMS of the ranges written above this: accepted, with a warning
 FAIL_RMS_DEG = 3.5          # above this: not accepted
 
-# The check after a write (12 poses): a joint passes when its RMS there is at most its held-out RMS in
-# the measurement plus this margin, the 99.9th percentile of how far the RMS of 12 held-out poses
-# drawn at random strays above that of all of them (20 000 draws per run), the largest over the six
-# ser-2161 runs with a held-out block (26-27 Nov: 192256, 230731, 005519, 150423, 162109, 182242;
-# scratchpad short-protocol/scripts/margins.py, rmse-plan-1/perjoint6.py's method). One joint of an
-# unchanged hand then fails a look with at most 0.1 % chance, any of the 17 with at most 1.7 % (the
-# union bound); a joint over its limit is checked again on new photos and fails only when over it
-# twice, which takes the photo noise's share of that further down.
+# A joint of the measurement's report warns (the verdict unchanged) when its held-out RMS is above the
+# most any of the six ser-2161 reference runs had (26-27 Nov: 192256, 230731, 005519, 150423, 162109,
+# 182242; each with its own written ranges) plus 1.0 deg: the joints differ too much (wrist 0.9 deg,
+# pinky_mcp 5.1 deg) for one per-joint limit. Scratchpad short-protocol/scripts/paired_margins.py.
+JOINT_WARN_DEG = {
+    "wrist": 1.86, "thumb_cmc": 3.32, "thumb_abd": 2.76, "thumb_mcp": 4.15, "thumb_dip": 4.98,
+    "index_abd": 3.49, "index_mcp": 5.02, "index_pip": 4.57, "middle_abd": 3.45, "middle_mcp": 4.59,
+    "middle_pip": 4.83, "ring_abd": 2.99, "ring_mcp": 5.95, "ring_pip": 9.22, "pinky_abd": 3.7,
+    "pinky_mcp": 6.11, "pinky_pip": 6.35}
+
+# The check after a write (12 poses) is a paired comparison: per joint, its RMS on the check poses
+# against the measurement's own RMS on the same poses (the check ids its held-out block holds, solved
+# well in both) with the ranges it wrote; a joint passes when the check's is at most that plus this
+# margin. Margins from real repeats: five of the six reference runs (230731, 005519, 150423, 162109,
+# 182242) commanded the same held-out poses, so each ordered pair (measurement, check) gives, per
+# joint, the check-minus-measurement RMS on the check ids solved well in both (7-11 of 12) with the
+# measurement's written ranges: 20 differences per joint, mean about 0. The margin is the larger of
+# their normal 99.9 % bound (|mean| + 3.09 sd) and the largest seen + 0.2 deg, rounded up to 0.05 deg
+# (scratchpad short-protocol/scripts/paired_margins.py). One joint of an unchanged hand then fails a
+# look with about 0.1 % chance, any of the 17 with at most 1.7 % (the union bound); a joint over its
+# limit is checked again on new photos and fails only when over it twice. Provisional: one hand, five
+# runs, a day and a half; repeat checks on the rig are to measure it.
 CHECK_MARGIN_DEG = {
-    "wrist": 0.32, "thumb_cmc": 0.84, "thumb_abd": 0.64, "thumb_mcp": 1.09, "thumb_dip": 1.47,
-    "index_abd": 1.01, "index_mcp": 1.53, "index_pip": 1.34, "middle_abd": 0.83, "middle_mcp": 1.32,
-    "middle_pip": 1.15, "ring_abd": 0.80, "ring_mcp": 1.69, "ring_pip": 2.02, "pinky_abd": 1.07,
-    "pinky_mcp": 2.01, "pinky_pip": 1.89}
+    "wrist": 0.5, "thumb_cmc": 2.25, "thumb_abd": 1.4, "thumb_mcp": 1.7, "thumb_dip": 2.95,
+    "index_abd": 1.05, "index_mcp": 1.8, "index_pip": 2.45, "middle_abd": 1.7, "middle_mcp": 1.5,
+    "middle_pip": 2.65, "ring_abd": 1.15, "ring_mcp": 2.75, "ring_pip": 2.95, "pinky_abd": 2.15,
+    "pinky_mcp": 3.45, "pinky_pip": 2.6}
 
 
 def errors(R: list[dict], predict) -> np.ndarray:
@@ -158,6 +172,13 @@ def verdict(chosen: dict, planned: int) -> tuple[str, str | None]:
     return "ok", None
 
 
+def joint_warnings(chosen: dict) -> dict[str, dict]:
+    """The joints of the ranges written (`chosen`, a summary) whose held-out RMS is above their
+    JOINT_WARN_DEG: {joint: {rms, level}}. A warning in the report, never a fail."""
+    return {j: {"rms": d["rms"], "level": JOINT_WARN_DEG[j]} for j, d in (chosen.get("joints") or {}).items()
+            if d.get("rms") is not None and d["rms"] > JOINT_WARN_DEG[j]}
+
+
 def line(before: dict, chosen: dict) -> str:
     """The report in one line: before -> written, n, median, 95 % range."""
     def r(s):
@@ -169,23 +190,49 @@ def line(before: dict, chosen: dict) -> str:
 
 # ---- the check after a write
 
-def check_joints(E: np.ndarray, reference: dict[str, float | None]) -> dict[str, dict]:
-    """Per joint of the check poses' errors `E` (the ranges in force): its RMS, n, the measurement's
-    held-out RMS of it (`reference`), its margin and limit, and its state: "pass", "fail" (over the
-    limit), "not measured" (fewer than MIN_JOINT_VALUES values: its half-view solves disagree, or its
-    poses were not solved; reported, never a fail) or "no reference" (the measurement has no held-out
-    RMS of it)."""
+def check_joints(E: np.ndarray, R: np.ndarray) -> dict[str, dict]:
+    """Per joint, the check poses' errors `E` (the ranges in force) against the measurement's errors
+    `R` on the same poses (row by row; NaN where it has none) with the ranges it wrote, paired: on
+    the poses both have a value of, the check's RMS (`rms`, `n`) and the measurement's (`reference`),
+    the margin and limit (reference + margin), and the state: "pass", "fail" (over the limit), "not
+    measured" (the check has fewer than MIN_JOINT_VALUES values: its half-view solves disagree, or its
+    poses were not solved; reported, never a fail) or "no reference" (fewer than MIN_JOINT_VALUES
+    paired with the measurement's; reported, never a fail)."""
     out = {}
     for k, j in enumerate(JOINTS):
-        e = E[:, k][~np.isnan(E[:, k])]
-        d = {"n": int(e.size), "rms": round(float(np.sqrt(np.mean(e ** 2))), 2) if e.size else None,
-             "reference": reference.get(j), "margin": CHECK_MARGIN_DEG[j]}
-        if e.size < MIN_JOINT_VALUES:
-            d.update(state="not measured", why=f"{e.size} of its values could be measured (needs {MIN_JOINT_VALUES})")
-        elif d["reference"] is None:
-            d.update(state="no reference", why="the measurement has no held-out RMS of it")
+        mine = ~np.isnan(E[:, k])
+        both = mine & ~np.isnan(R[:, k])
+        e, r = E[both, k], R[both, k]
+        d = {"n": int(both.sum()), "n_check": int(mine.sum()), "margin": CHECK_MARGIN_DEG[j],
+             "rms": round(float(np.sqrt(np.mean(e ** 2))), 2) if e.size else None,
+             "reference": round(float(np.sqrt(np.mean(r ** 2))), 2) if r.size else None}
+        if mine.sum() < MIN_JOINT_VALUES:
+            m = E[mine, k]
+            d.update(rms=round(float(np.sqrt(np.mean(m ** 2))), 2) if m.size else None, state="not measured",
+                     why=f"{int(mine.sum())} of its values could be measured (needs {MIN_JOINT_VALUES})")
+        elif both.sum() < MIN_JOINT_VALUES:
+            m = E[mine, k]
+            d.update(rms=round(float(np.sqrt(np.mean(m ** 2))), 2), state="no reference",
+                     why=f"the measurement has {int(both.sum())} of these poses' values of it (needs {MIN_JOINT_VALUES})")
         else:
-            d["limit"] = round(float(d["reference"]) + d["margin"], 2)
+            d["limit"] = round(d["reference"] + d["margin"], 2)
             d["state"] = "pass" if d["rms"] <= d["limit"] else "fail"
         out[j] = d
     return out
+
+
+def pose_errors(R: list[dict], E: np.ndarray, ids) -> dict[str, dict[str, float]]:
+    """The errors `E` (rows of `R`) of the poses `ids` as {pose: {joint: error}} (the cells with a value)."""
+    keep = set(ids)
+    return {r["id"]: {j: round(float(E[i, k]), 3) for k, j in enumerate(JOINTS) if not np.isnan(E[i, k])}
+            for i, r in enumerate(R) if r["id"] in keep}
+
+
+def errors_of(R: list[dict], poses: dict[str, dict[str, float]]) -> np.ndarray:
+    """pose_errors' {pose: {joint: error}} as rows of `R` (NaN where a pose or joint has none)."""
+    E = np.full((len(R), len(JOINTS)), np.nan)
+    for i, r in enumerate(R):
+        for k, j in enumerate(JOINTS):
+            if j in (poses.get(r["id"]) or {}):
+                E[i, k] = poses[r["id"]][j]
+    return E

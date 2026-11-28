@@ -63,7 +63,8 @@ computer's or the board's.
   max, n poses and values, a 95 % bootstrap range), keeps the board's range for a joint whose fit is
   worse in 95 % of the resamples and by at least 0.2° held-out RMS (and for every joint when the
   result is still worse overall by as much), fails
-  the run with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (warns above 3.0°), and
+  the run with fewer than 20 held-out poses scored or a held-out RMS above 3.5° (warns above 3.0°;
+  a joint above its own level, the most of the six reference runs + 1.0°, warns in the report), and
   only when the whole run succeeded makes the staged ranges the hand's `joint_ranges.yaml`. The plate
   turns at 30°/s with no wait after its moves and the hand at 45°/s (config.yaml `hand_study`, the
   hand run's own; the rig sweep keeps its own).
@@ -106,9 +107,10 @@ computer's or the board's.
 - **The check** (`run_hand --check`, of a successful measurement of the hand only): a run folder of its
   own naming the measurement, the calibration in force archived, a baseline pose, then the 12 check
   poses of the held-out set (every joint exercised), commanded at the same shares of the ranges as the
-  measurement's held-out block. Per joint, its RMS with the ranges in force must be at most its
-  held-out RMS in the measurement plus its margin (`scoring.CHECK_MARGIN_DEG`, +0.32° wrist ...
-  +2.02° ring_pip: at most 0.1 % false fails a joint, 1.7 % over the 17); a joint over its limit is
+  measurement's held-out block. Per joint, its RMS with the ranges in force must be at most the
+  measurement's own RMS on the same poses (paired) plus its margin (`scoring.CHECK_MARGIN_DEG`,
+  +0.5° wrist ... +3.45° pinky_mcp, from five runs that repeated the same held-out poses: about
+  0.1 % false fails a joint, 1.7 % over the 17); a joint over its limit is
   checked once more on new photos and fails only twice; a joint with fewer than 6 values is reported
   as not measured, never failed. 10 of the 12 poses must be solved well (a pose that is not is taken
   again once). It also fails when the ranges in force are not the measurement's. (In the one button a
@@ -198,7 +200,7 @@ onto the board.
   - how long the preflight takes;
   - whether camera B sees enough tiles at the park angle;
   - how far the solves lag behind collection against the 3 h deadline.
-- The check: 12 poses, per joint against the measurement's held-out accuracy plus a margin, in about 8
+- The check: 12 poses, per joint against the measurement's RMS on the same poses plus a margin, in about 8
   minutes: do the margins hold on another hand?
 - Send back the run folder's `proposed/accuracy.json`, `hardstops.json`, the check's run folder's
   `proposed/check.json` and the runs' logs.
