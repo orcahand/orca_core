@@ -389,11 +389,57 @@ class StudyFit(LiveHandFit):
         return [round(self._rms(self.x, v, self.lens_s) / self.s, 2) for v in views]
 
     def solve(self, frames, q0: dict, mount: np.ndarray | None, rounds: int = 2, split: bool = True) -> dict:
-        """mount None: solve it too (a baseline). Two rounds: the segmentation is re-seeded
-        from the first round's pose. FULL_ONLY: only the views showing the whole hand (checked
-        at the start pose, then again at the solution, re-solved once if that changes the set);
-        fewer than MIN_FULL_VIEWS left: the pose is suspect (left out of every analysis)."""
+        """The pose from its views (`solve_views`), the bad photos left out, not the whole pose: a view
+        whose mask the solution does not explain (mask_only over its camera's limit, the rig's
+        hand_study.mask_only_max / mask_only_max_camera: a rod, a cable, a shadow in that photo) is
+        dropped and the pose solved again without it, at most DROP_PASSES times (a view bad only at the
+        new solution goes too). A view whose mask misses the model's fingers (finger_missed over
+        FINGER_MISSED_MAX) is never dropped: it shows a wrong solve, which leaving it out would hide;
+        the pose is suspect. The pose is kept while every camera of the rig's calibration keeps at least
+        the rig's hand_study.min_views_per_camera good views (checked first too: a camera with too few
+        photos makes it suspect at once); else, or still with a bad view after the last pass, it is
+        suspect (left out of every analysis), saying why. `dropped_views`: the views left out, each with
+        its kind and share; `solves`: how often it was solved. STUDY_DROP_VIEWS=0: one solve with every
+        view (a suspect view makes the pose suspect)."""
         frames = self.usable(frames)
+        out = self.solve_views(frames, q0, mount, rounds, split)
+        if not DROP_VIEWS:
+            return out
+        hs = self.rig.hand_study
+        need = int(hs.get("min_views_per_camera", MIN_VIEWS_PER_CAMERA))
+        cams = sorted(getattr(self, "cameras", None) or {frame(f)[2] for f in frames})
+        dropped: list[dict] = []
+        solves = 1
+        out["dropped_views"], out["solves"], out["n_views_all"] = dropped, solves, len(frames)
+        left = {c: sum(frame(f)[2] == c for f in frames) for c in cams}
+        if min(left.values()) < need:
+            out["suspect"] = [*out["suspect"], few_views(left, need)]
+            return out
+        for _ in range(DROP_PASSES):
+            bad = [w for w in suspect(out["quality"], mask_limits(hs)) if w["kind"] in VIEW_KINDS]
+            if not bad:
+                break
+            gone = {view_of(w) for w in dropped + bad}
+            keep = [f for f in frames if (round(frame(f)[0], 1), frame(f)[2]) not in gone]
+            left = {c: sum(frame(f)[2] == c for f in keep) for c in cams}
+            for w in bad:
+                if view_of(w) not in {view_of(d) for d in dropped}:
+                    dropped.append(w)
+            if min(left.values()) < need:
+                out["suspect"] = [*out["suspect"], few_views(left, need)]
+                break
+            out = self.solve_views(keep, q0, mount, rounds, split)
+            solves += 1
+        out["dropped_views"] = dropped
+        out["solves"] = solves
+        out["n_views_all"] = len(frames)
+        return out
+
+    def solve_views(self, frames, q0: dict, mount: np.ndarray | None, rounds: int = 2, split: bool = True) -> dict:
+        """One solve of the views `frames`. mount None: solve it too (a baseline). Two rounds: the
+        segmentation is re-seeded from the first round's pose. FULL_ONLY: only the views showing the
+        whole hand (checked at the start pose, then again at the solution, re-solved once if that
+        changes the set); fewer than MIN_FULL_VIEWS left: the pose is suspect."""
         if not FULL_ONLY:
             return self._solve(frames, q0, mount, rounds, split)
         x0 = np.r_[np.zeros(6) if mount is None else mount,
@@ -438,7 +484,7 @@ class StudyFit(LiveHandFit):
                "spread": {k: round(v, 1) for k, v in self.spread.items()},
                "rms_px": float(np.mean(rms)), "view_rms_px": rms, "angles": [frame(f)[0] for f in frames],
                **({"cameras": cams} if set(cams) != {DEFAULT_CAMERA} else {}),
-               "quality": quality, "suspect": suspect(quality, self.rig.hand_study["mask_only_max"]),
+               "quality": quality, "suspect": suspect(quality, mask_limits(self.rig.hand_study)),
                "obs": self.observability([frame(f)[0] for f in frames], self.lens_s,
                                          (round(self.lens.size[1] * self.s), self.width), cams).max(0).round(3).tolist()}
         if split and len(frames) >= 4:
@@ -484,24 +530,58 @@ class StudyFit(LiveHandFit):
 
 MASK_ONLY_MAX = HAND_STUDY_DEFAULTS["mask_only_max"]     # the rig's config.yaml hand_study.mask_only_max
 FINGER_MISSED_MAX = 0.25
+DROP_VIEWS = os.environ.get("STUDY_DROP_VIEWS", "1") != "0"
+DROP_PASSES = 2                 # re-solves without the bad views (resolve_pc's: then still bad = suspect)
+MIN_VIEWS_PER_CAMERA = HAND_STUDY_DEFAULTS["min_views_per_camera"]
+VIEW_KINDS = ("mask_only",)     # a view left out for it; finger_missed (a wrong solve), full_views, unsettled: the pose suspect
+
+
+def few_views(left: dict[str, int], need: int) -> dict:
+    """The suspect entry of a pose with a camera under `need` good views (`left`: per camera)."""
+    short = ", ".join(f"camera {c} {n}" for c, n in left.items() if n < need)
+    return {"kind": "few_views", "views": left, "text": f"too few good views left ({short}; needs {need} a camera)"}
+
+
+def mask_limits(hand_study: dict) -> dict[str, float]:
+    """The mask_only limit of each camera from the rig's hand_study settings: {"*": mask_only_max,
+    camera: mask_only_max_camera[camera], ...}."""
+    return {"*": float(hand_study["mask_only_max"]),
+            **{c: float(v) for c, v in (hand_study.get("mask_only_max_camera") or {}).items()}}
+
+
+def limit_of(limits, camera: str) -> float:
+    """A camera's mask_only limit: `limits` a number (every camera) or mask_limits' dict."""
+    if isinstance(limits, dict):
+        return float(limits.get(camera, limits.get("*", MASK_ONLY_MAX)))
+    return float(limits)
+
+
+def view_of(w: dict) -> tuple[float, str]:
+    """A suspect entry's view as (angle to 0.1°, camera)."""
+    return round(float(w["angle"]), 1), w.get("camera") or DEFAULT_CAMERA
 
 
 def _at(q: dict) -> str:
     return f"{q['angle']:.0f}°" + (f" (camera {q['camera']})" if q.get("camera") else "")
 
 
-def suspect(quality: list[dict], mask_only_max: float = MASK_ONLY_MAX) -> list[dict]:
-    """Why the masks of a pose are not to be trusted (empty: fine), each {kind, view, share, text}:
-    kind "mask_only" (the view's mask more than `mask_only_max` not hand) or "finger_missed" (the
-    mask misses more than FINGER_MISSED_MAX of the fingers). The pose's solve adds "full_views" and
-    "unsettled" ({kind, text}). analysis.suspect_texts reads them (and an older est.json's texts)."""
+def suspect(quality: list[dict], mask_only_max=None) -> list[dict]:
+    """Why the masks of a pose are not to be trusted (empty: fine), each {kind, view, angle, camera,
+    share, text}: kind "mask_only" (the view's mask more than its camera's limit not hand;
+    `mask_only_max` a number for every camera or mask_limits' dict, default the rig config's
+    defaults) or "finger_missed" (the mask misses more than FINGER_MISSED_MAX of the fingers). The
+    pose's solve adds "full_views", "unsettled" and "few_views" ({kind, text}). analysis.suspect_texts
+    reads them (and an older est.json's texts)."""
+    limits = mask_limits(HAND_STUDY_DEFAULTS) if mask_only_max is None else mask_only_max
     why = []
     for q in quality:
-        if q["mask_only"] > mask_only_max:
-            why.append({"kind": "mask_only", "view": _at(q), "share": q["mask_only"],
+        cam = q.get("camera") or DEFAULT_CAMERA
+        at = {"view": _at(q), "angle": q["angle"], **({"camera": q["camera"]} if q.get("camera") else {})}
+        if q["mask_only"] > limit_of(limits, cam):
+            why.append({"kind": "mask_only", **at, "share": q["mask_only"],
                         "text": f"{_at(q)}: {q['mask_only']:.0%} of the mask not hand (rods, cables, shadow?)"})
         if q["finger_missed"] > FINGER_MISSED_MAX:
-            why.append({"kind": "finger_missed", "view": _at(q), "share": q["finger_missed"],
+            why.append({"kind": "finger_missed", **at, "share": q["finger_missed"],
                         "text": f"{_at(q)}: mask misses {q['finger_missed']:.0%} of the fingers"})
     return why
 

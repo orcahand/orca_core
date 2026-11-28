@@ -231,13 +231,23 @@ solver:
 # calibration is older (visual_calibration/rig_check.py). 3.5: twice a week.
 recalibrate_every_days: 3.5
 
-# The hand run (hand_study). Its baseline pose's fit fixes the hand's mount for the run; a view whose
-# mask is more than mask_only_max not hand (the fitted model does not explain it: rods, cables, a
-# shadow?) flags the pose. mask_only: abort (that ends the run before the blocks) | warn (logged and
-# shown, the run goes on; the fit's limit and masks missing fingers still end it).
+# The hand run (hand_study). Its baseline pose's fit fixes the hand's mount for the run. A view whose
+# mask is more than its camera's limit not hand (the fitted model does not explain it: rods, cables,
+# a shadow?), or that misses the fingers, is left out and the pose solved again without it; the pose
+# is kept while every camera keeps min_views_per_camera good views (else it is suspect: left out).
+# mask_only: abort (a baseline still flagged ends the run before the blocks) | warn (logged and shown,
+# the run goes on; the fit's limit and masks missing fingers still end it).
 hand_study:
-  mask_only_max: 0.15
+  mask_only_max: 0.15        # every camera without its own (camera a)
+  mask_only_max_camera:      # camera B sees the hand's cables: 0.20 (28 Nov)
+    b: 0.20
+  min_views_per_camera: 2
   mask_only: abort
+  # Through a hand run (the rig sweep keeps stops.settle_s and turntable.yaml's speed): the plate at
+  # 30°/s with no wait after its moves (the 0.6 s before each photo stays), the hand at 45°/s.
+  plate_speed_deg_s: 30.0
+  plate_settle_s: 0.0
+  hand_speed_deg_s: 45.0
 
 checks:                      # what the solves flag (visual_calibration/checks.py)
   max_fit_px: 1.0            # 1b overall fit (RMS over all corners)

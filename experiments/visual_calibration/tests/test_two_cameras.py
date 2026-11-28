@@ -240,6 +240,9 @@ def test_a_refused_camera_preflight_fails_the_hand_run(tmp_path, monkeypatch):
             events.append(f"torque {on}")
 
     class Plate:
+        def __init__(self, **kw):
+            pass
+
         def off(self):
             events.append("plate off")
 

@@ -464,10 +464,11 @@ class Hand:
             if RESILIENT:
                 raise TorqueLost("torque went off behind the runner's back")
             raise Abort("torque went off (e-stop?)")
-        hot = max([x["temp_c"] for x in m if x["joint"] not in DEAD] or [0.0])
+        hot = max([x["temp_c"] for x in m if x["joint"] not in DEAD and x.get("temp_c") is not None] or [0.0])
         if hot >= ABORT_TEMP_C:
             if RESILIENT:
-                raise Hot(f"motor at {hot:.0f} °C", [self._fault_info(x) for x in m if x["temp_c"] >= ABORT_TEMP_C])
+                raise Hot(f"motor at {hot:.0f} °C", [self._fault_info(x) for x in m
+                                                     if x.get("temp_c") is not None and x["temp_c"] >= ABORT_TEMP_C])
             raise Abort(f"motor at {hot:.0f} °C")
         if shutil.disk_usage(Path.home()).free / 1e9 < MIN_FREE_GB:
             raise Abort("disk almost full")
@@ -496,7 +497,8 @@ class Hand:
             raise MotorFault(f"stuck {[(s['joint'], s['assumed_deg'], s['target_deg']) for s in stuck]}", stuck)
 
     def hottest(self) -> float:
-        return max(x["temp_c"] for x in self.motors()["motors"])
+        """The hottest motor's temperature; a motor whose temperature is missing (a bus dropout) is left out."""
+        return max((x["temp_c"] for x in self.motors()["motors"] if x.get("temp_c") is not None), default=0.0)
 
     def cool_if_hot(self, log=print, cool_to: float = 45.0, max_wait_s: float = 1800) -> None:
         """Above PAUSE_TEMP_C: torque off until every motor is below `cool_to`, then on again."""
@@ -536,18 +538,35 @@ class Hand:
             time.sleep(1.0 / RAMP_HZ)
         self.target = goal
 
+    SAMPLE_TRIES = 5              # a motor read without a position or current (a bus dropout) is read again
+    SAMPLE_RETRY_S = 0.2
+
+    def read_motors(self) -> list[dict]:
+        """The motors' direct reads with every position and current present: a read missing one (a bus
+        dropout answers None) is taken again, up to SAMPLE_TRIES times; still missing, an ApiError
+        naming the motors (the night's recovery reconnects and the pose is taken again)."""
+        for k in range(self.SAMPLE_TRIES):
+            m = self.motors()["motors"]
+            missing = [x.get("id") for x in m if x.get("position") is None or x.get("current_ma") is None]
+            if m and not missing:
+                return m
+            time.sleep(self.SAMPLE_RETRY_S)
+        raise ApiError(f"motor reads without a position or current {self.SAMPLE_TRIES} times running "
+                       f"(motors {', '.join(map(str, missing)) or 'none answered'}): a bus dropout?")
+
     def sample(self, n: int = 5, period: float = 0.1) -> dict:
-        """Averaged motor positions/currents and the orca_core joint estimate, at rest."""
+        """Averaged motor positions/currents and the orca_core joint estimate, at rest (read_motors:
+        a read with a reading missing is taken again)."""
         pos, cur, est, temps, errs, tac = [], [], [], [], [], []
         for _ in range(n):
             f = self.s.get("tactile.forces").get("forces")
             if f:
                 tac.append(f)
-            m = self.motors()["motors"]
+            m = self.read_motors()
             pos.append([x["position"] for x in m])
             cur.append([x["current_ma"] for x in m])
-            temps.append([x["temp_c"] for x in m])
-            errs.append([x["hw_error"] for x in m])
+            temps.append([x.get("temp_c") for x in m])
+            errs.append([x["hw_error"] or 0 for x in m])
             est.append(self.estimate())
             time.sleep(period)
         ids = [x["id"] for x in m]
@@ -556,12 +575,32 @@ class Hand:
         return {
             "motor_ids": ids, "motor_joint": joints,
             "motor_pos": pos.mean(0).tolist(), "motor_pos_std": pos.std(0).tolist(),
-            "current_ma": cur.mean(0).tolist(), "temp_c": np.max(temps, 0).tolist(),
+            "current_ma": cur.mean(0).tolist(),
+            "temp_c": [max((t for t in col if t is not None), default=None) for col in zip(*temps)],
             "hw_error": np.max(errs, 0).tolist(),
             "estimate": {j: float(np.mean([e[j] for e in est if e.get(j) is not None] or [np.nan])) for j in est[-1]},
             "target": dict(self.target or {}),
             "tactile": {k: np.mean([t[k] for t in tac if k in t], 0).round(4).tolist() for k in tac[-1]} if tac else None,
         }
+
+
+def hand_run_settings() -> dict:
+    """The rig's hand-run settings (RigConfig.hand_study: plate and hand speeds, the plate's wait) of
+    the run's rig; the defaults when it cannot be loaded."""
+    from visual_calibration.rig_config import HAND_STUDY_DEFAULTS, RigConfig
+    try:
+        from hand_study import paths
+        return RigConfig.load(rig_id=paths.run_rig_id()).hand_study
+    except Exception as e:
+        print(f"hand-run settings: the rig config did not load ({e}); the defaults", flush=True)
+        return dict(HAND_STUDY_DEFAULTS)
+
+
+def hand_run_plate(hs: dict | None = None) -> dict:
+    """Turntable's arguments as a hand run turns the plate: held through each photo, at the run's own
+    speed and wait (hand_run_settings, or `hs`)."""
+    hs = hs or hand_run_settings()
+    return {"hold": True, "speed_deg_s": float(hs["plate_speed_deg_s"]), "settle_s": float(hs["plate_settle_s"])}
 
 
 class Turntable:
@@ -579,8 +618,11 @@ class Turntable:
     COOL_WAIT_S = 600.0
     COOL_POLL_S = 10.0
 
-    def __init__(self, hold: bool = True):
+    def __init__(self, hold: bool = True, speed_deg_s: float | None = None, settle_s: float | None = None):
+        """speed_deg_s, settle_s: asked of orca-ui with every move (a hand run's own, hand_run_settings);
+        None: the console's (turntable.yaml's speed, the rig sweep's stops.settle_s)."""
         self.hold = hold
+        self.speed_deg_s, self.settle_s = speed_deg_s, settle_s
         self.log = print
 
     def state(self) -> dict:
@@ -607,7 +649,9 @@ class Turntable:
         while True:
             PLATE_MOVING[0] = time.time() + 30.0
             try:
-                call(TT + "/move", {"angle": to, "hold": self.hold})
+                call(TT + "/move", {"angle": to, "hold": self.hold,
+                                    **({"speed_deg_s": self.speed_deg_s} if self.speed_deg_s is not None else {}),
+                                    **({"settle_s": self.settle_s} if self.settle_s is not None else {})})
                 return
             except ApiError as e:
                 if "let it cool" not in str(e):

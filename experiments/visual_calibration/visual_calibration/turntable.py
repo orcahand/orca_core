@@ -47,6 +47,7 @@ from orca_core.hardware.motor_client import ServoGains
 from orca_core.hardware.motor_factory import create_motor_client, motor_client_class
 from orca_core.utils.utils import read_yaml, write_yaml_atomic
 
+MAX_SPEED_DEG_S = 45.0      # what a move may ask for (a hand run's 30°/s; the yaml's own speed is not capped)
 DEFAULTS = {"speed_deg_s": 10.0, "homing_speed_deg_s": 5.0, "pwm": 0.2, "stall_lag_deg": 2.0,
             "search_margin_deg": 20.0, "position_p_gain": 400, "gear_ratio": 1.0, "operating_mode": 4, "type": "dynamixel",
             "hold_after_move": False}
@@ -450,19 +451,23 @@ class Turntable:
         self._back_off(zero, -1.0)
 
     def move(self, angle: float, settle_s: float = 0.0, hold: bool | None = None,
-             abort: Callable[[], object] | None = None) -> TurntableState:
+             abort: Callable[[], object] | None = None, speed_deg_s: float | None = None) -> TurntableState:
         """hold=True: the torque stays on at the angle (a sweep's photo); else per hold_after_move.
-        abort: see _op (a one-button chain's Stop / E-STOP ends the move within a tick)."""
-        self._op(self._move, angle, settle_s, hold=hold, abort=abort)
+        abort: see _op (a one-button chain's Stop / E-STOP ends the move within a tick). speed_deg_s:
+        this move's plate speed (a hand run's own), at most MAX_SPEED_DEG_S; None: motor.speed_deg_s."""
+        if speed_deg_s is not None and not 0 < float(speed_deg_s) <= MAX_SPEED_DEG_S:
+            raise TurntableError(f"a plate speed of {speed_deg_s}°/s: between 0 and {MAX_SPEED_DEG_S:g}°/s")
+        self._op(self._move, angle, settle_s, speed_deg_s, hold=hold, abort=abort)
         return self.state()
 
-    def _move(self, angle: float, settle_s: float = 0.0) -> None:
+    def _move(self, angle: float, settle_s: float = 0.0, speed_deg_s: float | None = None) -> None:
         if self.zero is None:
             raise TurntableError("home the turntable first")
         if not 0.0 <= angle <= self.travel:
             raise TurntableError(f"{angle:g}° is outside the travel 0..{self.travel:g}°")
         target = self.zero + np.radians(angle) * self.ratio
-        self._ramp(self._motor(), target, float(self.cfg["speed_deg_s"]), stop_on_stall=False)
+        speed = float(self.cfg["speed_deg_s"] if speed_deg_s is None else speed_deg_s)
+        self._ramp(self._motor(), target, speed, stop_on_stall=False)
         if not self.mock:
             self.client.wait_for_motion_complete(timeout=3.0)
             time.sleep(settle_s)

@@ -1,13 +1,19 @@
 """The quick visual recalibration of a hand (STUDY.md): preflight (the hand named is the one
 connected), its calibration archived from its folder, a baseline pose that fixes the mount, the
-short block (4 points per joint + 6 random) and the validation set, with no tactile, Kapandji or
-SAC; then the hard stops fitted on the short block staged as the hand's next joint_ranges.yaml (made
-its own by run_hand once the run succeeded), and the hand's accuracy on the validation set with its ranges before and after (proposed/accuracy.json). Plans
-span the hand's own config ROM (STUDY_ROM_CONFIG, set before import). hand_study.run_hand makes
-the run folder and that config and runs it all.
+training block (protocols.DESIGNS: "short", each joint at 3 points + 6 random, or "full", 4 points
++ 6 random) and the fixed held-out set (protocols.heldout), with no tactile, Kapandji or SAC; then
+the hard stops fitted on the training block staged as the hand's next joint_ranges.yaml (made its
+own by run_hand once the run succeeded), and the accuracy on the held-out set with the board's
+ranges and the fit's, which decides what is written and whether the run is accepted
+(quick.check, proposed/accuracy.json).
 
-    STUDY_RUN=<run> STUDY_ROM_CONFIG=<bench>/config.yaml \\
-        python -m hand_study.night_quick TAG --run RUN --bench DIR --hand ID
+Plans are built over the model's ranges (STUDY_ROM_CONFIG: the run's reference config, set before
+import) and commanded under the ranges in force (--in-force: the run's config), at the same share of
+each range (protocols.to_ranges). hand_study.run_hand makes the run folder and both configs and
+runs it all.
+
+    STUDY_RUN=<run> STUDY_ROM_CONFIG=<bench>/reference.yaml \\
+        python -m hand_study.night_quick TAG --run RUN --bench DIR --hand ID --in-force <bench>/config.yaml
 """
 
 from __future__ import annotations
@@ -17,37 +23,55 @@ import json
 import os
 from pathlib import Path
 
-from hand_study.configs import JOINTS
-from hand_study.night_plan import S_PER_POSE, short, validation
+from hand_study import protocols
+from hand_study.configs import JOINTS, ROM
 from hand_study.plan import SPARSE_ANGLES, STUDY, Builder
 
 
-def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: str) -> dict:
-    assert os.environ.get("STUDY_ROM_CONFIG"), "set STUDY_ROM_CONFIG to the hand's config.yaml"
+def blocks(protocol: str, in_force: dict) -> list[tuple[str, list[dict], list[dict], str | None]]:
+    """(name, poses commanded under `in_force`, poses skipped, mount) of each block of the run: the
+    baseline and the training block planned over the model's ranges (configs.ROM here), the held-out
+    set from its file; a pose that collides on the model once converted is skipped."""
+    reference = {j: list(map(float, ROM[j])) for j in JOINTS}
     base = Builder()
     base.add("zero", {}, kind="repeat", ref="open", side="start", visit=0)
-    blocks = [("N00-baseline", base, None), ("N07-short", short(), "pending"),
-              ("N08-V", validation(wrist_lo=False), "pending")]
-    night = {"tag": tag, "hand": hand, "runs": {"A": run, "B": run}, "angles": SPARSE_ANGLES, "bench": str(bench),
-             "motors": motors, "track_ma": track_ma, "rom_config": os.environ["STUDY_ROM_CONFIG"],
+    train = protocols.design(protocol).build()
+    out = []
+    for name, planned, skipped, mount in (
+            ("N00-baseline", protocols.to_ranges(base.out, reference, in_force, "model"), [], None),
+            (protocols.TRAINING_BLOCK, protocols.to_ranges(train.out, reference, in_force, "model"), train.skipped,
+             "pending"),
+            (protocols.HELDOUT_BLOCK, protocols.heldout(in_force), [], "pending")):
+        kept, collide = protocols.collision_free(base, planned)
+        out.append((name, kept, skipped + collide, mount))
+    return out
+
+
+def main(tag: str, run: str, bench: Path, motors: str, track_ma: float, hand: str, in_force_cfg: Path,
+         protocol: str = protocols.DEFAULT) -> dict:
+    assert os.environ.get("STUDY_ROM_CONFIG"), "set STUDY_ROM_CONFIG to the model's config (the planning frame)"
+    in_force = protocols.roms_of(in_force_cfg)
+    night = {"tag": tag, "hand": hand, "protocol": protocol, "runs": {"A": run, "B": run}, "angles": SPARSE_ANGLES,
+             "bench": str(bench), "motors": motors, "track_ma": track_ma, "rom_config": str(in_force_cfg),
+             "reference_config": os.environ["STUDY_ROM_CONFIG"],
              "steps": [{"name": "preflight", "kind": "preflight", "minutes": 1},
                        {"name": "snapshot", "kind": "snapshot", "run": run, "minutes": 1}], "sessions": []}
-    for name, b, mount in blocks:
+    for name, configs, skipped, mount in blocks(protocol, in_force):
         sdir = STUDY / "sessions" / f"{tag}-{name}"
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "plan.json").write_text(json.dumps(
             {"calibration": run, "part": name.split("-", 1)[1], "pilot": False, "angles": SPARSE_ANGLES,
-             "mount": mount, "joints": JOINTS, "configs": b.out, "skipped": b.skipped, "night": tag, "block": name,
-             "closed_loop": False}, indent=1))
-        night["steps"].append({"name": name, "kind": "collect", "run": run, "session": str(sdir), "poses": len(b.out),
-                               "minutes": round(len(b.out) * S_PER_POSE / 60)})
+             "mount": mount, "joints": JOINTS, "configs": configs, "skipped": skipped, "night": tag, "block": name,
+             "closed_loop": False, "protocol": protocol}, indent=1))
+        night["steps"].append({"name": name, "kind": "collect", "run": run, "session": str(sdir), "poses": len(configs),
+                               "minutes": protocols.minutes(len(configs), len(SPARSE_ANGLES))})
         night["sessions"].append(str(sdir))
         if name == "N00-baseline":
-            night["steps"].append({"name": "mount", "kind": "mount", "run": run, "from": str(sdir), "minutes": 3})
-    night["steps"].append({"name": "ranges", "kind": "ranges", "run": run, "minutes": 5,
-                           "from": [str(STUDY / "sessions" / f"{tag}-N07-short")]})
-    night["steps"].append({"name": "accuracy", "kind": "accuracy", "run": run, "minutes": 3,
-                           "from": str(STUDY / "sessions" / f"{tag}-N08-V")})
+            night["steps"].append({"name": "mount", "kind": "mount", "run": run, "from": str(sdir), "minutes": 2})
+    night["steps"].append({"name": "ranges", "kind": "ranges", "run": run, "minutes": 2,
+                           "from": [str(STUDY / "sessions" / f"{tag}-{protocols.TRAINING_BLOCK}")]})
+    night["steps"].append({"name": "accuracy", "kind": "accuracy", "run": run, "minutes": 1,
+                           "from": str(STUDY / "sessions" / f"{tag}-{protocols.HELDOUT_BLOCK}")})
     (STUDY / "night").mkdir(parents=True, exist_ok=True)
     (STUDY / "night" / f"{tag}.json").write_text(json.dumps(night, indent=1))
     return night
@@ -59,9 +83,11 @@ if __name__ == "__main__":
     p.add_argument("--run", required=True)
     p.add_argument("--bench", type=Path, required=True)
     p.add_argument("--hand", required=True, help="the hand's id (orca_core's hand store)")
+    p.add_argument("--in-force", type=Path, required=True, help="the run's config: the ranges in force")
+    p.add_argument("--protocol", default=protocols.DEFAULT, choices=sorted(protocols.DESIGNS))
     p.add_argument("--motors", default="feetech")
     p.add_argument("--track-ma", type=float, default=500.0)
     a = p.parse_args()
-    n = main(a.tag, a.run, a.bench.expanduser(), a.motors, a.track_ma, a.hand)
+    n = main(a.tag, a.run, a.bench.expanduser(), a.motors, a.track_ma, a.hand, a.in_force.expanduser(), a.protocol)
     for s in n["steps"]:
         print(f"{s['name']:14s} {s.get('poses', ''):>4} poses {s['minutes']:4d} min")

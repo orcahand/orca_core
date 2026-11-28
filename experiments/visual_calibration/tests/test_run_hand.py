@@ -93,7 +93,7 @@ def test_a_console_follows_the_run_from_its_files():
             (d / f).write_bytes(b"jpg")
     p = run_hand.progress(run)
     assert [(s["name"], s["state"]) for s in p["steps"]] == [("preflight", "done"), ("N07-short", "running"), ("N08-V", "todo")]
-    assert (p["steps"][1]["taken"], p["steps"][1]["poses"], p["steps"][1]["label"]) == (2, 4, "short block")
+    assert (p["steps"][1]["taken"], p["steps"][1]["poses"], p["steps"][1]["label"]) == (2, 4, "training poses")
     assert p["eta_s"] == 4 * 60 // 2 + 2 * 60 and p["state"] == "running"
     assert p["photos"]["b"] == "sessions/t-N07-short/configs/p0/v000_b.jpg" and p["photos"]["a"].startswith("sessions/t-N07-short")
     assert (p["recorded"], p["cut_short"], p["workers"]) == (False, None, [])
@@ -237,10 +237,14 @@ QUALITY = [{"angle": 10.0, "mask_only": 0.16, "model_only": 0.05, "finger_missed
 def test_the_mask_check_comes_from_the_rig_config(tmp_path):
     from hand_study import estimate
     from visual_calibration.rig_config import RigConfigError
-    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}     # today's behaviour
-    assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "share": 0.16,
+    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20},
+                                           "min_views_per_camera": 2, "mask_only": "abort", "plate_speed_deg_s": 30.0,
+                                           "plate_settle_s": 0.0, "hand_speed_deg_s": 45.0}
+    assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "angle": 10.0, "share": 0.16,
                                           "text": "10°: 16% of the mask not hand (rods, cables, shadow?)"}]
     assert estimate.suspect(QUALITY, 0.2) == []
+    on_b = [{**q, "camera": "b"} for q in QUALITY]          # camera B (the hand's cables in view): its own 0.20
+    assert estimate.suspect(on_b) == [] and estimate.suspect(on_b, {"*": 0.15}) != []
     import shutil
     from visual_calibration.rig_config import get_rig_path
     path = tmp_path / "rig"
@@ -290,7 +294,7 @@ def test_the_mount_check_goes_by_the_suspect_kinds_not_their_wording(monkeypatch
     from hand_study import analysis, estimate, night
     from visual_calibration import rig_config
     monkeypatch.setattr(rig_config.RigConfig, "hand_study", property(lambda self: {"mask_only_max": 0.15, "mask_only": "warn"}))
-    quality = [{**QUALITY[0], "angle": 10.0, "camera": "b"}, {**QUALITY[1], "finger_missed": 0.4}]
+    quality = [{**QUALITY[0], "angle": 10.0, "camera": "b", "mask_only": 0.26}, {**QUALITY[1], "finger_missed": 0.4}]
     sus = estimate.suspect(quality)
     assert [w["kind"] for w in sus] == ["mask_only", "finger_missed"] and sus[0]["view"] == "10° (camera b)"
     reworded = [{**sus[0], "text": "10° (camera b): mostly not hand"}, sus[1]]   # any wording: the kind decides
@@ -465,3 +469,31 @@ def test_a_hot_plate_motor_is_waited_for_not_a_failed_run(monkeypatch):
     monkeypatch.setattr(hw.time, "time", lambda: clock.__setitem__(0, clock[0] + 60.0) or clock[0])
     with pytest.raises(hw.Abort, match="still at 40.0 °C after 10 min"):
         plate.move(20.0, log=said.append)
+
+
+def test_the_console_s_time_left_follows_the_block_s_own_pace(tmp_path):
+    metas = []
+    for k in range(6):
+        d = tmp_path / f"c{k}"
+        d.mkdir()
+        (d / "meta.json").write_text(json.dumps({"t0": 1000.0 + 20.0 * k}))
+        metas.append(d / "meta.json")
+    assert run_hand.pace(metas) == pytest.approx(20.0)
+    assert run_hand.pace(metas[:4]) is None
+
+
+def test_the_time_left_is_not_stretched_by_a_cooling_pause():
+    """progress() of a running block: a 600 s cooling pause in 12 poses leaves the pace at 22 s a pose."""
+    run = paths.new_run(RigConfig.load(), "ser-0003", protocol="night_quick")
+    block = run / "sessions" / "t-N08-V"
+    (run / "night").mkdir()
+    (run / "night" / "t.json").write_text(json.dumps({"tag": "t", "steps": [
+        {"name": "N08-V", "kind": "collect", "session": str(block), "poses": 26, "minutes": 60}]}))
+    (run / "night" / "t.state.json").write_text(json.dumps({"state": "running", "step": "N08-V", "done": {}}))
+    t = 1000.0
+    for k in range(12):
+        (block / "configs" / f"p{k:02d}").mkdir(parents=True)
+        (block / "configs" / f"p{k:02d}" / "meta.json").write_text(json.dumps({"t0": t}))
+        t += 22.0 + (600.0 if k == 5 else 0.0)
+    p = run_hand.progress(run)
+    assert p["steps"][0]["taken"] == 12 and p["eta_s"] == round(22.0 * (26 - 12))
