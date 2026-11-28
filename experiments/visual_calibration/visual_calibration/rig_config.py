@@ -43,7 +43,8 @@ DEFAULT_RECALIBRATE_DAYS = 3.5  # twice a week, unless config.yaml says otherwis
 LOCAL_FILE = rig_home.RIG_FILE  # <rig folder>/rig.yaml: its keys are laid over config.yaml ...
 RIG_FILE_KEYS = rig_home.RIG_FILE_KEYS   # ... but these, rig_home's record of the board
 LOCAL_NEW_KEYS = (("cameras", "*", "uvc", "device", "location"),)   # set by a rig, left out of config.yaml
-HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only": "abort"}   # config.yaml `hand_study`
+HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20}, "min_views_per_camera": 2,
+                       "mask_only": "abort"}   # config.yaml `hand_study`
 MASK_ONLY_MODES = ("abort", "warn")
 RIG_LOCAL_UVC = ("absolute_focus", "absolute_exposure_time")   # tuned by the full rig calibration, kept in rig.yaml
 _warned_left: set = set()
@@ -316,8 +317,10 @@ class RigConfig:
     @property
     def hand_study(self) -> dict:
         """The hand run's settings (config.yaml `hand_study`, HAND_STUDY_DEFAULTS): mask_only_max, the
-        share of a view's mask the fitted hand does not explain above which the view is flagged;
-        mask_only, what a flagged view of the baseline pose does: "abort" the run, or "warn"."""
+        share of a view's mask the fitted hand does not explain above which the view is flagged (and
+        left out of the pose's solve), mask_only_max_camera the cameras with their own; a pose is kept
+        while each camera keeps min_views_per_camera good views; mask_only, what a baseline pose still
+        flagged does: "abort" the run, or "warn"."""
         return {**HAND_STUDY_DEFAULTS, **(self.raw.get("hand_study") or {})}
 
     @property
@@ -412,11 +415,18 @@ class RigConfig:
             bounds, sigmas = _as_list(entry.get("bound")), _as_list(entry.get("sigma"))
             if not bounds or len(bounds) != len(sigmas) or min(bounds + sigmas) <= 0:
                 raise RigConfigError(f"{where}: bound and sigma must be positive, one per direction")
-        hs = self.hand_study
+        hs = {**HAND_STUDY_DEFAULTS, **self.hand_study}
         if hs["mask_only"] not in MASK_ONLY_MODES:
             raise RigConfigError(f"hand_study.mask_only {hs['mask_only']!r}: one of {', '.join(MASK_ONLY_MODES)}")
-        if not isinstance(hs["mask_only_max"], (int, float)) or not 0 < hs["mask_only_max"] <= 1:
+        share = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1
+        if not share(hs["mask_only_max"]):
             raise RigConfigError(f"hand_study.mask_only_max {hs['mask_only_max']!r}: a share in (0, 1]")
+        per = hs["mask_only_max_camera"]
+        if not isinstance(per, dict) or any(not share(v) for v in per.values()):
+            raise RigConfigError(f"hand_study.mask_only_max_camera {per!r}: a share in (0, 1] per camera")
+        if not isinstance(hs["min_views_per_camera"], int) or isinstance(hs["min_views_per_camera"], bool) \
+                or hs["min_views_per_camera"] < 1:
+            raise RigConfigError(f"hand_study.min_views_per_camera {hs['min_views_per_camera']!r}: a whole number >= 1")
         if DEFAULT_CAMERA not in self.cameras:
             raise RigConfigError(f"cameras: camera {DEFAULT_CAMERA!r} is missing (it holds the gauge)")
         for name, cam in self.cameras.items():

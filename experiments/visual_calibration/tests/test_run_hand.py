@@ -237,10 +237,13 @@ QUALITY = [{"angle": 10.0, "mask_only": 0.16, "model_only": 0.05, "finger_missed
 def test_the_mask_check_comes_from_the_rig_config(tmp_path):
     from hand_study import estimate
     from visual_calibration.rig_config import RigConfigError
-    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only": "abort"}     # today's behaviour
-    assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "share": 0.16,
+    assert RigConfig.load().hand_study == {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20},
+                                           "min_views_per_camera": 2, "mask_only": "abort"}
+    assert estimate.suspect(QUALITY) == [{"kind": "mask_only", "view": "10°", "angle": 10.0, "share": 0.16,
                                           "text": "10°: 16% of the mask not hand (rods, cables, shadow?)"}]
     assert estimate.suspect(QUALITY, 0.2) == []
+    on_b = [{**q, "camera": "b"} for q in QUALITY]          # camera B (the hand's cables in view): its own 0.20
+    assert estimate.suspect(on_b) == [] and estimate.suspect(on_b, {"*": 0.15}) != []
     import shutil
     from visual_calibration.rig_config import get_rig_path
     path = tmp_path / "rig"
@@ -290,7 +293,7 @@ def test_the_mount_check_goes_by_the_suspect_kinds_not_their_wording(monkeypatch
     from hand_study import analysis, estimate, night
     from visual_calibration import rig_config
     monkeypatch.setattr(rig_config.RigConfig, "hand_study", property(lambda self: {"mask_only_max": 0.15, "mask_only": "warn"}))
-    quality = [{**QUALITY[0], "angle": 10.0, "camera": "b"}, {**QUALITY[1], "finger_missed": 0.4}]
+    quality = [{**QUALITY[0], "angle": 10.0, "camera": "b", "mask_only": 0.26}, {**QUALITY[1], "finger_missed": 0.4}]
     sus = estimate.suspect(quality)
     assert [w["kind"] for w in sus] == ["mask_only", "finger_missed"] and sus[0]["view"] == "10° (camera b)"
     reworded = [{**sus[0], "text": "10° (camera b): mostly not hand"}, sus[1]]   # any wording: the kind decides
