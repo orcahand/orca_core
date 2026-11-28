@@ -67,7 +67,10 @@ HEALTH_EVERY_S = 5.0           # temperature and hardware error read at most thi
 OVERSHOOT_DEG = 3.0            # a move down first goes this far below its target, then up to it
 DEAD_BAND_DEG = 0.3            # a target this little below a plate held up is no move down: >3 encoder
                                # counts (0.088° each; a held plate reads a count or two off its goal)
-MIN_UP_DEG = 1.0               # an up leg this long takes up the backlash from either side
+MIN_UP_DEG = 1.0               # a released plate's move up this long needs no low point (the backlash
+                               # taken up from either side)
+BACKLASH_DEG = 0.7             # measured (above); a low point counts as low enough once the plate is
+LOW_ENOUGH_DEG = BACKLASH_DEG + 0.1      # this far below the target (under load it may stop short of it)
 LOW_FLOOR_DEG = 0.5            # a low point never below this: not into the hard stop at a move's speed
 LOW_ARRIVE_DEG = 0.5           # the low point counts as reached this close (the motor may lag the ramp)
 LOW_WAIT_S = 2.0               # at most this long for it; then the last leg starts from where it is
@@ -494,21 +497,37 @@ class Turntable:
         up = angle >= self.angle() + (-DEAD_BAND_DEG if loaded else MIN_UP_DEG)
         low = None if up or not approach_up else self.low_point(angle)
         if low is not None:
-            below = self._motor_at(low)
-            self._ramp(self._motor(), below, speed, stop_on_stall=False)
-            self._reach(below)
-            self._check_abort()                    # a Stop / E-STOP in the first leg: no second one
-            if not self.torque:
-                raise TurntableError("the torque went off on the way down: stopped before the last leg")
-            at, need = self.angle(), angle - min(MIN_UP_DEG, (angle - low) / 2)
-            if not self._read_ok() or at > need:
-                raise TurntableError(f"the plate did not get below {angle:g}° on the way down (at {at:.1f}°, "
-                                     f"wanted {need:.1f}° or less): blocked?")
+            need = angle - min(LOW_ENOUGH_DEG, (angle - low) / 2)
+            at = self._dip(angle, low, speed)
+            deeper = max(LOW_FLOOR_DEG, angle - 2 * OVERSHOOT_DEG)
+            if at is None and deeper < low:        # stopped short (cable pull, droop): once more, deeper
+                at = self._dip(angle, deeper, speed)
+            if at is None:
+                at = self.angle()
+                raise TurntableError(f"the plate did not get below {angle:g}° on the way down (at {at:.2f}°, "
+                                     f"wanted {need:.2f}° or less): blocked?")
         self._ramp(self._motor(), self._motor_at(angle), speed, stop_on_stall=False)
         if not self.mock:
             self.client.wait_for_motion_complete(timeout=3.0)
             time.sleep(settle_s)
         self._arrived_up = up or low is not None
+
+    def _dip(self, angle: float, low: float, speed: float) -> float | None:
+        """Down to the low point; the plate angle there if it is LOW_ENOUGH_DEG below `angle` (or as
+        far as the floor allows), else None. How far short of the low point it stopped is said. A
+        stall on the way (the plate held up by more than stall_lag_deg) ends the dip there, held."""
+        below = self._motor_at(low)
+        if not self._ramp(self._motor(), below, speed, stop_on_stall=True):
+            self._reach(below)
+        self._check_abort()                        # a Stop / E-STOP on the way down: no up leg
+        if not self.torque:
+            raise TurntableError("the torque went off on the way down: stopped before the last leg")
+        at = self.angle()
+        if at - low > LOW_ARRIVE_DEG:
+            logger.warning("turntable: on the way to %g°, the plate stopped %.2f° short of its low point "
+                           "%g° (at %.2f°; cable pull or droop?)", angle, at - low, low, at)
+        ok = self._read_ok() and at <= angle - min(LOW_ENOUGH_DEG, (angle - low) / 2)
+        return at if ok else None
 
     def _motor_at(self, angle: float) -> float:
         return float(self.zero + np.radians(angle) * self.ratio)
@@ -526,8 +545,8 @@ class Turntable:
     def _reach(self, goal: float) -> None:
         """Wait (abort checked every tick) until the motor is within LOW_ARRIVE_DEG of its goal: the
         ramp's goal runs ahead, so the last leg turns up from below the target, not from the lag.
-        After LOW_WAIT_S it returns as it is (said in the log; _move then checks the plate is low
-        enough to turn up from)."""
+        After LOW_WAIT_S it returns as it is (_dip then says how far short, and checks the plate is
+        low enough to turn up from)."""
         tol = np.radians(LOW_ARRIVE_DEG * abs(self.ratio))
         deadline = time.monotonic() + LOW_WAIT_S
         while True:
@@ -536,9 +555,7 @@ class Turntable:
             if off <= tol and self._read_ok():
                 return
             if time.monotonic() >= deadline:
-                logger.warning("turntable: %.1f° short of the low point after %g s",
-                               np.degrees(off) / abs(self.ratio), LOW_WAIT_S)
-                return
+                return                             # _dip says how far short
             time.sleep(TICK_S)
 
     def calibrate(self, save: bool = True, abort: Callable[[], object] | None = None) -> dict:
