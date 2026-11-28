@@ -42,8 +42,9 @@ computer's or the board's.
   (`orca_core.hand_units`; the rig's archive of a hand uses `hand_units.stored_in_force`).
 - **The rig's own files moved out of the repo** into `~/.orca/rigs/<rig id>/`: `calibration.yaml`,
   `turntable_calibration.yaml`, photo sessions and hand runs (`runs/<hand id>/<YYYYMMDD-HHMMSS>/`). The rig
-  id is the rig board's rig ID, else its USB serial. A file still in `rigs/v1/camera-rig/` is read, with
-  a warning, until the rig has its own. See `visual_calibration/rig_home.py`.
+  id is the rig board's rig ID, else its USB serial; `python -m visual_calibration.rig_home adopt-id` gives
+  a rig filed under its USB serial its rig ID in place (recorded in its rig.yaml). A file still in
+  `rigs/v1/camera-rig/` is read, with a warning, until the rig has its own. See `visual_calibration/rig_home.py`.
 - **Two cameras required; the Python backend owns both** (`visual_calibration/rig_cameras.py`, served
   under `/api/visual-calibration/cameras`). The browser only previews. A preflight proves which camera
   is which: each one's exposure is cut through uvcc and exactly one stream must darken. With the tower on

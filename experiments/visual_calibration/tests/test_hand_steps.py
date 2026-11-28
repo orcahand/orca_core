@@ -171,6 +171,16 @@ def test_only_a_successful_run_s_ranges_may_go_onto_the_board():
     assert "is not on this computer" in run_hand.ranges_run("ser-0002", ranges_file(run))[1], "another hand's run"
 
 
+def test_ranges_measured_before_the_rig_took_its_rig_id_may_still_go_onto_the_board():
+    """The hand's joint_ranges.yaml (and its board's copy) name the rig by its folder, which stays."""
+    from visual_calibration import rig_home
+    run = measured()
+    doc, folder = ranges_file(run), paths.run_info(run)["rig"]
+    rig_home.adopt_id(folder, "rig-1")
+    assert run_hand.ranges_run(HAND, doc) == (run, None) and run_hand.latest_successful(HAND) == run
+    assert run_hand.latest_successful(HAND, rig_id="rig-1") == run == run_hand.latest_run(HAND, rig_id=folder)
+
+
 def test_the_check_is_12_of_the_fixed_held_out_poses_with_every_joint_exercised():
     from hand_study import protocols
     from hand_study.configs import JOINTS

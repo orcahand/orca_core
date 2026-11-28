@@ -78,12 +78,14 @@ def local_rig_mismatch(tracked: Mapping) -> str | None:
 def _home_of(tracked: dict, rig_id: str | None) -> str | None:
     """The rig's folder: `rig_id`'s; else the one rig this computer has a rig.yaml for, unless
     turntable.yaml pins another board (local_rig_mismatch); else the rig of the board turntable.yaml
-    pins. None: no id."""
+    pins. None: no id; RigConfigError when the rig folders contradict each other (rig_home.RigConflictError)."""
     try:
         if rig_id:
             return str(rig_home.rig_dir(rig_id))
         local = None if local_rig_mismatch(tracked) else rig_home.local_rig_id()
         return str(rig_home.rig_dir(local or rig_home.rig_id(pinned_board(tracked))))
+    except rig_home.RigConflictError as e:
+        raise RigConfigError(str(e)) from e
     except rig_home.RigIdError:
         return None
 
