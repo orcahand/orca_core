@@ -50,7 +50,8 @@ HAND_STUDY_DEFAULTS = {"mask_only_max": 0.15, "mask_only_max_camera": {"b": 0.20
 HAND_RUN_SPEED_MAX = {"plate_speed_deg_s": 45.0, "hand_speed_deg_s": 90.0}   # what a rig may set at most
 MASK_ONLY_MODES = ("abort", "warn")
 RIG_LOCAL_UVC = ("absolute_focus",)            # tuned by the full rig calibration, kept in rig.yaml
-RIG_FIXED_UVC = ("absolute_exposure_time",)     # config.yaml's only (28 Nov): a rig.yaml one (tuned before) is ignored
+RIG_FIXED_UVC = ("absolute_exposure_time", "auto_exposure_mode", "auto_exposure_priority")   # the exposure:
+                                                # config.yaml's only (28 Nov); in rig.yaml (tuned before) ignored
 _warned_fixed: set = set()
 _warned_left: set = set()
 
@@ -95,16 +96,24 @@ def _home_of(tracked: dict, rig_id: str | None) -> str | None:
 
 def without_fixed_uvc(local: dict, where: str) -> dict:
     """`local` (rig.yaml's values) without the camera controls only config.yaml sets (RIG_FIXED_UVC,
-    in cameras.<c>.uvc or the old camera.uvc), each one left out said once a file."""
+    in cameras.<c>.uvc or the old camera.uvc), each one left out said once a file; a block left
+    empty by it goes too."""
     out, dropped = copy.deepcopy(local), []
     cams = out.get("cameras")
-    blocks = [(f"cameras.{c}", b) for c, b in cams.items()] if isinstance(cams, dict) else []
-    blocks += [("camera", out["camera"])] if isinstance(out.get("camera"), dict) else []
-    for name, block in blocks:
+    blocks = [(f"cameras.{c}", cams, c) for c in cams] if isinstance(cams, dict) else []
+    blocks += [("camera", out, "camera")] if isinstance(out.get("camera"), dict) else []
+    for name, parent, key in blocks:
+        block = parent[key]
         uvc = block.get("uvc") if isinstance(block, dict) else None
-        for k in RIG_FIXED_UVC:
-            if isinstance(uvc, dict) and k in uvc:
-                dropped.append(f"{name}.uvc.{k}: {uvc.pop(k)}")
+        if not isinstance(uvc, dict) or not set(uvc) & set(RIG_FIXED_UVC):
+            continue
+        dropped += [f"{name}.uvc.{k}: {uvc.pop(k)}" for k in RIG_FIXED_UVC if k in uvc]
+        if not uvc:
+            del block["uvc"]
+        if not block:
+            del parent[key]
+    if isinstance(cams, dict) and not cams and dropped:
+        del out["cameras"]
     if dropped and where not in _warned_fixed:
         _warned_fixed.add(where)
         logger.warning("%s: %s ignored: the exposure is the rig design's (config.yaml), never a rig's own",
@@ -126,8 +135,10 @@ def save_rig_local_uvc(rig: "RigConfig", values: Mapping[str, Mapping]) -> str:
 
 
 def _staged(raw: dict, uvc: Mapping[str, Mapping] | None) -> dict:
-    """`uvc` {camera: {control: value}} as a layer over the merged config (the old `camera:` block is "a")."""
-    if not uvc:
+    """`uvc` {camera: {control: value}} but the exposure (RIG_FIXED_UVC) as a layer over the merged
+    config (the old `camera:` block is "a")."""
+    uvc = {c: {k: x for k, x in (v or {}).items() if k not in RIG_FIXED_UVC} for c, v in (uvc or {}).items()}
+    if not any(uvc.values()):
         return {}
     if raw.get("cameras"):
         return {"cameras": {c: {"uvc": dict(v)} for c, v in uvc.items() if c in raw["cameras"] and v}}
@@ -377,7 +388,7 @@ class RigConfig:
         `rig_id`, else of the board turntable.yaml pins. A rig loaded from a folder of its own
         (`path`: a copy for a test, or of a past calibration) keeps its files there. `uvc` {camera:
         {control: value}} goes over config.yaml and rig.yaml for this load only (the full
-        calibration's tuned values before they are saved)."""
+        calibration's tuned focus before it is saved; an exposure there is ignored, RIG_FIXED_UVC)."""
         # An explicit path is a self-contained rig folder: its calibration files (and rig.yaml) are
         # read and written there, never in ORCA_HOME (tests' copies, estimate.rig_at's past calibrations).
         loaded = {"name": name, "version": version, "path": path, "rig_id": rig_id, "uvc": uvc}

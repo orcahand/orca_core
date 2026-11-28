@@ -202,20 +202,22 @@ def frame_stats(gray: np.ndarray, detections, obj, letters: Mapping | None = Non
     return {"tiles": tiles, "brightness": float(px.mean()), "clipped": float((px >= CLIP_LEVEL).mean())}
 
 
-def compare(stats: Mapping, ref: Mapping, tolerance: float = 0.25, max_clipped: float = 0.01) -> list[str]:
+def compare(stats: Mapping, ref: Mapping, tolerance: float = 0.25, max_clipped: float = 0.01,
+            same_exposure: bool = True) -> list[str]:
     """What is off against the reference frame (same stop): tiles missing, sharpness, scale
-    (focus breathing), brightness, clipping."""
+    (focus breathing), brightness, clipping. A reference taken at another exposure
+    (`same_exposure` False): neither brightness nor sharpness (it goes with the contrast)."""
     problems = []
     if stats["clipped"] > max_clipped:
         problems.append(f"{100 * stats['clipped']:.1f}% of the tile pixels clipped (max {100 * max_clipped:g}%)")
-    if abs(stats["brightness"] / ref["brightness"] - 1) > tolerance:
+    if same_exposure and abs(stats["brightness"] / ref["brightness"] - 1) > tolerance:
         problems.append(f"brightness {stats['brightness']:.0f}, reference {ref['brightness']:.0f}")
     for k, r in ref["tiles"].items():
         s = stats["tiles"].get(k)
         if s is None:
             problems.append(f"tile {k} not found")
             continue
-        if s["sharpness"] < (1 - tolerance) * r["sharpness"]:
+        if same_exposure and s["sharpness"] < (1 - tolerance) * r["sharpness"]:
             problems.append(f"tile {k} sharpness {s['sharpness']:.0f}, reference {r['sharpness']:.0f}")
         if abs(s["scale"] / r["scale"] - 1) > 0.01:
             problems.append(f"tile {k} scale {s['scale']:.2f} px, reference {r['scale']:.2f} (focus moved?)")

@@ -293,7 +293,13 @@ def test_an_exposure_a_tuning_left_in_rig_yaml_no_longer_wins(orca_home, caplog)
     save_rig_local_uvc(rig, {"a": {"absolute_focus": 40}})
     doc = yaml.safe_load(path.read_text())
     assert doc["cameras"]["a"]["uvc"] == {"absolute_focus": 40} and doc["usb_serial"] == "0123456789ABCDEF"
-    assert "absolute_exposure_time" not in doc["cameras"]["b"].get("uvc", {}), "dropped from the file at the save"
+    assert "b" not in doc["cameras"], "dropped from the file at the save, the block it leaves empty too"
+    staged = RigConfig.load(rig_id="rig-6", uvc={"a": {"absolute_focus": 41, "absolute_exposure_time": 100}})
+    assert (staged.cameras["a"]["uvc"]["absolute_focus"], staged.cameras["a"]["uvc"]["absolute_exposure_time"]) == (41, 300)
+    assert staged.raw["camera"]["uvc"]["absolute_exposure_time"] == 300, "nor in the old camera: block"
+    doc["cameras"]["a"]["uvc"]["auto_exposure_mode"] = 8                     # auto exposure: not a rig's either
+    path.write_text(yaml.safe_dump(doc))
+    assert RigConfig.load(rig_id="rig-6").cameras["a"]["uvc"]["auto_exposure_mode"] == 1
 
 
 BOARD = "0123456789ABCDEF0123456789ABCDEF"

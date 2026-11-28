@@ -36,8 +36,8 @@ cameras:
     nominal_pose: null
     # The camera's UVC controls (uvcc names and units: exposure in 100 µs; auto_exposure_mode
     # 1 = manual). A sweep sets and reads them back before the motor moves (visual_calibration/uvc.py).
-    # Tuned 2026-11-07 on the rig: 10 ms, gain 0 (20 ms clips the lit tile margins); 30 ms since
-    # 26 Nov for the hand photos (10 ms left their whites ~150/255), the tower's tiles aside;
+    # Tuned 2026-11-07 on the rig: 10 ms, gain 0 (20 ms clipped the lit tile margins then); 30 ms
+    # since 26 Nov, for every photo: the hand's at 10 ms had their whites at ~150/255;
     # focus 60 balances the bottom row (A, D) with the upper tiles; the lens has some
     # hysteresis, the corners do not care within 55..70. In-camera sharpening hardly matters.
     uvc:
