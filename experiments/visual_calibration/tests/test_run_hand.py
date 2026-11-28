@@ -341,6 +341,7 @@ def test_a_hand_run_holds_the_plate_through_each_photo(monkeypatch):
     assert plate.move(40.0)["torque"] and console.angle == 40.0
     assert [m["angle"] for m in console.moves()] == [13.333, 26.667, 40.0]
     assert all(m["hold"] is True for m in console.moves())
+    assert [m.get("approach_up", True) for m in console.moves()] == [False, False, True]   # the last ends up
     console.calls.clear()
     console.miss = 3.0                                                  # a missed stop: torque off, smaller steps
     assert plate.move(50.0, log=lambda *a: None)["torque"]

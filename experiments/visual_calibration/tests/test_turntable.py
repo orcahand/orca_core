@@ -366,3 +366,148 @@ def test_a_failed_position_read_is_never_taken_for_the_hard_stop(monkeypatch):
     with pytest.raises(TurntableError, match="could not be read at the stop"):
         t.home()
     assert abs(t.zero - zero) < np.radians(0.5) and not t.torque
+
+
+def _goals(t, monkeypatch):
+    """Every goal the move writes, in plate degrees."""
+    seen, write = [], t.client.write_desired_pos
+    monkeypatch.setattr(t.client, "write_desired_pos", lambda ids, pos: (
+        seen.append(float(np.degrees(pos[0] - t.zero) / t.ratio)), write(ids, pos))[1])
+    return seen
+
+
+def _down_then_up(goals, low, to):
+    i = goals.index(min(goals))
+    return (min(goals) == pytest.approx(low, abs=0.01) and goals[-1] == pytest.approx(to)
+            and all(a > b for a, b in zip(goals[:i], goals[1:i + 1]))              # down to the low point
+            and all(a < b for a, b in zip(goals[i:], goals[i + 1:])))              # then only up
+
+
+def test_a_move_down_ends_turning_up(monkeypatch):
+    """The gears' backlash: a plate that arrived turning down sat 0.6-0.7° further than one that
+    arrived turning up, at the same motor angle. A move down goes OVERSHOOT_DEG below, then up."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    t.move(135.0, hold=True)
+    goals = _goals(t, monkeypatch)
+    s = t.move(90.0, hold=True)
+    assert _down_then_up(goals, 90.0 - tt.OVERSHOOT_DEG, 90.0) and abs(s.angle - 90.0) < 0.1
+    assert s.torque and t.torque                                               # the photo's hold still holds
+    goals.clear()
+    t.move(120.0)                                                              # a move up: one leg
+    assert goals and all(a < b for a, b in zip(goals, goals[1:])) and goals[0] > 90.0
+    assert not t.torque                                                        # hold_after_move: false
+
+
+def test_a_held_plate_does_not_jiggle_a_released_one_does(monkeypatch):
+    """Held since it arrived turning up, a move to where the plate is (the reading a count or two off
+    its goal: 0.088° each) or just above needs no low point. Released (the torque off: the hand's
+    cables or a hand may have turned it), homed or after a move that ended down, any target short
+    of MIN_UP_DEG above it goes by the low point."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    t.move(120.0, hold=True)
+    goals = _goals(t, monkeypatch)
+    count = 2 * np.pi / 4096
+    t.client._pos[t.motor_id] += 2 * count                                     # reads two counts high
+    t.move(120.0, hold=True)
+    t.move(120.0 - tt.DEAD_BAND_DEG / 2, hold=True)
+    t.move(120.2, hold=True)
+    assert goals and min(goals) > 120.0 - tt.DEAD_BAND_DEG
+    t.release()
+    goals.clear()
+    t.move(120.2, hold=True)                                                   # released: up by too little
+    assert _down_then_up(goals, 120.2 - tt.OVERSHOOT_DEG, 120.2)
+    t.release()
+    goals.clear()
+    t.move(120.2 + tt.MIN_UP_DEG + 0.1, hold=True)                             # released, up by enough: one leg
+    assert all(a < b for a, b in zip(goals, goals[1:]))
+    goals.clear()
+    t.move(100.0, hold=True, approach_up=False)                                # a step on the way: down, one leg
+    assert all(a > b for a, b in zip(goals, goals[1:])) and not t._arrived_up
+    goals.clear()
+    t.move(100.0, hold=True)                                                   # it ended down: the low point
+    assert _down_then_up(goals, 100.0 - tt.OVERSHOOT_DEG, 100.0) and t._arrived_up
+    t.home(hold=True)
+    assert not t._arrived_up
+
+
+def test_near_the_hard_stop_the_low_point_stays_off_it(monkeypatch):
+    """Never below LOW_FLOOR_DEG (not into the hard stop at the move's speed): a target under
+    OVERSHOOT_DEG + the floor turns up only from the floor; 0° is reached turning down (as homing
+    found it)."""
+    floor = tt.LOW_FLOOR_DEG
+    assert Turntable.low_point(90.0) == 90.0 - tt.OVERSHOOT_DEG
+    assert Turntable.low_point(1.0) == floor
+    assert Turntable.low_point(0.0) is None and Turntable.low_point(floor + tt.DEAD_BAND_DEG - 1e-9) is None
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    t.move(60.0)
+    goals = _goals(t, monkeypatch)
+    t.move(1.5)
+    assert _down_then_up(goals, floor, 1.5) and abs(t.angle() - 1.5) < 0.1
+    goals.clear()
+    t.move(0.0)
+    assert all(a > b for a, b in zip(goals, goals[1:])) and abs(t.angle()) < 0.1
+
+
+def test_a_stop_in_the_first_leg_sends_no_second_one(monkeypatch):
+    """E-STOP / Stop (the abort) while the plate turns down, or at the low point: the move ends there,
+    torque off, nothing ever turns it up toward the target."""
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    for stop_at in (100.0, 90.0 - tt.OVERSHOOT_DEG + 0.01):                    # mid leg; at the low point
+        t.move(135.0)
+        goals = _goals(t, monkeypatch)
+        with pytest.raises(TurntableError, match="stopped"):
+            t.move(90.0, hold=True, abort=lambda: t.angle(cached=True) < stop_at)
+        assert goals and all(a > b for a, b in zip(goals, goals[1:])) and not t.torque and not t.lock.locked()
+        monkeypatch.undo()
+    t.move(135.0)
+    goals = _goals(t, monkeypatch)
+    monkeypatch.setattr(t, "_reach", lambda goal: t.release())                 # E-STOP's own release
+    with pytest.raises(TurntableError, match="torque went off on the way down"):
+        t.move(90.0, hold=True)
+    assert all(a > b for a, b in zip(goals, goals[1:])) and not t.torque
+
+
+def test_the_low_point_waits_for_a_lagging_motor(monkeypatch):
+    """The ramp's goal runs ahead of the motor (up to stall_lag_deg, more than OVERSHOOT_DEG): the
+    last leg starts once the motor is at the low point, not from the lag."""
+    monkeypatch.setattr(tt, "TICK_S", 0.001)
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    t.move(135.0)
+    motor, lag, reaching = t._motor, [6], []
+
+    def lagging():                                                              # behind for a few reads
+        m = motor()
+        if reaching and lag[0]:
+            lag[0] -= 1
+            return m + np.radians(2.0)
+        return m
+    reach = t._reach
+    monkeypatch.setattr(t, "_reach", lambda goal: (reaching.append(1), reach(goal), reaching.clear()))
+    monkeypatch.setattr(t, "_motor", lagging)
+    t.move(90.0)
+    assert lag[0] == 0 and abs(t.angle() - 90.0) < 0.1
+
+
+def test_a_plate_that_never_gets_below_its_target_is_an_error(monkeypatch):
+    """Stuck under stall_lag_deg (3.5°, more than OVERSHOOT_DEG) above the low point, the ramp sees no
+    stall; turning up from there would end turning down, or by less than the backlash. An error:
+    torque off, nothing turned up."""
+    monkeypatch.setattr(tt, "LOW_WAIT_S", 0.05)
+    monkeypatch.setattr(tt, "TICK_S", 0.001)
+    t = Turntable.open(cfg(), mock=True)
+    t.home()
+    t.move(135.0)
+    for stuck in (90.2, 89.5):                                                 # above it; under it by < MIN_UP
+        t.client._min_pos = t.zero + np.radians(stuck)
+        goals = _goals(t, monkeypatch)
+        with pytest.raises(TurntableError, match="did not get below 90°"):
+            t.move(90.0, hold=True)
+        assert all(a > b for a, b in zip(goals, goals[1:])) and not t.torque and abs(t.angle() - stuck) < 0.01
+        monkeypatch.undo()
+        monkeypatch.setattr(tt, "LOW_WAIT_S", 0.05)
+        monkeypatch.setattr(tt, "TICK_S", 0.001)
