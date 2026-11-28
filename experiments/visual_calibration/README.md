@@ -14,6 +14,17 @@ fix; `doctor.run()` is what orca-ui serves), `python -m visual_calibration.sweep
 (the cameras' USB identity into config.yaml), `rig-console.sh` (orca-ui with the rig's paths).
 Steps: `HANDOVER.md`.
 
+**Installed (a release):** orca_core's wheel ships `visual_calibration` and `hand_study` as
+top-level packages beside `orca_core`, with `rigs/` inside `visual_calibration` and the hand model
+(orcahand_description's v2 URDFs and visual meshes, pinned to the commit in
+`visual_calibration/hand_description/SOURCE.yaml`; refresh it with `tools/sync_hand_description.py`).
+orca-ui then finds all of it with no environment variables (`uv run --extra rig orca-ui`, or
+`orca-ui[rig]` installed); `ORCA_VISUAL_CALIBRATION`, `ORCAHAND_DESCRIPTION` and `ORCA_FIRMWARE_REPO`
+stay overrides for a checkout. A checkout's own `uv sync` (orca_core editable) puts this folder on
+sys.path the same way. Still outside the wheel: Node.js for the camera controls (uvcc via npx), the
+BiRefNet weights (~450 MB, Hugging Face, fetched once: the doctor's fix, else at a hand run's start)
+and, for "Write to board" only, an orca_firmware checkout.
+
 Goal: measure the hand's 17 joint angles from photos, then correct the motors
 until the hand matches a target pose.
 
