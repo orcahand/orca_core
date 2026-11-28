@@ -78,6 +78,9 @@ only-include = [
     "experiments/visual_calibration/hand_study",
     "experiments/visual_calibration/rigs",
 ]
+# One rig's own motor calibration (rig v1's board, tracked for the checkout) is no rig's default:
+# an installed rig has none until its own run (rig_config.RigConfig._in_force).
+exclude = ["experiments/visual_calibration/rigs/**/turntable_calibration*.yaml"]
 
 [tool.hatch.build.targets.wheel.sources]
 "experiments/visual_calibration/hand_study" = "hand_study"
