@@ -581,11 +581,13 @@ class Night:
             raise Abort(f"the measurement is not accepted: {res['why']}")
 
     def check(self, step: dict) -> None:
-        """The short check after a measurement (night_check): the accuracy on its few poses with the
+        """The check after a measurement (night_check): the accuracy per joint on its poses with the
         ranges in force now (quick.in_force), as proposed/check.json beside the measured run's own. A
         pose not solved well is taken again (same target, new photos; the old ones kept in retakes/),
-        at most night_check.CHECK_RETAKES times; one still not solved well then ends the night: the
-        check needs every pose (`attempts`: how often each was taken)."""
+        at most night_check.CHECK_RETAKES times (`attempts`: how often each was taken). A joint over its
+        limit is checked again: every check pose photographed once more (night_check.RECHECKS) and the
+        joint scored on the new photos; it fails only when it is over its limit there too (`recheck`).
+        Too few poses solved well, or a joint failed: the night ends (Abort)."""
         from hand_study import hardstops, night_check, quick
         val = Path(step["from"])
         of = Path(step["of"]) if step.get("of") else None
@@ -603,19 +605,40 @@ class Night:
             self.retake(val, res["unsolved"], retake + 1)
             for p in res["unsolved"]:
                 attempts[p] = attempts.get(p, 1) + 1
+        if res.get("failed") and getattr(night_check, "RECHECKS", 0):
+            first = res
+            self.log(f"check: over their limit {', '.join(self._joint_line(first['joints'], j) for j in first['failed'])}; "
+                     "every check pose photographed again")
+            self.retake(val, [p.parent.name for p in sorted(val.glob("configs/*/meta.json"))], "recheck")
+            self.wait_for_solves([val], "check")
+            again = quick.in_force(val, step["run"], night_check.CHECK_MIN_SOLVED, measured or None)
+            joints = dict(first["joints"])
+            for j in first["failed"]:
+                joints[j] = {**again["joints"][j], "first": first["joints"][j]}
+            failed = [j for j in first["failed"] if joints[j]["state"] != "pass"]
+            res = {**first, "joints": joints, "failed": failed, "ok": first["n"] >= first["min_solved"] and not failed,
+                   "recheck": {"joints": first["failed"], "n": again["n"], "poses": again["poses"],
+                               "accuracy": again["accuracy"], "passed": [j for j in first["failed"] if j not in failed]}}
         res["attempts"] = attempts
         res["of"] = str(of) if of else None
         hardstops.OUT.mkdir(parents=True, exist_ok=True)
         paths.write_json(hardstops.OUT / "check.json", res)
         a, m = res["accuracy"]["all"] or {}, (res["measured_after"] or {}).get("all") or {}
         self.log(f"check on {res['n']} of {res['poses']} poses solved well: rms {a.get('rms')} deg, max {a.get('max')} "
-                 f"deg (the measurement's check after: rms {m.get('rms')}, max {m.get('max')})"
+                 f"deg (the measurement's held-out: rms {m.get('rms')}, max {m.get('max')})"
+                 + (f"; failed: {', '.join(self._joint_line(res['joints'], j) for j in res['failed'])}" if res.get("failed") else "")
+                 + (f"; not measured: {', '.join(res['not_measured'])}" if res.get("not_measured") else "")
                  + (f"; in force otherwise than measured: {', '.join(res['differs'])}" if res["differs"] else ""))
         if not res["ok"]:
             from hand_study.run_hand import check_failed
             raise Abort(check_failed(res))
 
-    def retake(self, session: Path, poses: list[str], n: int) -> None:
+    @staticmethod
+    def _joint_line(joints: dict, j: str) -> str:
+        d = joints[j]
+        return f"{j} {d.get('rms')}° (limit {d.get('limit')}°)"
+
+    def retake(self, session: Path, poses: list[str], n) -> None:
         """Photograph `poses` of `session` again, at the same targets: their earlier photos and solve
         go to retakes/<pose>-<n>, so the collection takes them as not taken yet."""
         kept = session / "retakes"

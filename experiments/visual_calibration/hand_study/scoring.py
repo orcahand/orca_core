@@ -1,7 +1,8 @@
 """How a hand run is scored on the fixed held-out poses (protocols.heldout) and what it accepts:
 the accuracy report (RMS, median, max with n poses and n values, and a 95 % range by resampling the
-poses), which ranges are written (the fit's, unless it is clearly worse than the board's, per joint
-and overall), and whether the measurement is accepted.
+poses), which ranges are written (the fit's, unless it is clearly worse than the board's, overall
+and per joint), whether the measurement is accepted, and the per-joint rule of the check after a
+write.
 
 Errors are photo angle minus predicted angle (deg) on poses solved well; a joint whose two half-view
 solves disagree more than hardstops.SPLIT_MAX_DEG is left out of its pose. The bootstrap resamples
@@ -22,6 +23,21 @@ MIN_JOINT_VALUES = 6        # fewer values of a joint: no per-joint decision (th
 MIN_HELDOUT_POSES = 20      # fewer held-out poses scored: the measurement is not accepted
 WARN_RMS_DEG = 3.0          # held-out RMS of the ranges written above this: accepted, with a warning
 FAIL_RMS_DEG = 3.5          # above this: not accepted
+
+# The check after a write (12 poses): a joint passes when its RMS there is at most its held-out RMS in
+# the measurement plus this margin, the 99.9th percentile of how far the RMS of 12 held-out poses
+# drawn at random strays above that of all of them (20 000 draws per run), the largest over the six
+# ser-2161 runs with a held-out block (26-27 Nov: 192256, 230731, 005519, 150423, 162109, 182242;
+# scratchpad short-protocol/scripts/margins.py, rmse-plan-1/perjoint6.py's method). One joint of an
+# unchanged hand then fails a look with at most 0.1 % chance, any of the 17 with at most 1.7 % (the
+# union bound); a joint over its limit is checked again on new photos and fails only when over it
+# twice, which takes the photo noise's share of that further down.
+CHECK_MARGIN_DEG = {
+    "wrist": 0.32, "thumb_cmc": 0.84, "thumb_abd": 0.64, "thumb_mcp": 1.09, "thumb_dip": 1.47,
+    "index_abd": 1.01, "index_mcp": 1.53, "index_pip": 1.34, "middle_abd": 0.83, "middle_mcp": 1.32,
+    "middle_pip": 1.15, "ring_abd": 0.80, "ring_mcp": 1.69, "ring_pip": 2.02, "pinky_abd": 1.07,
+    "pinky_mcp": 2.01, "pinky_pip": 1.89}
+
 
 def errors(R: list[dict], predict) -> np.ndarray:
     """Poses x JOINTS errors (deg), NaN where the joint is left out (hardstops.accuracy's cells) or
@@ -140,3 +156,27 @@ def line(before: dict, chosen: dict) -> str:
     rng = chosen.get("range95") or [None, None]
     return (f"held-out RMS {r(before)} -> {r(chosen)} deg on {chosen['poses']} poses ({chosen['values']} values), "
             f"median {chosen.get('median')}, 95 % range {rng[0]}-{rng[1]}")
+
+
+# ---- the check after a write
+
+def check_joints(E: np.ndarray, reference: dict[str, float | None]) -> dict[str, dict]:
+    """Per joint of the check poses' errors `E` (the ranges in force): its RMS, n, the measurement's
+    held-out RMS of it (`reference`), its margin and limit, and its state: "pass", "fail" (over the
+    limit), "not measured" (fewer than MIN_JOINT_VALUES values: its half-view solves disagree, or its
+    poses were not solved; reported, never a fail) or "no reference" (the measurement has no held-out
+    RMS of it)."""
+    out = {}
+    for k, j in enumerate(JOINTS):
+        e = E[:, k][~np.isnan(E[:, k])]
+        d = {"n": int(e.size), "rms": round(float(np.sqrt(np.mean(e ** 2))), 2) if e.size else None,
+             "reference": reference.get(j), "margin": CHECK_MARGIN_DEG[j]}
+        if e.size < MIN_JOINT_VALUES:
+            d.update(state="not measured", why=f"{e.size} of its values could be measured (needs {MIN_JOINT_VALUES})")
+        elif d["reference"] is None:
+            d.update(state="no reference", why="the measurement has no held-out RMS of it")
+        else:
+            d["limit"] = round(float(d["reference"]) + d["margin"], 2)
+            d["state"] = "pass" if d["rms"] <= d["limit"] else "fail"
+        out[j] = d
+    return out

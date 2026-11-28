@@ -171,8 +171,17 @@ def test_only_a_successful_run_s_ranges_may_go_onto_the_board():
     assert "is not on this computer" in run_hand.ranges_run("ser-0002", ranges_file(run))[1], "another hand's run"
 
 
-def test_the_check_is_the_start_of_the_validation_set_and_needs_all_of_it_solved():
-    assert night_check.CHECK_POSES in range(5, 9) and night_check.CHECK_MIN_SOLVED == night_check.CHECK_POSES
+def test_the_check_is_12_of_the_fixed_held_out_poses_with_every_joint_exercised():
+    from hand_study import protocols
+    from hand_study.configs import JOINTS
+    doc = protocols.heldout_doc()
+    ids = protocols.check_ids()
+    assert len(ids) == night_check.CHECK_POSES == 12 and set(ids) <= {c["id"] for c in doc["configs"]}
+    assert night_check.CHECK_MIN_SOLVED == 10 and night_check.CHECK_RETAKES == 1 and night_check.RECHECKS == 1
+    share = {c["id"]: protocols.convert(c["q"], doc["rom"], {j: [0.0, 1.0] for j in JOINTS}) for c in doc["configs"]}
+    for j in JOINTS:                        # every joint moves over most of its range across the check poses
+        u = [share[i][j] for i in ids]
+        assert max(u) - min(u) >= 0.6, j
 
 
 def rows(n_good: int, n_bad: int = 0) -> list[dict]:
@@ -224,21 +233,22 @@ def test_the_check_step_writes_its_numbers_and_fails_with_too_few_solved(tmp_pat
 
     def in_force(val, run, min_solved, m):
         seen.update(val=val, run=run, min_solved=min_solved, measured=m)
-        return {"n": n, "n_all": n, "poses": 6, "min_solved": min_solved, "ok": n >= min_solved,
-                "unsolved": [f"p{k}" for k in range(n, 6)], "accuracy": {"all": {"rms": 1.5, "max": 3.0}}, "measured_after": m["after"], "differs": []}
+        return {"n": n, "n_all": n, "poses": 12, "min_solved": min_solved, "ok": n >= min_solved,
+                "unsolved": [f"p{k}" for k in range(n, 12)], "accuracy": {"all": {"rms": 1.5, "max": 3.0}},
+                "measured_after": m["after"], "differs": [], "joints": {}, "failed": [], "not_measured": []}
     monkeypatch.setattr(quick, "in_force", in_force)
     n_ = night.Night.__new__(night.Night)
     n_.log = lambda msg: None
     n_.wait_for_solves = lambda sessions, what: None
     step = {"name": "check", "kind": "check", "run": "c1", "of": str(of), "from": str(tmp_path / "C01-check")}
-    n = 6
+    n = 12
     n_.check(step)
     res = json.loads((tmp_path / "proposed" / "check.json").read_text())
     assert res["ok"] and res["of"] == str(of) and seen["min_solved"] == night_check.CHECK_MIN_SOLVED
     assert seen["measured"]["stops"] == STOPS, "the measured stops, to tell what is in force"
-    n = 4
-    with pytest.raises(night.Abort, match="solved 4 of its 6 poses well \\(needs all 6\\); not solved well: "
-                                          "p4 \\(3 attempts\\), p5 \\(3 attempts\\)"):
+    n = 9
+    with pytest.raises(night.Abort, match="solved 9 of its 12 poses well \\(needs 10\\); not solved well: "
+                                          "p9 \\(2 attempts\\), p10 \\(2 attempts\\), p11 \\(2 attempts\\)"):
         n_.check(step)
     assert not json.loads((tmp_path / "proposed" / "check.json").read_text())["ok"], "written before it fails"
 
@@ -282,13 +292,12 @@ def test_a_check_pose_not_solved_well_is_taken_again(tmp_path, monkeypatch):
     assert (tmp_path / "C01-check" / "retakes" / "p3-1" / "meta.json").exists(), "the first photos kept"
 
 
-def test_a_check_pose_still_not_solved_after_its_retakes_fails_the_check_loudly(tmp_path, monkeypatch):
+def test_a_check_pose_still_not_solved_after_its_retake_fails_the_check_loudly(tmp_path, monkeypatch):
     with pytest.raises(night.Abort) as e:
-        check_night(tmp_path, monkeypatch, {"p3": 3, "p5": 1})
-    assert str(e.value) == ("the check solved 5 of its 6 poses well (needs all 6); not solved well: p3 (3 attempts)")
+        check_night(tmp_path, monkeypatch, {"p3": 2, "p5": 1})
+    assert str(e.value) == ("the check solved 5 of its 6 poses well (needs 10); not solved well: p3 (2 attempts)")
     res = json.loads((tmp_path / "proposed" / "check.json").read_text())
-    assert res["attempts"] == {"p0": 1, "p1": 1, "p2": 1, "p3": 3, "p4": 1, "p5": 2} and not res["ok"]
-    assert night_check.CHECK_RETAKES == 2
+    assert res["attempts"] == {"p0": 1, "p1": 1, "p2": 1, "p3": 2, "p4": 1, "p5": 2} and not res["ok"]
 
 
 def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_ranges_in_force():
@@ -315,8 +324,12 @@ def test_a_check_succeeds_when_it_finished_with_every_pose_solved_and_the_run_s_
                    "take effect at connect), then check again")
     (check / "proposed" / "check.json").write_text(json.dumps({**res, "n": 5, "ok": False, "unsolved": ["v-random-3"]}))
     (check / "night" / "c.state.json").write_text(json.dumps({"state": "aborted", "error": "Abort(..)", "done": {}}))
-    assert run_hand.check_outcome(check)["why"] == ("the check solved 5 of its 6 poses well (needs all 6); not "
+    assert run_hand.check_outcome(check)["why"] == ("the check solved 5 of its 6 poses well (needs 6); not "
                                                     "solved well: v-random-3")
+    joints = {"ring_pip": {"rms": 5.1, "limit": 4.0, "state": "fail", "first": {"rms": 4.8}}}
+    (check / "proposed" / "check.json").write_text(json.dumps({**res, "ok": False, "joints": joints, "failed": ["ring_pip"]}))
+    assert run_hand.check_outcome(check)["why"] == ("1 joint over the measurement's held-out accuracy plus its margin: "
+                                                    "ring_pip 5.1° over its limit 4.0° (first 4.8°)")
     assert run_hand.progress(check)["check"] and not run_hand.progress(of)["check"]
 
 
@@ -397,9 +410,9 @@ def test_the_board_write_says_stopped_e_stop_or_replaced_and_never_starts_with_t
     assert calls == [("/status", None)], "nothing started"
 
 
-def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
+def test_a_check_plans_a_baseline_and_the_check_poses_of_the_held_out_set():
     """run_hand --check --dry: a run folder of its own naming the measurement, its steps listed, its
-    poses the first of the measurement's validation block as that planned them."""
+    poses the 12 check poses of the fixed held-out set at the shares of the ranges in force."""
     import yaml
     from visual_calibration.hand_model import description_root
     if description_root() is None:
@@ -407,19 +420,19 @@ def test_a_check_plans_a_baseline_and_the_start_of_the_validation_set():
     folder = hand_store.hand_dir(HAND)
     folder.mkdir(parents=True)
     (folder / "hand.yaml").write_text(yaml.safe_dump({"schema": 1, "id": HAND, "model": "orcahand-right"}))
+    from hand_study import protocols
+    (folder / "joint_ranges.yaml").write_text(yaml.safe_dump({"schema": 1, "joint_roms": {"index_mcp": [-10.0, 90.0]}}))
     of = measured()
-    planned = [{"id": "v-open-a", "q": {"index_mcp": 0.0}, "kind": "val", "group": "open"}] + [
-        {"id": f"v-random-{k}", "q": {"index_mcp": 7.5 * k}, "kind": "val", "approach": {"wrist": 1.0}}
-        for k in range(9)]
-    (of / "sessions" / "t-N08-V").mkdir(parents=True)
-    (of / "sessions" / "t-N08-V" / "plan.json").write_text(json.dumps({"configs": planned}))
     run, listed = run_hand.main(HAND, None, 0, "sam", "dynamixel", 1.0, None, True, check=True)
     assert listed and run != of and run_hand.is_check(run) and paths.run_info(run)["check_of"] == str(of)
     spec, _ = run_hand.night_files(run)
     assert [s["name"] for s in spec["steps"]] == ["preflight", "snapshot", "N00-baseline", "mount", "C01-check", "check"]
     block = next(s for s in spec["steps"] if s["name"] == "C01-check")
     plan = json.loads((paths.Path(block["session"]) / "plan.json").read_text())
+    in_force = protocols.roms_of(spec["rom_config"])
+    assert in_force["index_mcp"] == [-10.0, 90.0] and spec["reference_config"].endswith("reference.yaml")
     assert block["poses"] == night_check.CHECK_POSES
-    assert plan["configs"] == planned[:night_check.CHECK_POSES], "the measurement's own poses, as it planned them"
+    assert [c["id"] for c in plan["configs"]] == protocols.check_ids()
+    assert [c["q"] for c in plan["configs"]] == [c["q"] for c in protocols.heldout(in_force, protocols.check_ids())]
     assert plan["mount"] == "pending" and spec["steps"][-1]["of"] == str(of)
-    assert sum(s["minutes"] for s in spec["steps"]) <= 10
+    assert sum(s["minutes"] for s in spec["steps"]) <= 12

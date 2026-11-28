@@ -74,10 +74,13 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     """The hand's accuracy on the check block `val` (true minus predicted, deg) with the ranges in
     force when calibration `run` was archived: after a measurement, the ones it recorded (and wrote
     to the board). `n` of the `poses` taken were solved well (`n_all` solved at all, as quick.check
-    counts), `unsolved` the block's poses that were not (its plan's, taken or not); `ok`: none is, and at least `min_solved` were
-    solved well, else the check cannot tell anything. `measured`: the measurement's quick.check, whose `after` accuracy is shown
-    beside; `differs`: the joints it recorded whose range in force here is not the one it measured
-    (the hand was not reconnected, or its file changed since)."""
+    counts), `unsolved` the block's poses that were not (its plan's, taken or not). `joints`: each
+    joint's RMS here against the measurement's held-out RMS of it plus its margin
+    (scoring.check_joints), `failed` those over their limit, `not_measured` those the check could not
+    tell (reported, not failed). `ok`: at least `min_solved` were solved well and no joint failed.
+    `measured`: the measurement's quick.check, whose `after` accuracy is shown beside and is each
+    joint's reference; `differs`: the joints it recorded whose range in force here is not the one it
+    measured (the hand was not reconnected, or its file changed since)."""
     V_all = analysis.rows([val])
     V = hardstops.good(V_all)
     now = hardstops.Linear(run)
@@ -85,9 +88,15 @@ def in_force(val: Path, run: str, min_solved: int, measured: dict | None = None)
     planned = [c["id"] for c in (json.loads((val / "plan.json").read_text()) if (val / "plan.json").exists()
                                  else {}).get("configs") or []] or taken
     unsolved = [p for p in planned if p not in {r["id"] for r in V}]
+    after = (measured or {}).get("after") or {}
+    joints = scoring.check_joints(scoring.errors(V, lambda r, j: now.joint(j, r["motor"][j])),
+                                  {j: (after.get(j) or {}).get("rms") for j in JOINTS})
+    failed = [j for j, d in joints.items() if d["state"] == "fail"]
     out = {"run": run, "val": val.name, "n": len(V), "n_all": len(V_all), "min_solved": min_solved,
-           "poses": len(taken), "unsolved": unsolved,
-           "ok": not unsolved and len(V) >= min_solved, "accuracy": hardstops.accuracy(V, lambda r, j: now.joint(j, r["motor"][j])),
+           "poses": len(taken), "unsolved": unsolved, "joints": joints, "failed": failed,
+           "not_measured": [j for j, d in joints.items() if d["state"] == "not measured"],
+           "ok": len(V) >= min_solved and not failed,
+           "accuracy": hardstops.accuracy(V, lambda r, j: now.joint(j, r["motor"][j])),
            "measured_after": (measured or {}).get("after"), "differs": []}
     if measured:
         stops = measured.get("stops") or {}
