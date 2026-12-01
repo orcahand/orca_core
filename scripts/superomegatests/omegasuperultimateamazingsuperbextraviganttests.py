@@ -98,14 +98,18 @@ def print_help():
 def read_raw_words(client, key):
     addr, dtype, _ = MOTOR_VARS[key]
     word_count = get_word_count(dtype)
-    res = client.execute({
-        "name": "readData",
-        "page": 0,
-        "address": addr,
-        "numValues": word_count,
-        "typeSize": 16
-    })
-    return list(res["values"])
+    words = []
+    for i in range(word_count):
+        res = client.execute({
+            "name": "readData",
+            "page": 0,
+            "address": addr + i,
+            "numValues": 1,
+            "typeSize": 16
+        })
+        val = res["value"]
+        words.append(val[0] if isinstance(val, list) else val)
+    return words
 
 def read_var(client, key):
     _, dtype, _ = MOTOR_VARS[key]
@@ -153,8 +157,6 @@ def main():
     client = DSSClient('localhost', 4444)
     client.open()
 
-    print(client.execute({"name": "configure", "ccxml": CCXML_PATH}))
-    print(client.execute({"name": "open", "core": "Texas Instruments XDS110 USB Debug Probe_0/C28xx_CPU1"}))
     print(client.execute({"name": "connect"}))
     print(client.execute({"name": "runAsynch"}))
 

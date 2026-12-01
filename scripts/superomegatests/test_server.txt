@@ -1,0 +1,38 @@
+// Import the TestServer code
+load(java.lang.System.getenv("SCRPITING_ROOT") + "/examples/TestServer/TestServer.js");
+
+/* Details of the board configuration.  */
+board_configuration = {
+  configFile:	"C:/Users/chhud/workspace_v12/tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST/TMS320F28P650DK9.ccxml",
+     timeout:	150000,
+     logFile:	"test_server.xml",
+    sessions:	[
+                    {
+                        name:	"Texas Instruments XDS110 USB Debug Probe_0/C28xx_CPU1",
+                    },
+                ],
+};
+
+/* Start the server, for the sessions start using TCP/IP ports from 4444.  */
+var server = new TestServer(board_configuration, 4444);
+/* Add some custom command handlers, which enable customer to adapt this
+   their specific needs.  */
+var commands = {
+	"custom_cmd": customCommandHandler,
+	"bug_cmd": bugCommandHandler, /* this is not a function and should report an error when trying to add among list of handlers */
+};
+server.addHandlers(commands);
+/* Run and wait for completion of the TestServer.  */
+server.run();
+server.shutdown();
+
+java.lang.System.exit(0);
+
+function customCommandHandler(session, command) {
+	/* get the session timeout value. */
+	var timeoutVal = session.getScriptTimeout();
+		
+	return { "status": "OK", "message": "custom_cmd: timeout value is " + timeoutVal };
+}
+
+var bugCommandHandler;
