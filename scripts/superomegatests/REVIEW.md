@@ -13,6 +13,16 @@ same motor CLI. This branch preserves our earlier checkout and its changes.
 Review those two commits alongside this branch before deciding how to integrate
 the work.
 
+The initial push was rejected with HTTP 403 because the authenticated account,
+`PL1211`, lacks write access to `chhudson1855/orca_TI`. The local branch is
+committed. A verified portable copy is saved at
+`build/ti-review-2026-12-01.bundle`. To import it into another clone that contains
+the original base commit, give Git the path to that bundle.
+
+```powershell
+git fetch 'C:\path\to\ti-review-2026-12-01.bundle' refs/heads/codex/ti-bringup-review-2026-12-01:refs/heads/codex/ti-bringup-review-2026-12-01
+```
+
 ```powershell
 git diff 23aead93170dd453b554c13a42d639a230109fa2...codex/ti-bringup-review-2026-12-01 -- scripts/superomegatests tests
 git diff 23aead93170dd453b554c13a42d639a230109fa2..85f9227ca0df69203dc15b102f94db9039fdf488 -- scripts/superomegatests
