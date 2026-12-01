@@ -1,0 +1,951 @@
+******************************************************************************
+             TMS320C2000 Linker PC v25.11.1                    
+******************************************************************************
+>> Linked Mon Nov 30 20:50:51 2026
+
+OUTPUT FILE NAME:   <tida-010992_robotic_hand_f28p65x_ax3456_cpu2_TEST.out>
+ENTRY POINT SYMBOL: "code_start"  address: 00100000
+
+
+MEMORY CONFIGURATION
+
+         name            origin    length      used     unused   attr    fill
+----------------------  --------  ---------  --------  --------  ----  --------
+  BOOT_RSVD             00000002   000001af  00000000  000001af  RWIX
+  RAMM0                 000001b1   0000024f  00000000  0000024f  RWIX
+  RAMM1                 00000400   00000400  00000100  00000300  RWIX
+  CLATOCPURAM           00001480   00000080  00000000  00000080  RWIX
+  CPUTOCLARAM           00001500   00000080  00000000  00000080  RWIX
+  CLATODMARAM           00001680   00000080  00000000  00000080  RWIX
+  DMATOCLARAM           00001700   00000080  00000000  00000080  RWIX
+  RAMGS34               00016000   00004000  00002289  00001d77  RWIX
+  RAMD5                 00020000   00002000  00000000  00002000  RWIX
+  CPU1TOCPU2RAM         0003a000   00000400  00000000  00000400  RWIX
+  CPU2TOCPU1RAM         0003b000   00000400  00000000  00000400  RWIX
+  CANA_MSG_RAM          00049000   00000800  00000000  00000800  RWIX
+  CANB_MSG_RAM          0004b000   00000800  00000000  00000800  RWIX
+  BEGIN                 00100000   00000002  00000002  00000000  RWIX
+  FLASH_BANK4_CODE      00100002   00010000  00005409  0000abf7  RWIX
+  FLASH_BANK4_DATA      00110002   0000fffe  00000048  0000ffb6  RWIX
+  RESET                 003fffc0   00000002  00000000  00000002  RWIX
+
+
+SECTION ALLOCATION MAP
+
+ output                                  attributes/
+section   page    origin      length       input sections
+--------  ----  ----------  ----------   ----------------
+.reset     0    003fffc0    00000000     DSECT
+
+codestart 
+*          0    00100000    00000002     
+                  00100000    00000002     f28p65x_codestartbranch.obj (codestart)
+
+.text      0    001016d8    00003d3b     
+                  001016d8    00000ded     board.obj (.text:EPWM_init)
+                  001024c5    000006fc     board.obj (.text:SYSCTL_init)
+                  00102bc1    00000001     rts2800_fpu64_eabi.lib : startup.c.obj (.text)
+                  00102bc2    0000027d     motor1_drive.obj (.text:runMotor3OffsetsCalculation)
+                  00102e3f    00000001     --HOLE-- [fill = 0]
+                  00102e40    0000027d     motor1_drive.obj (.text:runMotor4OffsetsCalculation)
+                  001030bd    00000001     --HOLE-- [fill = 0]
+                  001030be    0000027d     motor1_drive.obj (.text:runMotor5OffsetsCalculation)
+                  0010333b    00000001     --HOLE-- [fill = 0]
+                  0010333c    0000027d     motor1_drive.obj (.text:runMotor6OffsetsCalculation)
+                  001035b9    0000024e     motor1_drive.obj (.text:runMotor1Control)
+                  00103807    00000249     motor1_drive.obj (.text:initMotor3CtrlParameters)
+                  00103a50    00000249     motor1_drive.obj (.text:initMotor4CtrlParameters)
+                  00103c99    00000249     motor1_drive.obj (.text:initMotor5CtrlParameters)
+                  00103ee2    00000249     motor1_drive.obj (.text:initMotor6CtrlParameters)
+                  0010412b    0000023e     sys_main.obj (.text:main)
+                  00104369    000001b0     motor_common.obj (.text:runMotorMonitor)
+                  00104519    00000136     motor_common.obj (.text:setupControllers)
+                  0010464f    000000f9     board.obj (.text:ADCB_CONFIG_init)
+                  00104748    000000c6     clb_config.obj (.text:initTILE_SPI_PTE)
+                  0010480e    000000a6     user_mtr1.obj (.text:USER_setMotor1Params)
+                  001048b4    0000008d     driverlib.lib : dma.obj (.text:DMA_configMode)
+                  00104941    0000007d     motor_common.obj (.text:resetMotorControl)
+                  001049be    00000079     motor_common.obj (.text:calculateRMSData)
+                  00104a37    00000070     board.obj (.text:CLB_SPIB_init)
+                  00104aa7    00000060     board.obj (.text:CLB_SPIC_init)
+                  00104b07    00000059     driverlib.lib : clb.obj (.text:CLB_configCounterLoadMatch)
+                  00104b60    00000050                   : memcfg.obj (.text:MemCfg_setProtection)
+                  00104bb0    0000004e     motor_common.obj (.text:collectRMSData)
+                  00104bfe    0000004c     board.obj (.text:MT6826S_M3_SPI_init)
+                  00104c4a    0000004c     board.obj (.text:MT6826S_M5_SPI_init)
+                  00104c96    0000004a     motor_common.obj (.text:updateGlobalVariables)
+                  00104ce0    00000043     board.obj (.text:MT6826S_M3_DMA_init)
+                  00104d23    00000043     board.obj (.text:MT6826S_M4_DMA_init)
+                  00104d66    00000043     board.obj (.text:MT6826S_M5_DMA_init)
+                  00104da9    00000043     board.obj (.text:MT6826S_M6_DMA_init)
+                  00104dec    00000041     driverlib.lib : adc.obj (.text:ADC_setINLTrim)
+                  00104e2d    00000041                   : interrupt.obj (.text:Interrupt_initModule)
+                  00104e6e    00000036                   : interrupt.obj (.text:Interrupt_enable)
+                  00104ea4    00000035     motor_common.obj (.text:restartMotorControl)
+                  00104ed9    00000034     board.obj (.text:MEMCFG_init)
+                  00104f0d    00000033     speedcalc.obj (.text:SPDCALC_setParams)
+                  00104f40    00000032     board.obj (.text:CPUTIMER_TimeBase_init)
+                  00104f72    0000002f     motor_common.obj (.text:calcMotorOverCurrentThreshold)
+                  00104fa1    0000002e     rts2800_fpu64_eabi.lib : copy_decompress_lzss.c.obj (.text:decompress:lzss)
+                  00104fcf    0000002d     hal.obj (.text:HAL_init)
+                  00104ffc    0000002d     board.obj (.text:INTERRUPT_init)
+                  00105029    0000002b     rts2800_fpu64_eabi.lib : autoinit.c.obj (.text:__TI_auto_init_nobinit_nopinit)
+                  00105054    0000002a     hal.obj (.text:HAL_MTR_setParams)
+                  0010507e    00000029     rts2800_fpu64_eabi.lib : exit.c.obj (.text)
+                  001050a7    00000026     device.obj (.text:Device_init)
+                  001050cd    00000020     device.obj (.text:Device_initGPIO)
+                  001050ed    00000020     hal.obj (.text:HAL_setTriggerPrams)
+                  0010510d    00000020     rts2800_fpu64_eabi.lib : memcpy.c.obj (.text)
+                  0010512d    0000001f     driverlib.lib : spi.obj (.text:SPI_setConfig)
+                  0010514c    0000001b     hal.obj (.text:HAL_setMtrCMPSSDACValue)
+                  00105167    0000001b     motor1_drive.obj (.text:initMotor3Handles)
+                  00105182    0000001b     motor1_drive.obj (.text:initMotor4Handles)
+                  0010519d    0000001b     motor1_drive.obj (.text:initMotor5Handles)
+                  001051b8    0000001b     motor1_drive.obj (.text:initMotor6Handles)
+                  001051d3    0000001b     motor_common.obj (.text:stopMotorControl)
+                  001051ee    0000001a     motor_common.obj (.text:setupClarke_I)
+                  00105208    00000019     board.obj (.text:EPWM_setActionQualifierAction)
+                  00105221    00000019     MT6826S.obj (.text:MT6826S_setParams)
+                  0010523a    00000019     rts2800_fpu64_eabi.lib : boot28.asm.obj (.text)
+                  00105253    00000017     board.obj (.text:Board_init)
+                  0010526a    00000016     driverlib.lib : spi.obj (.text:SPI_getInterruptStatus)
+                  00105280    00000015                   : interrupt.obj (.text:Interrupt_initVectorTable)
+                  00105295    00000013                   : dma.obj (.text:DMA_configWrap)
+                  001052a8    00000013     hal.obj (.text:HAL_MTR3_init)
+                  001052bb    00000013     hal.obj (.text:HAL_MTR4_init)
+                  001052ce    00000013     hal.obj (.text:HAL_MTR5_init)
+                  001052e1    00000013     hal.obj (.text:HAL_MTR6_init)
+                  001052f4    00000012     board.obj (.text:DMA_init)
+                  00105306    00000012     board.obj (.text:SysCtl_setPeripheralAccessControl)
+                  00105318    00000012     rts2800_fpu64_eabi.lib : args_main.c.obj (.text)
+                  0010532a    00000011     driverlib.lib : adc.obj (.text:ADC_setMode)
+                  0010533b    00000011     board.obj (.text:SYNC_init)
+                  0010534c    0000000e     driverlib.lib : dma.obj (.text:DMA_configAddresses)
+                  0010535a    0000000e                   : dma.obj (.text:DMA_configTransfer)
+                  00105368    0000000e     hal.obj (.text:HAL_setParams)
+                  00105376    0000000c     driverlib.lib : interrupt.obj (.text:Interrupt_defaultHandler)
+                  00105382    0000000a                   : dma.obj (.text:DMA_configBurst)
+                  0010538c    0000000a                   : interrupt.obj (.text:Interrupt_illegalOperationHandler)
+                  00105396    0000000a                   : interrupt.obj (.text:Interrupt_nmiHandler)
+                  001053a0    0000000a     calc_crc.obj (.text)
+                  001053aa    00000009     rts2800_fpu64_eabi.lib : _lock.c.obj (.text)
+                  001053b3    00000008                            : copy_decompress_none.c.obj (.text:decompress:none)
+                  001053bb    00000008     f28p65x_codestartbranch.obj (.text)
+                  001053c3    00000007     hal.obj (.text:HAL_clearDataRAM)
+                  001053ca    00000007     rts2800_fpu64_eabi.lib : memset.c.obj (.text)
+                  001053d1    00000006     driverlib.lib : adc.obj (.text:ADC_setOffsetTrim)
+                  001053d7    00000006                   : cputimer.obj (.text:CPUTimer_setEmulationMode)
+                  001053dd    00000006     MT6826S.obj (.text:MT6826S_init)
+                  001053e3    00000006     speedcalc.obj (.text:SPDCALC_init)
+                  001053e9    00000006     rts2800_fpu64_eabi.lib : copy_zero_init.c.obj (.text:decompress:ZI)
+                  001053ef    00000005     board.obj (.text:CLB_init)
+                  001053f4    00000005     board.obj (.text:SPI_init)
+                  001053f9    00000004     clarke.obj (.text:CLARKE_init)
+                  001053fd    00000004     ipark.obj (.text:IPARK_init)
+                  00105401    00000004     park.obj (.text:PARK_init)
+                  00105405    00000004     pi.obj (.text:PI_init)
+                  00105409    00000004     svgen.obj (.text:SVGEN_init)
+                  0010540d    00000004     traj.obj (.text:TRAJ_init)
+                  00105411    00000002     rts2800_fpu64_eabi.lib : pre_init.c.obj (.text)
+
+.stack     0    00000400    00000100     UNINITIALIZED
+                  00000400    00000100     --HOLE--
+
+ctrlfuncs2 
+*          0    00016000    00000000     UNINITIALIZED
+
+foc_data2 
+*          0    00017700    00000a24     UNINITIALIZED
+                  00017700    00000a24     motor1_drive.obj (foc_data2:uninit)
+
+sys_data2 
+*          0    00018124    0000000c     UNINITIALIZED
+                  00018124    0000000c     sys_main.obj (sys_data2)
+
+DMA_TX_SECTION 
+*          0    00018130    00000003     UNINITIALIZED
+                  00018130    00000003     motor1_drive.obj (DMA_TX_SECTION)
+
+user_data2 
+*          0    00018140    0000013a     UNINITIALIZED
+                  00018140    0000013a     user_mtr1.obj (user_data2)
+
+.TI.ramfunc 
+*          0    00100008    000016ce     RUN ADDR = 00016000
+                  00100008    0000059f     motor1_drive.obj (.TI.ramfunc:motor6CtrlISR)
+                  001005a7    00000001     --HOLE-- [fill = 0]
+                  001005a8    0000059c     motor1_drive.obj (.TI.ramfunc:motor3CtrlISR)
+                  00100b44    0000059b     motor1_drive.obj (.TI.ramfunc:motor4CtrlISR)
+                  001010df    00000001     --HOLE-- [fill = 0]
+                  001010e0    0000059b     motor1_drive.obj (.TI.ramfunc:motor5CtrlISR)
+                  0010167b    00000057     driverlib.lib : flash.obj (.TI.ramfunc:Flash_initModule)
+                  001016d2    00000004                   : sysctl.obj (.TI.ramfunc)
+
+ramfuncs   0    001016d6    00000000     UNINITIALIZEDRUN ADDR = 000176ce
+
+dclfuncs   0    001016d6    00000000     UNINITIALIZEDRUN ADDR = 000176ce
+
+dcl32funcs 
+*          0    001016d6    00000000     UNINITIALIZEDRUN ADDR = 000176ce
+
+.cinit     0    00110008    00000048     
+                  00110008    00000012     (.cinit..data.load) [load image, compression = lzss]
+                  0011001a    00000007     (.cinit.DMA_TX_SECTION.load) [load image]
+                  00110021    00000001     --HOLE-- [fill = 0]
+                  00110022    00000006     (__TI_handler_table)
+                  00110028    00000004     (.cinit.foc_data2.load) [load image, compression = zero_init]
+                  0011002c    00000004     (.cinit.hal_data2.load) [load image, compression = zero_init]
+                  00110030    00000004     (.cinit.sys_data2.load) [load image, compression = zero_init]
+                  00110034    00000004     (.cinit.user_data2.load) [load image, compression = zero_init]
+                  00110038    00000018     (__TI_cinit_table)
+
+.init_array 
+*          0    00100008    00000000     UNINITIALIZED
+
+.data      0    000176ce    00000030     UNINITIALIZED
+                  000176ce    00000020     clb_config.obj (.data:TILE_SPI_PTEHLCInstr)
+                  000176ee    00000006     motor1_drive.obj (.data)
+                  000176f4    00000006     rts2800_fpu64_eabi.lib : exit.c.obj (.data)
+                  000176fa    00000002                            : _lock.c.obj (.data:_lock)
+                  000176fc    00000002                            : _lock.c.obj (.data:_unlock)
+
+hal_data2 
+*          0    00018280    0000001e     UNINITIALIZED
+                  00018280    0000001e     hal.obj (hal_data2)
+
+dmaBuf_data2 
+*          0    00020000    00000000     UNINITIALIZED
+
+datalog_data2 
+*          0    00020000    00000000     UNINITIALIZED
+
+SFRA_F32_data2 
+*          0    00020000    00000000     UNINITIALIZED
+
+MODULE SUMMARY
+
+       Module                        code    ro data   rw data
+       ------                        ----    -------   -------
+    .\
+       sys_main.obj                  574     0         12     
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        574     0         12     
+                                                              
+    .\libraries\control\pi\
+       pi.obj                        4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\libraries\observers\MT6826S_pos_sensor\
+       MT6826S.obj                   31      0         0      
+       calc_crc.obj                  10      0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        41      0         0      
+                                                              
+    .\libraries\observers\speedcalc\
+       speedcalc.obj                 57      0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        57      0         0      
+                                                              
+    .\libraries\transforms\clarke\
+       clarke.obj                    4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\libraries\transforms\ipark\
+       ipark.obj                     4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\libraries\transforms\park\
+       park.obj                      4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\libraries\transforms\svgen\
+       svgen.obj                     4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\libraries\utilities\traj\
+       traj.obj                      4       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        4       0         0      
+                                                              
+    .\src_board\
+       user_mtr1.obj                 166     0         314    
+       hal.obj                       243     0         30     
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        409     0         344    
+                                                              
+    .\src_control\
+       motor1_drive.obj              17076   0         2605   
+       motor_common.obj              1293    0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        18369   0         2605   
+                                                              
+    .\src_device\
+       f28p65x_codestartbranch.obj   10      0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        10      0         0      
+                                                              
+    .\syscfg\
+       board.obj                     6488    0         0      
+       clb_config.obj                198     0         32     
+       device.obj                    70      0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        6756    0         32     
+                                                              
+    ../src_device/driverlib.lib
+       dma.obj                       198     0         0      
+       flash.obj                     174     0         0      
+       interrupt.obj                 172     0         0      
+       clb.obj                       89      0         0      
+       adc.obj                       88      0         0      
+       memcfg.obj                    80      0         0      
+       spi.obj                       53      0         0      
+       sysctl.obj                    8       0         0      
+       cputimer.obj                  6       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        868     0         0      
+                                                              
+    C:\ti\ccs2101\ccs\tools\compiler\ti-cgt-c2000_25.11.1.LTS\lib\rts2800_fpu64_eabi.lib
+       exit.c.obj                    41      0         6      
+       copy_decompress_lzss.c.obj    46      0         0      
+       autoinit.c.obj                43      0         0      
+       memcpy.c.obj                  32      0         0      
+       boot28.asm.obj                25      0         0      
+       args_main.c.obj               18      0         0      
+       _lock.c.obj                   9       0         4      
+       copy_decompress_none.c.obj    8       0         0      
+       memset.c.obj                  7       0         0      
+       copy_zero_init.c.obj          6       0         0      
+       pre_init.c.obj                2       0         0      
+       startup.c.obj                 1       0         0      
+    +--+-----------------------------+-------+---------+---------+
+       Total:                        238     0         10     
+                                                              
+       Stack:                        0       0         256    
+       Linker Generated:             0       71        0      
+    +--+-----------------------------+-------+---------+---------+
+       Grand Total:                  27346   71        3259   
+
+
+LINKER GENERATED COPY TABLES
+
+__TI_cinit_table @ 00110038 records: 6, size/record: 4, table size: 24
+	.data: load addr=00110008, load size=00000012 bytes, run addr=000176ce, run size=00000030 bytes, compression=lzss
+	DMA_TX_SECTION: load addr=0011001a, load size=00000007 bytes, run addr=00018130, run size=00000003 bytes, compression=copy
+	foc_data2: load addr=00110028, load size=00000004 bytes, run addr=00017700, run size=00000a24 bytes, compression=zero_init
+	hal_data2: load addr=0011002c, load size=00000004 bytes, run addr=00018280, run size=0000001e bytes, compression=zero_init
+	sys_data2: load addr=00110030, load size=00000004 bytes, run addr=00018124, run size=0000000c bytes, compression=zero_init
+	user_data2: load addr=00110034, load size=00000004 bytes, run addr=00018140, run size=0000013a bytes, compression=zero_init
+
+
+LINKER GENERATED HANDLER TABLE
+
+__TI_handler_table @ 00110022 records: 3, size/record: 2, table size: 6
+	index: 0, handler: __TI_decompress_lzss
+	index: 1, handler: __TI_decompress_none
+	index: 2, handler: __TI_zero_init
+
+
+GLOBAL DATA SYMBOLS: SORTED BY DATA PAGE
+
+address     data page           name
+--------    ----------------    ----
+00000400      10 (00000400)     __stack
+
+000176ce     5db (000176c0)     TILE_SPI_PTEHLCInstr
+000176ee     5db (000176c0)     MT6826S_srcAddr
+000176f0     5db (000176c0)     MT6826S_M3_destAddr
+000176f2     5db (000176c0)     MT6826S_M5_destAddr
+000176f4     5db (000176c0)     __TI_enable_exit_profile_output
+000176f6     5db (000176c0)     __TI_cleanup_ptr
+000176f8     5db (000176c0)     __TI_dtors_ptr
+000176fa     5db (000176c0)     _lock
+000176fc     5db (000176c0)     _unlock
+
+00017700     5dc (00017700)     motorHandle_M3
+00017702     5dc (00017700)     motorHandle_M4
+00017704     5dc (00017700)     motorHandle_M5
+00017706     5dc (00017700)     motorHandle_M6
+00017708     5dc (00017700)     ipark_V_M3
+0001770c     5dc (00017700)     ipark_V_M4
+00017710     5dc (00017700)     ipark_V_M5
+00017714     5dc (00017700)     ipark_V_M6
+00017718     5dc (00017700)     park_I_M3
+0001771c     5dc (00017700)     park_I_M4
+00017720     5dc (00017700)     park_I_M5
+00017724     5dc (00017700)     park_I_M6
+00017728     5dc (00017700)     park_V_M3
+0001772c     5dc (00017700)     park_V_M4
+00017730     5dc (00017700)     park_V_M5
+00017734     5dc (00017700)     park_V_M6
+00017738     5dc (00017700)     svgen_M3
+0001773c     5dc (00017700)     svgen_M4
+
+00017740     5dd (00017740)     svgen_M5
+00017744     5dd (00017740)     svgen_M6
+00017748     5dd (00017740)     clarke_I_M3
+0001774e     5dd (00017740)     clarke_I_M4
+00017754     5dd (00017740)     clarke_I_M5
+0001775a     5dd (00017740)     clarke_I_M6
+00017760     5dd (00017740)     traj_spd_M3
+0001776a     5dd (00017740)     traj_spd_M4
+00017774     5dd (00017740)     traj_spd_M5
+
+00017780     5de (00017780)     traj_spd_M6
+0001778a     5de (00017780)     pi_Id_M3
+0001779a     5de (00017780)     pi_Id_M4
+000177aa     5de (00017780)     pi_Id_M5
+
+000177c0     5df (000177c0)     pi_Id_M6
+000177d0     5df (000177c0)     pi_Iq_M3
+000177e0     5df (000177c0)     pi_Iq_M4
+000177f0     5df (000177c0)     pi_Iq_M5
+
+00017800     5e0 (00017800)     pi_Iq_M6
+00017810     5e0 (00017800)     pi_spd_M3
+00017820     5e0 (00017800)     pi_spd_M4
+00017830     5e0 (00017800)     pi_spd_M5
+
+00017840     5e1 (00017840)     pi_spd_M6
+00017850     5e1 (00017840)     MT6826S_M3
+00017864     5e1 (00017840)     MT6826S_M4
+
+00017880     5e2 (00017880)     MT6826S_M5
+00017894     5e2 (00017880)     MT6826S_M6
+000178a8     5e2 (00017880)     speedcalc_M3
+
+000178c0     5e3 (000178c0)     speedcalc_M4
+000178d8     5e3 (000178c0)     speedcalc_M5
+
+00017900     5e4 (00017900)     speedcalc_M6
+
+00017940     5e5 (00017940)     halMtr_M3
+
+00017980     5e6 (00017980)     halMtr_M4
+
+000179c0     5e7 (000179c0)     halMtr_M5
+
+00017a00     5e8 (00017a00)     halMtr_M6
+
+00017a40     5e9 (00017a40)     motorSetVars_M3
+
+00017ac0     5eb (00017ac0)     motorSetVars_M4
+
+00017b40     5ed (00017b40)     motorSetVars_M5
+
+00017bc0     5ef (00017bc0)     motorSetVars_M6
+
+00017c40     5f1 (00017c40)     motorVars_M3
+
+00017d80     5f6 (00017d80)     motorVars_M4
+
+00017ec0     5fb (00017ec0)     motorVars_M5
+
+00018000     600 (00018000)     motorVars_M6
+
+00018124     604 (00018100)     systemVars
+00018130     604 (00018100)     MT6826S_spiTxMsg
+
+00018140     605 (00018140)     drvicVars_M3
+00018156     605 (00018140)     drvicVars_M4
+
+00018180     606 (00018180)     userParams_M3
+
+000181c0     607 (000181c0)     userParams_M4
+
+00018200     608 (00018200)     userParams_M5
+
+00018240     609 (00018240)     userParams_M6
+
+00018280     60a (00018280)     halHandle
+00018282     60a (00018280)     hal
+
+
+GLOBAL SYMBOLS: SORTED ALPHABETICALLY BY Name 
+
+page  address   name                             
+----  -------   ----                             
+0     0010464f  ADCB_CONFIG_init                 
+0     0010464f  ADC_init                         
+0     00104dec  ADC_setINLTrim                   
+0     0010532a  ADC_setMode                      
+0     001053d1  ADC_setOffsetTrim                
+0     00105253  Board_init                       
+0     0010507e  C$$EXIT                          
+0     001053f9  CLARKE_init                      
+0     00104a37  CLB_SPIB_init                    
+0     00104aa7  CLB_SPIC_init                    
+0     00104b07  CLB_configCounterLoadMatch       
+0     001053ef  CLB_init                         
+0     00104f40  CPUTIMER_TimeBase_init           
+0     00104f40  CPUTIMER_init                    
+0     001053d7  CPUTimer_setEmulationMode        
+0     0010534c  DMA_configAddresses              
+0     00105382  DMA_configBurst                  
+0     001048b4  DMA_configMode                   
+0     0010535a  DMA_configTransfer               
+0     00105295  DMA_configWrap                   
+0     001052f4  DMA_init                         
+0     001050a7  Device_init                      
+0     001050cd  Device_initGPIO                  
+0     001016d8  EPWM_init                        
+0     00017673  Flash_initModule                 
+0     001052a8  HAL_MTR3_init                    
+0     001052bb  HAL_MTR4_init                    
+0     001052ce  HAL_MTR5_init                    
+0     001052e1  HAL_MTR6_init                    
+0     00105054  HAL_MTR_setParams                
+0     001053c3  HAL_clearDataRAM                 
+0     00104fcf  HAL_init                         
+0     0010514c  HAL_setMtrCMPSSDACValue          
+0     00105368  HAL_setParams                    
+0     001050ed  HAL_setTriggerPrams              
+0     00104ffc  INTERRUPT_init                   
+0     001053fd  IPARK_init                       
+0     00105376  Interrupt_defaultHandler         
+0     00104e6e  Interrupt_enable                 
+0     0010538c  Interrupt_illegalOperationHandler
+0     00104e2d  Interrupt_initModule             
+0     00105280  Interrupt_initVectorTable        
+0     00105396  Interrupt_nmiHandler             
+0     00104ed9  MEMCFG_init                      
+0     00017850  MT6826S_M3                       
+0     00104ce0  MT6826S_M3_DMA_init              
+0     00104bfe  MT6826S_M3_SPI_init              
+0     000176f0  MT6826S_M3_destAddr              
+0     00017864  MT6826S_M4                       
+0     00104d23  MT6826S_M4_DMA_init              
+0     00017880  MT6826S_M5                       
+0     00104d66  MT6826S_M5_DMA_init              
+0     00104c4a  MT6826S_M5_SPI_init              
+0     000176f2  MT6826S_M5_destAddr              
+0     00017894  MT6826S_M6                       
+0     00104da9  MT6826S_M6_DMA_init              
+0     001053dd  MT6826S_init                     
+0     00105221  MT6826S_setParams                
+0     00018130  MT6826S_spiTxMsg                 
+0     000176ee  MT6826S_srcAddr                  
+0     00104b60  MemCfg_setProtection             
+0     00105401  PARK_init                        
+0     00105405  PI_init                          
+abs   001016d6  RamfuncsLoadEnd                  
+abs   000016ce  RamfuncsLoadSize                 
+abs   00100008  RamfuncsLoadStart                
+abs   000176ce  RamfuncsRunEnd                   
+abs   000016ce  RamfuncsRunSize                  
+abs   00016000  RamfuncsRunStart                 
+0     001053e3  SPDCALC_init                     
+0     00104f0d  SPDCALC_setParams                
+0     0010526a  SPI_getInterruptStatus           
+0     001053f4  SPI_init                         
+0     0010512d  SPI_setConfig                    
+0     00105409  SVGEN_init                       
+0     0010533b  SYNC_init                        
+0     001024c5  SYSCTL_init                      
+0     000176ca  SysCtl_delay                     
+0     000176ce  TILE_SPI_PTEHLCInstr             
+0     0010540d  TRAJ_init                        
+0     0010480e  USER_setMotor1Params             
+0     00110038  __TI_CINIT_Base                  
+0     00110050  __TI_CINIT_Limit                 
+0     00110050  __TI_CINIT_Warm                  
+0     00110022  __TI_Handler_Table_Base          
+0     00110028  __TI_Handler_Table_Limit         
+0     00000500  __TI_STACK_END                   
+abs   00000100  __TI_STACK_SIZE                  
+0     00105029  __TI_auto_init_nobinit_nopinit   
+0     000176f6  __TI_cleanup_ptr                 
+0     00104fa1  __TI_decompress_lzss             
+0     001053b3  __TI_decompress_none             
+0     000176f8  __TI_dtors_ptr                   
+0     000176f4  __TI_enable_exit_profile_output  
+abs   ffffffff  __TI_pprof_out_hndl              
+abs   ffffffff  __TI_prof_data_size              
+abs   ffffffff  __TI_prof_data_start             
+0     001053e9  __TI_zero_init                   
+abs   ffffffff  __c_args__                       
+0     00000400  __stack                          
+0     00105318  _args_main                       
+0     0010523a  _c_int00                         
+0     000176fa  _lock                            
+0     001053b2  _nop                             
+0     001053ae  _register_lock                   
+0     001053aa  _register_unlock                 
+0     00102bc1  _system_post_cinit               
+0     00105411  _system_pre_init                 
+0     000176fc  _unlock                          
+0     0010507e  abort                            
+0     00104f72  calcMotorOverCurrentThreshold    
+0     001053a0  calc_crc                         
+0     001049be  calculateRMSData                 
+0     00017748  clarke_I_M3                      
+0     0001774e  clarke_I_M4                      
+0     00017754  clarke_I_M5                      
+0     0001775a  clarke_I_M6                      
+0     00100000  code_start                       
+0     00104bb0  collectRMSData                   
+0     00018140  drvicVars_M3                     
+0     00018156  drvicVars_M4                     
+0     00105080  exit                             
+0     00018282  hal                              
+0     00018280  halHandle                        
+0     00017940  halMtr_M3                        
+0     00017980  halMtr_M4                        
+0     000179c0  halMtr_M5                        
+0     00017a00  halMtr_M6                        
+0     00103807  initMotor3CtrlParameters         
+0     00105167  initMotor3Handles                
+0     00103a50  initMotor4CtrlParameters         
+0     00105182  initMotor4Handles                
+0     00103c99  initMotor5CtrlParameters         
+0     0010519d  initMotor5Handles                
+0     00103ee2  initMotor6CtrlParameters         
+0     001051b8  initMotor6Handles                
+0     00104748  initTILE_SPI_PTE                 
+0     00017708  ipark_V_M3                       
+0     0001770c  ipark_V_M4                       
+0     00017710  ipark_V_M5                       
+0     00017714  ipark_V_M6                       
+0     00020000  loadEnd_SFRA_F32_Data2           
+0     00016000  loadEnd_ctrlfuncs2               
+0     00020000  loadEnd_datalog_data2            
+0     00020000  loadEnd_dmaBuf_data2             
+0     00018124  loadEnd_foc_data2                
+0     0001829e  loadEnd_hal_data2                
+0     00018130  loadEnd_sys_data2                
+0     0001827a  loadEnd_user_data2               
+abs   00000000  loadSize_SFRA_F32_Data2          
+abs   00000000  loadSize_ctrlfuncs2              
+abs   00000000  loadSize_datalog_data2           
+abs   00000000  loadSize_dmaBuf_data2            
+abs   00000a24  loadSize_foc_data2               
+abs   0000001e  loadSize_hal_data2               
+abs   0000000c  loadSize_sys_data2               
+abs   0000013a  loadSize_user_data2              
+0     00020000  loadStart_SFRA_F32_Data2         
+0     00016000  loadStart_ctrlfuncs2             
+0     00020000  loadStart_datalog_data2          
+0     00020000  loadStart_dmaBuf_data2           
+0     00017700  loadStart_foc_data2              
+0     00018280  loadStart_hal_data2              
+0     00018124  loadStart_sys_data2              
+0     00018140  loadStart_user_data2             
+0     0010412b  main                             
+0     0010510d  memcpy                           
+0     001053ca  memset                           
+0     000165a0  motor3CtrlISR                    
+0     00016b3c  motor4CtrlISR                    
+0     000170d8  motor5CtrlISR                    
+0     00016000  motor6CtrlISR                    
+0     00017700  motorHandle_M3                   
+0     00017702  motorHandle_M4                   
+0     00017704  motorHandle_M5                   
+0     00017706  motorHandle_M6                   
+0     00017a40  motorSetVars_M3                  
+0     00017ac0  motorSetVars_M4                  
+0     00017b40  motorSetVars_M5                  
+0     00017bc0  motorSetVars_M6                  
+0     00017c40  motorVars_M3                     
+0     00017d80  motorVars_M4                     
+0     00017ec0  motorVars_M5                     
+0     00018000  motorVars_M6                     
+0     00017718  park_I_M3                        
+0     0001771c  park_I_M4                        
+0     00017720  park_I_M5                        
+0     00017724  park_I_M6                        
+0     00017728  park_V_M3                        
+0     0001772c  park_V_M4                        
+0     00017730  park_V_M5                        
+0     00017734  park_V_M6                        
+0     0001778a  pi_Id_M3                         
+0     0001779a  pi_Id_M4                         
+0     000177aa  pi_Id_M5                         
+0     000177c0  pi_Id_M6                         
+0     000177d0  pi_Iq_M3                         
+0     000177e0  pi_Iq_M4                         
+0     000177f0  pi_Iq_M5                         
+0     00017800  pi_Iq_M6                         
+0     00017810  pi_spd_M3                        
+0     00017820  pi_spd_M4                        
+0     00017830  pi_spd_M5                        
+0     00017840  pi_spd_M6                        
+0     00104941  resetMotorControl                
+0     00104ea4  restartMotorControl              
+0     00016000  runEnd_ctrlfuncs2                
+0     001035b9  runMotor1Control                 
+0     00102bc2  runMotor3OffsetsCalculation      
+0     00102e40  runMotor4OffsetsCalculation      
+0     001030be  runMotor5OffsetsCalculation      
+0     0010333c  runMotor6OffsetsCalculation      
+0     00104369  runMotorMonitor                  
+abs   00000000  runSize_ctrlfuncs2               
+0     00016000  runStart_ctrlfuncs2              
+0     001051ee  setupClarke_I                    
+0     00104519  setupControllers                 
+0     000178a8  speedcalc_M3                     
+0     000178c0  speedcalc_M4                     
+0     000178d8  speedcalc_M5                     
+0     00017900  speedcalc_M6                     
+0     001051d3  stopMotorControl                 
+0     00017738  svgen_M3                         
+0     0001773c  svgen_M4                         
+0     00017740  svgen_M5                         
+0     00017744  svgen_M6                         
+0     00018124  systemVars                       
+0     00017760  traj_spd_M3                      
+0     0001776a  traj_spd_M4                      
+0     00017774  traj_spd_M5                      
+0     00017780  traj_spd_M6                      
+0     00104c96  updateGlobalVariables            
+0     00018180  userParams_M3                    
+0     000181c0  userParams_M4                    
+0     00018200  userParams_M5                    
+0     00018240  userParams_M6                    
+
+
+GLOBAL SYMBOLS: SORTED BY Symbol Address 
+
+page  address   name                             
+----  -------   ----                             
+0     00000400  __stack                          
+0     00000500  __TI_STACK_END                   
+0     00016000  loadEnd_ctrlfuncs2               
+0     00016000  loadStart_ctrlfuncs2             
+0     00016000  motor6CtrlISR                    
+0     00016000  runEnd_ctrlfuncs2                
+0     00016000  runStart_ctrlfuncs2              
+0     000165a0  motor3CtrlISR                    
+0     00016b3c  motor4CtrlISR                    
+0     000170d8  motor5CtrlISR                    
+0     00017673  Flash_initModule                 
+0     000176ca  SysCtl_delay                     
+0     000176ce  TILE_SPI_PTEHLCInstr             
+0     000176ee  MT6826S_srcAddr                  
+0     000176f0  MT6826S_M3_destAddr              
+0     000176f2  MT6826S_M5_destAddr              
+0     000176f4  __TI_enable_exit_profile_output  
+0     000176f6  __TI_cleanup_ptr                 
+0     000176f8  __TI_dtors_ptr                   
+0     000176fa  _lock                            
+0     000176fc  _unlock                          
+0     00017700  loadStart_foc_data2              
+0     00017700  motorHandle_M3                   
+0     00017702  motorHandle_M4                   
+0     00017704  motorHandle_M5                   
+0     00017706  motorHandle_M6                   
+0     00017708  ipark_V_M3                       
+0     0001770c  ipark_V_M4                       
+0     00017710  ipark_V_M5                       
+0     00017714  ipark_V_M6                       
+0     00017718  park_I_M3                        
+0     0001771c  park_I_M4                        
+0     00017720  park_I_M5                        
+0     00017724  park_I_M6                        
+0     00017728  park_V_M3                        
+0     0001772c  park_V_M4                        
+0     00017730  park_V_M5                        
+0     00017734  park_V_M6                        
+0     00017738  svgen_M3                         
+0     0001773c  svgen_M4                         
+0     00017740  svgen_M5                         
+0     00017744  svgen_M6                         
+0     00017748  clarke_I_M3                      
+0     0001774e  clarke_I_M4                      
+0     00017754  clarke_I_M5                      
+0     0001775a  clarke_I_M6                      
+0     00017760  traj_spd_M3                      
+0     0001776a  traj_spd_M4                      
+0     00017774  traj_spd_M5                      
+0     00017780  traj_spd_M6                      
+0     0001778a  pi_Id_M3                         
+0     0001779a  pi_Id_M4                         
+0     000177aa  pi_Id_M5                         
+0     000177c0  pi_Id_M6                         
+0     000177d0  pi_Iq_M3                         
+0     000177e0  pi_Iq_M4                         
+0     000177f0  pi_Iq_M5                         
+0     00017800  pi_Iq_M6                         
+0     00017810  pi_spd_M3                        
+0     00017820  pi_spd_M4                        
+0     00017830  pi_spd_M5                        
+0     00017840  pi_spd_M6                        
+0     00017850  MT6826S_M3                       
+0     00017864  MT6826S_M4                       
+0     00017880  MT6826S_M5                       
+0     00017894  MT6826S_M6                       
+0     000178a8  speedcalc_M3                     
+0     000178c0  speedcalc_M4                     
+0     000178d8  speedcalc_M5                     
+0     00017900  speedcalc_M6                     
+0     00017940  halMtr_M3                        
+0     00017980  halMtr_M4                        
+0     000179c0  halMtr_M5                        
+0     00017a00  halMtr_M6                        
+0     00017a40  motorSetVars_M3                  
+0     00017ac0  motorSetVars_M4                  
+0     00017b40  motorSetVars_M5                  
+0     00017bc0  motorSetVars_M6                  
+0     00017c40  motorVars_M3                     
+0     00017d80  motorVars_M4                     
+0     00017ec0  motorVars_M5                     
+0     00018000  motorVars_M6                     
+0     00018124  loadEnd_foc_data2                
+0     00018124  loadStart_sys_data2              
+0     00018124  systemVars                       
+0     00018130  MT6826S_spiTxMsg                 
+0     00018130  loadEnd_sys_data2                
+0     00018140  drvicVars_M3                     
+0     00018140  loadStart_user_data2             
+0     00018156  drvicVars_M4                     
+0     00018180  userParams_M3                    
+0     000181c0  userParams_M4                    
+0     00018200  userParams_M5                    
+0     00018240  userParams_M6                    
+0     0001827a  loadEnd_user_data2               
+0     00018280  halHandle                        
+0     00018280  loadStart_hal_data2              
+0     00018282  hal                              
+0     0001829e  loadEnd_hal_data2                
+0     00020000  loadEnd_SFRA_F32_Data2           
+0     00020000  loadEnd_datalog_data2            
+0     00020000  loadEnd_dmaBuf_data2             
+0     00020000  loadStart_SFRA_F32_Data2         
+0     00020000  loadStart_datalog_data2          
+0     00020000  loadStart_dmaBuf_data2           
+0     00100000  code_start                       
+0     001016d8  EPWM_init                        
+0     001024c5  SYSCTL_init                      
+0     00102bc1  _system_post_cinit               
+0     00102bc2  runMotor3OffsetsCalculation      
+0     00102e40  runMotor4OffsetsCalculation      
+0     001030be  runMotor5OffsetsCalculation      
+0     0010333c  runMotor6OffsetsCalculation      
+0     001035b9  runMotor1Control                 
+0     00103807  initMotor3CtrlParameters         
+0     00103a50  initMotor4CtrlParameters         
+0     00103c99  initMotor5CtrlParameters         
+0     00103ee2  initMotor6CtrlParameters         
+0     0010412b  main                             
+0     00104369  runMotorMonitor                  
+0     00104519  setupControllers                 
+0     0010464f  ADCB_CONFIG_init                 
+0     0010464f  ADC_init                         
+0     00104748  initTILE_SPI_PTE                 
+0     0010480e  USER_setMotor1Params             
+0     001048b4  DMA_configMode                   
+0     00104941  resetMotorControl                
+0     001049be  calculateRMSData                 
+0     00104a37  CLB_SPIB_init                    
+0     00104aa7  CLB_SPIC_init                    
+0     00104b07  CLB_configCounterLoadMatch       
+0     00104b60  MemCfg_setProtection             
+0     00104bb0  collectRMSData                   
+0     00104bfe  MT6826S_M3_SPI_init              
+0     00104c4a  MT6826S_M5_SPI_init              
+0     00104c96  updateGlobalVariables            
+0     00104ce0  MT6826S_M3_DMA_init              
+0     00104d23  MT6826S_M4_DMA_init              
+0     00104d66  MT6826S_M5_DMA_init              
+0     00104da9  MT6826S_M6_DMA_init              
+0     00104dec  ADC_setINLTrim                   
+0     00104e2d  Interrupt_initModule             
+0     00104e6e  Interrupt_enable                 
+0     00104ea4  restartMotorControl              
+0     00104ed9  MEMCFG_init                      
+0     00104f0d  SPDCALC_setParams                
+0     00104f40  CPUTIMER_TimeBase_init           
+0     00104f40  CPUTIMER_init                    
+0     00104f72  calcMotorOverCurrentThreshold    
+0     00104fa1  __TI_decompress_lzss             
+0     00104fcf  HAL_init                         
+0     00104ffc  INTERRUPT_init                   
+0     00105029  __TI_auto_init_nobinit_nopinit   
+0     00105054  HAL_MTR_setParams                
+0     0010507e  C$$EXIT                          
+0     0010507e  abort                            
+0     00105080  exit                             
+0     001050a7  Device_init                      
+0     001050cd  Device_initGPIO                  
+0     001050ed  HAL_setTriggerPrams              
+0     0010510d  memcpy                           
+0     0010512d  SPI_setConfig                    
+0     0010514c  HAL_setMtrCMPSSDACValue          
+0     00105167  initMotor3Handles                
+0     00105182  initMotor4Handles                
+0     0010519d  initMotor5Handles                
+0     001051b8  initMotor6Handles                
+0     001051d3  stopMotorControl                 
+0     001051ee  setupClarke_I                    
+0     00105221  MT6826S_setParams                
+0     0010523a  _c_int00                         
+0     00105253  Board_init                       
+0     0010526a  SPI_getInterruptStatus           
+0     00105280  Interrupt_initVectorTable        
+0     00105295  DMA_configWrap                   
+0     001052a8  HAL_MTR3_init                    
+0     001052bb  HAL_MTR4_init                    
+0     001052ce  HAL_MTR5_init                    
+0     001052e1  HAL_MTR6_init                    
+0     001052f4  DMA_init                         
+0     00105318  _args_main                       
+0     0010532a  ADC_setMode                      
+0     0010533b  SYNC_init                        
+0     0010534c  DMA_configAddresses              
+0     0010535a  DMA_configTransfer               
+0     00105368  HAL_setParams                    
+0     00105376  Interrupt_defaultHandler         
+0     00105382  DMA_configBurst                  
+0     0010538c  Interrupt_illegalOperationHandler
+0     00105396  Interrupt_nmiHandler             
+0     001053a0  calc_crc                         
+0     001053aa  _register_unlock                 
+0     001053ae  _register_lock                   
+0     001053b2  _nop                             
+0     001053b3  __TI_decompress_none             
+0     001053c3  HAL_clearDataRAM                 
+0     001053ca  memset                           
+0     001053d1  ADC_setOffsetTrim                
+0     001053d7  CPUTimer_setEmulationMode        
+0     001053dd  MT6826S_init                     
+0     001053e3  SPDCALC_init                     
+0     001053e9  __TI_zero_init                   
+0     001053ef  CLB_init                         
+0     001053f4  SPI_init                         
+0     001053f9  CLARKE_init                      
+0     001053fd  IPARK_init                       
+0     00105401  PARK_init                        
+0     00105405  PI_init                          
+0     00105409  SVGEN_init                       
+0     0010540d  TRAJ_init                        
+0     00105411  _system_pre_init                 
+0     00110022  __TI_Handler_Table_Base          
+0     00110028  __TI_Handler_Table_Limit         
+0     00110038  __TI_CINIT_Base                  
+0     00110050  __TI_CINIT_Limit                 
+0     00110050  __TI_CINIT_Warm                  
+abs   00000000  loadSize_SFRA_F32_Data2          
+abs   00000000  loadSize_ctrlfuncs2              
+abs   00000000  loadSize_datalog_data2           
+abs   00000000  loadSize_dmaBuf_data2            
+abs   00000000  runSize_ctrlfuncs2               
+abs   0000000c  loadSize_sys_data2               
+abs   0000001e  loadSize_hal_data2               
+abs   00000100  __TI_STACK_SIZE                  
+abs   0000013a  loadSize_user_data2              
+abs   00000a24  loadSize_foc_data2               
+abs   000016ce  RamfuncsLoadSize                 
+abs   000016ce  RamfuncsRunSize                  
+abs   00016000  RamfuncsRunStart                 
+abs   000176ce  RamfuncsRunEnd                   
+abs   00100008  RamfuncsLoadStart                
+abs   001016d6  RamfuncsLoadEnd                  
+abs   ffffffff  __TI_pprof_out_hndl              
+abs   ffffffff  __TI_prof_data_size              
+abs   ffffffff  __TI_prof_data_start             
+abs   ffffffff  __c_args__                       
+
+[236 symbols]

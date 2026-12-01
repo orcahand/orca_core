@@ -1,9 +1,7 @@
+import argparse
 import os
 import struct
 from DSSClient import DSSClient
-
-# 1. Path to your F28P65x target configuration file (.ccxml)
-CCXML_PATH = r"C:\Users\chhud\workspace_v12\tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST\TMS320F28P650DK9.ccxml"
 
 # Key-value map: keyword -> (hex_address, data_type, description)
 # Supported types: "Uint16", "Int16", "Uint32", "Int32", "float32"
@@ -53,6 +51,41 @@ MOTOR_VARS = {
     "torque_Nm":                (0x0000AF36, "float32", "READ estimated torque in Nm"),
 }
 
+MOTOR_FIELDS = {key: key for key in MOTOR_VARS}
+MOTOR_FIELDS.update({
+    "faultMtrNow": "faultMtrNow.all",
+    "faultMtrUse": "faultMtrUse.all",
+    "VdcBus_V": "senseData.VdcBus_V",
+    "flagEnablePwm": "pwmData.flagEnablePwm",
+    "Id_set_A": "Idq_set_A.value[0]",
+    "Iq_set_A": "Idq_set_A.value[1]",
+})
+for index, phase in enumerate(("A", "B", "C")):
+    MOTOR_FIELDS[f"I_A_phase{phase}"] = f"senseData.I_A.value[{index}]"
+    MOTOR_FIELDS[f"Vabc_pu_phase{phase}"] = f"pwmData.Vabc_pu.value[{index}]"
+    MOTOR_FIELDS[f"cmpValue_phase{phase}"] = f"pwmData.cmpValue[{index}]"
+
+WRITABLE_KEYS = {
+    key for key, (_, _, description) in MOTOR_VARS.items()
+    if description.startswith("WRITE")
+} | {"enableSpeedCtrl", "enableCurrentCtrl"}
+
+
+def verify_firmware(client, program):
+    response = client.execute({"name": "verifyProgram", "program": os.path.abspath(program)})
+    if response.get("status") != "OK":
+        raise RuntimeError(f"Firmware verification failed: {response.get('message', response)}")
+    response = client.execute({"name": "resolveAddresses", "fields": MOTOR_FIELDS})
+    if response.get("status") != "OK":
+        raise RuntimeError(f"Cannot resolve motor symbols: {response.get('message', response)}")
+    resolved = {}
+    for key, (_, dtype, description) in MOTOR_VARS.items():
+        field = response["fields"][key]
+        if field["words"] != get_word_count(dtype):
+            raise RuntimeError(f"Firmware type size differs for {key}")
+        resolved[key] = (field["address"], dtype, description)
+    MOTOR_VARS.update(resolved)
+
 def get_word_count(dtype):
     return 2 if dtype in ("float32", "Uint32", "Int32") else 1
 
@@ -85,7 +118,7 @@ def print_help():
     print("  <keyword> <value>   Set a variable (e.g., 'flagEnableRunAndIdentify 1' or 'speedRef_Hz 20.5')")
     print("  read <keyword>      Read current value from RAM (e.g., 'read speed_Hz')")
     print("  read all            Read all configured variables")
-    print("  reset               Restore all addresses to their initial startup values")
+    print("  reset               Restore writable settings to their initial startup values")
     print("  reset <keyword>     Restore a single variable to its initial value")
     print("  clear               Clear the terminal screen")
     print("  help                Show this help menu and keyword list")
@@ -107,6 +140,8 @@ def read_raw_words(client, key):
             "numValues": 1,
             "typeSize": 16
         })
+        if res.get("status") != "OK":
+            raise RuntimeError(f"Cannot read {key}: {res.get('message', res)}")
         val = res["value"]
         words.append(val[0] if isinstance(val, list) else val)
     return words
@@ -115,24 +150,37 @@ def read_var(client, key):
     _, dtype, _ = MOTOR_VARS[key]
     return decode_value(read_raw_words(client, key), dtype)
 
-def write_var(client, key, val_str):
-    addr, dtype, _ = MOTOR_VARS[key]
-    words = encode_value(val_str, dtype)
-    client.execute({
+def write_raw_words(client, key, words):
+    addr, _, _ = MOTOR_VARS[key]
+    value = sum(word << (16 * i) for i, word in enumerate(words))
+    res = client.execute({
         "name": "writeData",
         "page": 0,
         "address": addr,
-        "values": words,
-        "typeSize": 16
+        "value": value,
+        "typeSize": 16 * len(words)
     })
+    if res.get("status") != "OK":
+        raise RuntimeError(f"Cannot write {key}: {res.get('message', res)}")
+
+
+def write_var(client, key, val_str):
+    if key not in WRITABLE_KEYS:
+        raise ValueError(f"{key} is read-only")
+    _, dtype, _ = MOTOR_VARS[key]
+    write_raw_words(client, key, encode_value(val_str, dtype))
 
 def capture_snapshot(client):
     snapshot = {}
     for key in MOTOR_VARS:
+        if key not in WRITABLE_KEYS:
+            continue
         snapshot[key] = read_raw_words(client, key)
     return snapshot
 
 def restore_snapshot(client, snapshot, target_key=None):
+    if target_key is not None and target_key not in snapshot:
+        raise ValueError(f"No writable startup setting for {target_key}")
     keys_to_reset = [target_key] if target_key else list(snapshot.keys())
     if "speedRef_Hz" in keys_to_reset:
         keys_to_reset.remove("speedRef_Hz")
@@ -142,29 +190,38 @@ def restore_snapshot(client, snapshot, target_key=None):
         keys_to_reset.append("flagEnableRunAndIdentify")
 
     for key in keys_to_reset:
-        addr, dtype, _ = MOTOR_VARS[key]
+        if key not in WRITABLE_KEYS:
+            continue
+        _, dtype, _ = MOTOR_VARS[key]
         raw_words = snapshot[key]
-        client.execute({
-            "name": "writeData",
-            "page": 0,
-            "address": addr,
-            "values": raw_words,
-            "typeSize": 16
-        })
+        write_raw_words(client, key, raw_words)
         print(f"  Restored {key:<24} -> {decode_value(raw_words, dtype)}")
 
 def main():
-    client = DSSClient('localhost', 4444)
+    parser = argparse.ArgumentParser(description="TI motor control using verified firmware symbols.")
+    parser.add_argument("--program", required=True, help="Matching CPU1 .out file with debug symbols; never loaded or flashed")
+    parser.add_argument("--port", type=int, default=4444)
+    parser.add_argument("--resume", action="store_true", help="Resume existing CPU1 firmware after verification")
+    args = parser.parse_args()
+    client = DSSClient('localhost', args.port)
     client.open()
-
-    print(client.execute({"name": "connect"}))
-    print(client.execute({"name": "runAsynch"}))
-
-    print("Connected to F28P65x over JTAG. Capturing initial RAM values...")
-    initial_snapshot = capture_snapshot(client)
-    print_help()
-
+    initial_snapshot = {}
+    verified = False
     try:
+        response = client.execute({"name": "connect"})
+        if response.get("status") != "OK" and "already connected" not in response.get("message", "").lower():
+            raise RuntimeError(response.get("message", response))
+        verify_firmware(client, args.program)
+        verified = True
+        if args.resume:
+            response = client.execute({"name": "runAsynch"})
+            if response.get("status") != "OK":
+                raise RuntimeError(response.get("message", response))
+        if read_var(client, "flagInitializeDone") != 1:
+            raise RuntimeError("Firmware is not initialized. Complete CPU1/CPU2 startup before using motor controls.")
+        print("Verified F28P65x firmware and motor symbols. Capturing writable settings...")
+        initial_snapshot = capture_snapshot(client)
+        print_help()
         while True:
             raw_input = input("ti-motor> ").strip()
             if not raw_input:
@@ -187,7 +244,10 @@ def main():
                     print("Resetting all variables to initial values...")
                     restore_snapshot(client, initial_snapshot)
                 elif parts[1] in MOTOR_VARS:
-                    restore_snapshot(client, initial_snapshot, target_key=parts[1])
+                    if parts[1] in initial_snapshot:
+                        restore_snapshot(client, initial_snapshot, target_key=parts[1])
+                    else:
+                        print(f"{parts[1]} is read-only.")
                 else:
                     print(f"Unknown keyword '{parts[1]}'. Type 'help' to see valid keywords.")
 
@@ -211,19 +271,24 @@ def main():
                 try:
                     write_var(client, parts[0], parts[1])
                     print(f"Set {parts[0]} -> {parts[1]}")
-                except ValueError:
-                    print(f"Invalid value '{parts[1]}' for type {MOTOR_VARS[parts[0]][1]}")
+                except (ValueError, RuntimeError) as error:
+                    print(error)
 
             else:
                 print(f"Unknown command or keyword '{parts[0]}'. Type 'help' for options.")
 
     finally:
-        print("\nRestoring initial values and disconnecting...")
         try:
-            restore_snapshot(client, initial_snapshot)
-        except Exception:
-            pass
-        client.close()
+            if verified:
+                print("\nStopping motor and restoring writable settings...")
+                write_var(client, "flagEnableRunAndIdentify", "0")
+                initial_snapshot.pop("flagEnableRunAndIdentify", None)
+                restore_snapshot(client, initial_snapshot)
+        finally:
+            client.close()
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError) as error:
+        raise SystemExit(str(error))

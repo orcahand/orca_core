@@ -1,0 +1,221 @@
+# TIDA-010992 motor test runbook
+
+See [REVIEW.md](REVIEW.md) for the branch history, saved artifacts, verification
+results and remaining hardware checks.
+
+**The next bench test can use the temporary RAM build.** Both cores have new
+executables with debug symbols. Their memory ranges passed offline checks.
+The first hardware check is to upload and read back both executables with the
+motor power stage disabled. Flash stays untouched. To use the firmware already
+in flash, follow the installed-firmware sequence further down.
+
+## Temporary RAM build
+
+1. Use an idle board with the drive power stage disabled and logic power
+   available. Start the server as in step 1 below. The CCS window can stay closed.
+2. From the repository root, run the staging command.
+
+   ```powershell
+   python scripts/superomegatests/ram_test/bench_ram.py stage
+   ```
+
+   The command checks both executable hashes and their ELF memory ranges before
+   connecting. It writes CPU1's initialized RAM segments and compares them
+   against the executable on target. CPU1 then assigns D4/D5 and GS3/GS4 to
+   CPU2 and waits before drive initialization. The command uploads and verifies
+   CPU2 at its M0 RAM entry and leaves both cores halted. Record the exact
+   result. A failed check ends this run.
+3. For powered initialization, confirm the board and motor match the TIDA-010992
+   E1 setup, the Leadshine M1 profile and the loaded encoder calibration.
+   The source selects `HAND_ID=4`, labeled for unloaded motors, with a 0.3 A
+   default M1 limit. Verify the motor supply, clearance and bench stop. The
+   stock startup enables PWM briefly for current-offset calibration on all six
+   channels, even with all motion requests clear. Once the setup is ready,
+   keep the same server session and logic power and run the following command.
+
+   ```powershell
+   python scripts/superomegatests/ram_test/bench_ram.py controls
+   ```
+
+   This command verifies both images again, releases CPU1's wait, and starts
+   CPU2 from its RAM image. It checks initialization and advancing interrupt
+   counters on both cores, plus M1's idle state, faults and current limit.
+   At the motor prompt, compare the displayed bus voltage with the bench
+   supply and follow the live reads and brief M1 test in steps 3 and 4 below.
+   If calibration stalls, a fault appears or communication drops during powered
+   testing, use the bench stop and record the failure before retrying.
+4. Confirm M1 has stopped, exit the CLI, disable drive power and stop the server
+   as in step 5. Loss of logic power discards the RAM session. A fresh run starts
+   at staging. Normal flash boot is available again on the next normal power-up.
+
+The artifacts are in `build/ti-ram/cpu1` and `build/ti-ram/cpu2`. To reproduce
+them from the prepared source archive, or check them offline, run:
+
+```powershell
+python scripts/superomegatests/ram_test/build_ram.py
+python scripts/superomegatests/ram_test/check_images.py
+```
+
+The C28x linker reports the explicitly selected assembly entry `code_start`
+for each core. The validator checks both load and run addresses in 16-bit
+words. The two cores can have the same numeric address for different physical
+RAM. CPU2's D4/D5 window is allocated before the debugger accesses it.
+
+## How long to reserve
+
+| From plugging in | Expected result |
+| --- | --- |
+| About 1–3 minutes | Detect the probe, start DSS, and read CPU1 connection state and program counter. |
+| About 5–10 minutes total | With a matching executable in hand, both cores initialized, and the bench ready, verify telemetry, read back a setting, briefly run M1, and confirm it stops. |
+
+These estimates cover the installed-firmware path. The first RAM upload and
+dual-core calibration have not been timed on this board.
+
+## Installed-firmware sequence
+
+### 1. Connect the idle board and start the server
+
+Release the probe from any CCS debug session. With the motors stationary, connect
+the XDS110 to the board and PC, and power the board using the normal bench setup.
+The CCS window can stay closed. Open PowerShell and check for the probe.
+
+```powershell
+Set-Location 'C:\Users\punit\OneDrive\Documents\GitHub\orca_TI'
+& 'C:\ti\ccs1281\ccs\ccs_base\common\uscif\xds110\xdsdfu.exe' -e
+```
+
+Once the XDS110 appears, start the launcher. It configures two-pin cJTAG (OSCAN1)
+and waits up to 25 seconds for the server.
+
+```powershell
+.\scripts\superomegatests\start_ti_server.ps1
+```
+
+Expect CPU1 on 127.0.0.1 port 4444 and CPU2 on port 4445. If startup fails, check
+`build/ti-session/server.stderr.log` and `server.stdout.log`, then use step 5 to
+release the launcher before retrying.
+
+### 2. Inspect CPU1 and verify the installed image
+
+**If the matching executable is unavailable**, run the command below. Record
+`connected`, `halted`, and `pc`, then go to step 5. This is the next test we can
+do with the current files.
+
+```powershell
+python scripts/superomegatests/check_ti.py
+```
+
+**If a candidate executable is available**, use this command for the same
+connection check plus firmware verification. Replace the example path with the
+CPU1 executable from the build believed to be on the board.
+
+```powershell
+$program = 'C:\path\to\installed-build\cpu1.out'
+python scripts/superomegatests/check_ti.py --program $program
+```
+
+The check verifies program memory, resolves field addresses and sizes from the
+debug symbols, and prints two telemetry samples. If verification or symbol
+resolution fails, record the error and go to step 5. TI's TestServer halts the
+connected CPU when this client closes. A stationary interrupt count on a halted
+CPU is expected.
+
+### 3. Confirm the control loop is running with M1 stopped
+
+Proceed when the image verified, the normal CPU1/CPU2 startup has completed, the
+initialization flag is 1, and the M1 run request is 0. If startup is incomplete,
+record the state and go to step 5. After the inspection client halts an initialized
+CPU1, the following command re-verifies the image and resumes CPU1. CPU2 must
+already be in its expected running state.
+
+```powershell
+python scripts/superomegatests/omegasuperultimateamazingsuperbextraviganttests.py --program $program --resume
+```
+
+At the `ti-motor>` prompt, issue each command separately.
+
+```text
+read flagInitializeDone
+read flagEnableRunAndIdentify
+read ISRCount
+read VdcBus_V
+read faultMtrNow
+read faultMtrUse
+read ISRCount
+read maxCurrent_A
+```
+
+Continue only if initialization is 1, the run request is 0, the second interrupt
+count has advanced, the bus voltage agrees with the bench supply, and both
+fault values are zero. Confirm the current limit against the installed motor
+profile. The offline Leadshine build defaults to 0.3 A. The colleague's proposed
+0.5 A still needs confirmation for the installed setup. If a check fails, record
+the readings, type `exit`, and go to step 5.
+
+### 4. Read back a setting, briefly run M1, and confirm the stop
+
+With the run request still 0 and the current limit confirmed, record the
+original speed reference, then set and read back the proposed 15 Hz reference.
+
+```text
+read speedRef_Hz
+speedRef_Hz 15.0
+read speedRef_Hz
+```
+
+Once the readback is 15.0 and the motor has clearance, enter
+`flagEnableRunAndIdentify 1`. Observe M1 briefly and issue
+`flagEnableRunAndIdentify 0` to stop it. Use the bench stop if motion is
+unexpected or the CLI loses communication. Check the stop and fault readings
+before exiting the CLI.
+
+```text
+read flagEnableRunAndIdentify
+read speed_Hz
+read faultMtrNow
+exit
+```
+
+Record whether motion was observed, the run request returned to 0, speed settled
+near zero, and any fault appeared. On normal exit the CLI requests a stop and
+restores the other writable settings from its startup snapshot.
+
+### 5. Release the probe and record the result
+
+```powershell
+.\scripts\superomegatests\start_ti_server.ps1 -Stop
+```
+
+Append a dated entry after each bench session. Include elapsed time, the last
+step reached, measured values or the exact error, and the next action.
+
+| Date | Result | Next action |
+| --- | --- | --- |
+| 2026-11-30 | XDS110 communication and a reversible RAM write were confirmed. Two older executables failed firmware verification. CPU1 and CPU2 were built offline. Motor motion is untested. | Reconnect and inspect CPU1. Obtain the installed CPU1 executable with symbols before trying motor settings. |
+| 2026-11-30, 9:09–9:10 p.m. CT | About 90 seconds from probe detection to shutdown. Step 2 read CPU1 twice: connected, halted, PC `0x3FEAA2`. DSS reported `Values at address 0x080001@Program do not match` for both the rebuilt CPU1 image and the older download. Both extracted downloads and both archive copies contain the same older CPU1 binary. No resume, motor write, spin, or flash was attempted. The server was stopped and both listeners closed. | Verify a different CPU1 executable from the actual programming session before proceeding to telemetry. |
+| 2026-11-30, offline | Built and checked both RAM images. Reconstructed CPU1's 21,025 words and CPU2's 21,468 words from the upload chunks and compared them byte for byte with the executables. Both flash builds were rejected. The compiler confirmed all 43 CLI field names and widths. All 13 offline tests passed. USB scan found 0 probes. | Stage and verify both RAM images with the drive disabled when the probe returns. Powered initialization and M1 motion are pending. |
+
+## Prepared local build
+
+`build/ti-bringup` contains the CPU1/CPU2 executables, matching linker maps,
+build logs, source archive, and `manifest.json`. They are offline build artifacts
+and have not been flashed or loaded. The source copy enables level 4 speed
+control, disables the automatic demo, retains the Leadshine profile and
+calibration constants, and includes debug symbols. The build also repairs missing
+generated-source rules/shared headers and updates the SysConfig CLB clock option.
+
+These artifacts describe the newly built program. They do not establish the
+addresses or calibration of the firmware already on the board. The existing
+board failed verification against both pre-existing local executables; its old
+fixed address table produced invalid Boolean values after startup.
+
+The launcher defaults to CCS 12.8.1 and `build/ti-bringup/target-cjtag.ccxml`.
+Use `-PrepareOnly` to generate the runtime configuration with the board
+disconnected. Use `-Ccxml`, `-CcsRoot`, `-RuntimeDirectory`, or `-Port` to
+override local paths or the base port.
+
+Run the offline protocol checks with:
+
+```powershell
+python -m unittest discover -s tests -p 'test_ti_*.py'
+```

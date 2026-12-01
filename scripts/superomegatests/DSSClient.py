@@ -2,18 +2,21 @@ import socket
 import json
 
 class DSSClient:
-    def __init__(self, host, port):
+    def __init__(self, host, port, timeout=20):
         self.host = host
         self.port = port
         self.is_connected = 0
+        self.timeout = timeout
+        self.connection = None
+        self.reader = None
 
     def open(self):
         if(self.is_connected!=1):
             print("Connecting to port ["+str(self.port)+"] at ["+str(self.host)+"]\n")
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.connect((self.host,self.port))
+            s = socket.create_connection((self.host, self.port), timeout=self.timeout)
             if(s):
                 self.connection = s
+                self.reader = s.makefile('rb')
                 self.is_connected = 1
             else:
                 self.connection = None
@@ -24,7 +27,9 @@ class DSSClient:
         
     def close(self):
         if(self.is_connected):
+            self.reader.close()
             self.connection.close()
+            self.reader = None
             self.connection = None
             self.is_connected=0
         else:
@@ -35,9 +40,10 @@ class DSSClient:
             temp = json.dumps(cmd)+"\n"
             cmd_json = temp.encode('UTF-8')
             self.connection.sendall(cmd_json)
-            result = self.connection.recv(1024)
+            result = self.reader.readline()
+            if not result:
+                raise ConnectionError("DSS server closed the connection")
             return json.loads(result)
         else:
-            print("Connection is not established")
-            return None
+            raise ConnectionError("Connection is not established")
             

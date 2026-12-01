@@ -1,0 +1,58 @@
+{
+  "original_calibration_constants_retained": true,
+  "default_max_current_A": 0.3,
+  "repairs": [
+    "Isolated include paths",
+    "Missing CPU2 shared headers and include options",
+    "Generated SysConfig sources linked",
+    "CLB RAWCLK renamed AUXPLLRAWCLK for installed SDK"
+  ],
+  "motor_profile": "LEADSHINE_FINGER_MTR_1",
+  "loaded": false,
+  "board_firmware_match": "Not established; existing board differs from available old builds",
+  "debug_symbols": true,
+  "source": "Local tida-010992_robotic_hand_6_axis_motor_control_only_cal_ax1 copy",
+  "files": [
+    {
+      "bytes": 688254,
+      "sha256": "83F13B2F2CBF9F9DFD83E71A98C7F14D360139B13197D160804BC544D825514C",
+      "file": "cpu1/tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST_linkInfo.xml",
+      "cpu": "cpu1"
+    },
+    {
+      "bytes": 65360,
+      "sha256": "30A8BF6D73259A2BFAA99F39BA058CEB4BC5FA64F4EEA73DA9231838790DB804",
+      "file": "cpu1/tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST.map",
+      "cpu": "cpu1"
+    },
+    {
+      "bytes": 347232,
+      "sha256": "12FCDB9D287059DDFADB3B5AA0B1682BC3844A9E28FBC68211FFEB03C2A4CA1F",
+      "file": "cpu1/tida-010992_robotic_hand_f28p65x_ax12_cpu1_TEST.out",
+      "cpu": "cpu1"
+    },
+    {
+      "bytes": 423608,
+      "sha256": "FE0D333F605CBAE7BC891D588C651B7C8178D41A85CED9D2AA28A4AF892E83EC",
+      "file": "cpu2/tida-010992_robotic_hand_f28p65x_ax3456_cpu2_TEST_linkInfo.xml",
+      "cpu": "cpu2"
+    },
+    {
+      "bytes": 50390,
+      "sha256": "B2B61ED385F9BEE8710F64295BB81686A8381D28C99A8B6FFEFF3A1FD31627C7",
+      "file": "cpu2/tida-010992_robotic_hand_f28p65x_ax3456_cpu2_TEST.map",
+      "cpu": "cpu2"
+    },
+    {
+      "bytes": 249484,
+      "sha256": "F914859938FB1E61B974540ED4B07731B0880854174256CF5DC93AD9A8B91F8F",
+      "file": "cpu2/tida-010992_robotic_hand_f28p65x_ax3456_cpu2_TEST.out",
+      "cpu": "cpu2"
+    }
+  ],
+  "built_at_utc": "2026-12-01T02:59:23.2573686Z",
+  "build_level": 4,
+  "compiler": "TI C2000 25.11.1.LTS",
+  "demo_logic": false,
+  "flashed": false
+}
