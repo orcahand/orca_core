@@ -91,6 +91,49 @@ def run_console(motor):
             print(error)
 
 
+def run_easy_controls(motor):
+    """Operate M1 using the same session and commands as the motor console."""
+    print("\nM1 Easy Controls")
+    print(f"Target speed {motor.get_velocity_target():g} Hz")
+    print("1  Start")
+    print("2  Stop")
+    print("3  Change speed")
+    print("4  Show live readings")
+    print("Q  Stop and exit")
+    while True:
+        try:
+            action = input("M1 [1 Start / 2 Stop / 3 Speed / 4 Status / Q]> ").strip().lower()
+            if action == "q":
+                return
+            if action == "1":
+                target = motor.get_velocity_target()
+                motor.start()
+                print(f"Run requested at {target:g} Hz.")
+            elif action == "2":
+                motor.stop()
+                print("Stop confirmed by the controller.")
+            elif action == "3":
+                target = motor.get_velocity_target()
+                value = input(f"New target in electrical Hz (Enter keeps {target:g} Hz)> ").strip()
+                if value:
+                    motor.set_velocity(value)
+                    print(f"Target set to {motor.get_velocity_target():g} Hz.")
+            elif action == "4":
+                status = motor.get_status()
+                active = "Active" if status["flagRunIdentAndOnLine"] else "Inactive"
+                requested = "on" if status[RUN_REQUEST] else "off"
+                print(f"{active} (run request {requested})")
+                print(f"Speed measured {motor.get_velocity():.3f} Hz, target {motor.get_velocity_target():g} Hz")
+                print(f"Current {motor.get_current():.3f} A, DC bus {status['VdcBus_V']:.2f} V")
+                print(f"Faults now 0x{status['faultMtrNow']:04X}, active 0x{status['faultMtrUse']:04X}")
+            else:
+                print("Choose 1, 2, 3, 4, or Q.")
+        except EOFError:
+            return
+        except ValueError as error:
+            print(error)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, epilog="Motor calls: " + ", ".join(COMMANDS.values()))
@@ -100,10 +143,13 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=4444)
     parser.add_argument("--resume", action="store_true", help="Resume verified CPU1 when using --program")
     parser.add_argument("--interactive", action="store_true", help="Stay at the prompt after the initial call")
+    parser.add_argument("--easy", action="store_true", help="Open the numbered M1 controls")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Motor function and positional parameters")
     args = parser.parse_args(argv)
     if args.ram_dir and args.resume:
         parser.error("--resume applies to --program")
+    if args.easy and args.command:
+        parser.error("--easy opens the menu without an initial command")
     interactive = args.interactive or not args.command
     call = None
     if args.command:
@@ -122,4 +168,5 @@ def main(argv=None):
         if call is not None:
             _display(_invoke(motor, *call))
         if interactive:
-            run_console(motor)
+            console = run_easy_controls if args.easy else run_console
+            console(motor)

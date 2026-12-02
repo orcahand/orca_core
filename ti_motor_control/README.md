@@ -87,6 +87,23 @@ The server remains available for the Operate action.
 If staging fails, record the error and follow recovery. Proceed to Operate
 after staging succeeds in the same logic-power session.
 
+## Easy Controls for M1
+
+After **2 — Boot RAM** succeeds, choose **6 — Easy Controls for M1** when the
+powered setup is ready. Initialization briefly enables PWM on all six channels
+for current-offset calibration. The menu opens once both cores initialize.
+
+| Key | Action |
+| --- | --- |
+| `1` | Start M1 at the displayed speed target. |
+| `2` | Request a stop and verify that the controller reports inactive. |
+| `3` | Enter a speed in electrical Hz and see the target read back. Press Enter to keep the current target. |
+| `4` | Show run state, measured speed, target speed, current, bus voltage and faults. |
+| `Q` | Stop M1, restore the session's original settings and return to the BAT menu. |
+
+Each choice takes effect when you press Enter. Use the bench supply stop if
+communication drops during motion.
+
 ## Initialize the drives and open the M1 prompt
 
 1. Confirm the motor profile, encoder setup, supply and clearance. Apply drive
@@ -250,13 +267,15 @@ The menu is available by running `motor_control.bat` without arguments.
 ```bat
 motor_control.bat -Action check
 motor_control.bat -Action boot
+motor_control.bat -Action easy
 motor_control.bat -Action operate
 motor_control.bat -Action stop
 ```
 
 Boot and Operate follow the same hardware conditions described above.
-Operate opens an interactive prompt. The launcher returns to its menu after
-the control session ends.
+Easy opens the numbered controls. Operate opens the interactive `ti-motor>`
+prompt. In menu mode, the launcher returns to its menu after the control
+session ends.
 
 To invoke a function directly, first complete **Boot RAM**. From this folder,
 run Python with the staged image directory and a function with its parameters.
@@ -266,6 +285,9 @@ both connections on exit. Follow the Operate power and calibration steps above.
 ```bat
 python -m ti_motor --ram-dir build/ti-ram get_position degrees
 ```
+
+To open Easy Controls directly from Python's command line, use
+`python -m ti_motor --ram-dir build/ti-ram --easy` after Boot RAM.
 
 Use `--interactive` to keep the motor prompt open after a call. For example:
 

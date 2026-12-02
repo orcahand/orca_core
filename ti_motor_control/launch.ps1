@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('menu', 'check', 'boot', 'operate', 'stop')]
+    [ValidateSet('menu', 'check', 'boot', 'operate', 'easy', 'stop')]
     [string]$Action = 'menu'
 )
 
@@ -59,6 +59,21 @@ function Stop-Server {
     & $serverScript -Stop -RuntimeDirectory $runtime
 }
 
+function Start-ControlSession([string]$Mode) {
+    Find-Python
+    Write-Host 'Initialization briefly enables PWM on all six channels for current-offset calibration.'
+    Write-Host 'Use the documented Leadshine setup and 0.3 A M1 profile.'
+    try {
+        & $script:pythonCommand @script:pythonArgs -u $benchScript $Mode --port $port
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Control session failed. If communication was lost, switch off motor supply power and follow README.md.'
+        }
+    } finally {
+        Stop-Server
+    }
+    Write-Host 'Control session ended. Use Boot RAM again for the next session.'
+}
+
 function Invoke-Operation([string]$SelectedAction) {
     switch ($SelectedAction) {
         'check' { Test-Setup }
@@ -74,23 +89,10 @@ function Invoke-Operation([string]$SelectedAction) {
                 Stop-Server
                 throw
             }
-            Write-Host 'RAM staging passed. Choose Operate when the powered setup is ready.'
+            Write-Host 'RAM staging passed. Choose 6 for Easy Controls or 3 for the command prompt.'
         }
-        'operate' {
-            Find-Python
-            Write-Host 'Operate starts powered current-offset calibration on all six channels.'
-            Write-Host 'Use the documented Leadshine setup and 0.3 A M1 profile.'
-            Write-Host 'The motor prompt follows successful initialization. Enter exit to finish.'
-            try {
-                & $script:pythonCommand @script:pythonArgs -u $benchScript controls --port $port
-                if ($LASTEXITCODE -ne 0) {
-                    throw 'Control session failed. If communication was lost, switch off motor supply power and follow README.md.'
-                }
-            } finally {
-                Stop-Server
-            }
-            Write-Host 'Control session ended. Use Boot RAM again for the next session.'
-        }
+        'operate' { Start-ControlSession 'controls' }
+        'easy' { Start-ControlSession 'easy' }
         'stop' {
             Write-Host 'Finish motor control with exit before stopping the server. Use the bench supply stop if communication is lost.'
             Stop-Server
@@ -111,6 +113,7 @@ try {
         Write-Host '3  Operate M1'
         Write-Host '4  Stop the server'
         Write-Host '5  Show operating instructions'
+        Write-Host '6  Easy Controls for M1'
         Write-Host 'Q  Quit'
         $selection = Read-Host 'Select'
         if ($selection -eq 'q') {
@@ -124,7 +127,8 @@ try {
                 '3' { Invoke-Operation 'operate' }
                 '4' { Invoke-Operation 'stop' }
                 '5' { Get-Content -LiteralPath (Join-Path $packageRoot 'README.md') }
-                default { Write-Host 'Select 1, 2, 3, 4, 5, or Q.' }
+                '6' { Invoke-Operation 'easy' }
+                default { Write-Host 'Select 1 through 6 or Q.' }
             }
         } catch {
             Write-Host $_.Exception.Message -ForegroundColor Red

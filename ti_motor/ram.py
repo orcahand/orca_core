@@ -112,16 +112,17 @@ def open_ram_motor(*, directory=OUT, port=4444, restore_settings=False):
 
 
 def main():
-    from .cli import run_console
+    from .cli import run_console, run_easy_controls
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["stage", "controls"])
+    parser.add_argument("action", choices=["stage", "controls", "easy"])
     parser.add_argument("--port", type=int, default=4444)
     parser.add_argument("--directory", default=OUT)
     args = parser.parse_args()
-    if args.action == "controls":
+    if args.action != "stage":
+        console = run_easy_controls if args.action == "easy" else run_console
         with open_ram_motor(directory=args.directory, port=args.port, restore_settings=True) as motor:
-            run_console(motor)
+            console(motor)
     else:
         images = check_pair(args.directory)
         with ExitStack() as stack:

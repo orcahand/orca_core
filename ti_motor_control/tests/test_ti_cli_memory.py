@@ -186,6 +186,22 @@ class TiMotorTests(unittest.TestCase):
         session.assert_called_once_with(directory="images", port=6000, restore_settings=False)
         self.assertEqual(output.getvalue().strip(), "-180.0")
 
+    def test_easy_menu_changes_speed_and_confirms_stop(self):
+        self.target.seed("speedRef_Hz", 5.0)
+        with patch("builtins.input", side_effect=[
+            "3", "invalid", "3", "12.5", "1", "4", "2", "q"
+        ]), contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.motor._session(restore_settings=True):
+                cli.run_easy_controls(self.motor)
+        self.assertIn("Target set to 12.5 Hz", output.getvalue())
+        self.assertIn("Run requested at 12.5 Hz", output.getvalue())
+        self.assertIn("run request on", output.getvalue())
+        self.assertIn("Stop confirmed by the controller", output.getvalue())
+        self.assertEqual(self.motor.get_velocity_target(), 5.0)
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+        address = self.target.fields["flagEnableRunAndIdentify"]["address"]
+        self.assertEqual([w["value"] for w in self.target.writes if w["address"] == address], [1, 0, 0])
+
     def test_fragmented_large_json_response_is_read_completely(self):
         client_socket, peer = socket.socketpair()
         client_socket.settimeout(2)
