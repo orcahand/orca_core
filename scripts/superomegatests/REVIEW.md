@@ -57,7 +57,7 @@ restore. On the latest connection CPU1 was halted at `0x3FEAA2`. Both available
 CPU1 program versions failed verification at program address `0x080001`.
 The downloaded archive copies contain the same older CPU1 executable.
 
-Both flash-linked programs and both RAM programs compiled offline. All 13
+Both flash-linked programs and both RAM programs compiled offline. All 15
 targeted tests pass. Both RAM images passed load-range and hash checks.
 Their transfer chunks were reconstructed and compared byte for byte with the
 executables. A one-off compile check confirmed the CLI's 43 field expressions
@@ -79,6 +79,14 @@ The server was stopped again. Recovery with board logic powered remains pending.
 Steady 15 Hz tracking, direction and recovery after this link failure remain
 unverified. The flash-linked builds have never been loaded. The RAM path was
 selected to respect the user's instruction to preserve flash.
+
+A subsequent operator run stopped after about half a second without an operator
+stop command. CPU2 JTAG error -1135 preceded failed CPU1 memory access. The
+correct active-flag read and cleanup stop write both failed. The operator
+confirmed motor supply off. Physical stop causality remains undetermined.
+The CLI now treats target-write failures as fatal and preserves the first
+exception through a failed stop/restore attempt. Two regression tests cover
+failed writes and cleanup failures. Logs were saved locally under build/diagnostics.
 
 ## Review before powered testing
 

@@ -1,6 +1,7 @@
 import argparse
 import os
 import struct
+import sys
 from DSSClient import DSSClient
 
 # Key-value map: keyword -> (hex_address, data_type, description)
@@ -271,19 +272,26 @@ def main():
                 try:
                     write_var(client, parts[0], parts[1])
                     print(f"Set {parts[0]} -> {parts[1]}")
-                except (ValueError, RuntimeError) as error:
+                except ValueError as error:
                     print(error)
 
             else:
                 print(f"Unknown command or keyword '{parts[0]}'. Type 'help' for options.")
 
     finally:
+        session_failed = sys.exc_info()[0] is not None
         try:
             if verified:
                 print("\nStopping motor and restoring writable settings...")
-                write_var(client, "flagEnableRunAndIdentify", "0")
-                initial_snapshot.pop("flagEnableRunAndIdentify", None)
-                restore_snapshot(client, initial_snapshot)
+                try:
+                    write_var(client, "flagEnableRunAndIdentify", "0")
+                    initial_snapshot.pop("flagEnableRunAndIdentify", None)
+                    restore_snapshot(client, initial_snapshot)
+                except (OSError, RuntimeError) as cleanup_error:
+                    print(f"Cleanup failed: {cleanup_error}")
+                    print("Switch off motor supply power. The stop and settings restore could not be completed.")
+                    if not session_failed:
+                        raise
         finally:
             client.close()
 

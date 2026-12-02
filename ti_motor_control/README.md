@@ -245,7 +245,7 @@ installations and should update `settings.json` for that PC.
 | `build/ti-ram` | Exact RAM executables, symbols, maps, hashes and build logs. |
 | `build/ti-bringup/target-cjtag.ccxml` | F28P650DK9 XDS110 target configuration. |
 | `build/ti-bringup/firmware-sources.zip` | Prepared source projects and generated configuration for review or rebuild. |
-| `tests` | The 13 targeted offline protocol and staging tests. |
+| `tests` | The 15 targeted offline protocol and staging tests. |
 
 The package retains the source's notices and the project `LICENSE`.
 Optional review commands, run from this folder, are:
@@ -279,3 +279,17 @@ After supply power was switched off, a read-only recovery attempt failed with
 `-2131`. Powered recovery and sustained speed/direction testing remain pending.
 The standalone Windows wrapper is checked offline for relocation and setup.
 The powered test above used the included underlying scripts.
+
+A subsequent operator run on December 1 moved M1 for about half a second before
+it stopped without an operator stop command. The first enable write succeeded.
+The next write and the correctly spelled `read flagRunIdentAndOnLine` failed
+with memory-access error `0x200000`. TI's server log recorded CPU2 JTAG error
+`-1135` first. Cleanup's stop write also failed. The log establishes a lost
+debug connection. The reason for the physical stop remains undetermined.
+The operator then switched off motor supply power.
+
+The updated CLI exits on the first failed target write, attempts its stop and
+restore cleanup, and preserves the original error if cleanup also fails. It
+prints an explicit supply-off instruction on cleanup failure. All 15 offline
+tests pass, including the communication-error regressions. Debug-link stability
+under powered motor operation still requires investigation.

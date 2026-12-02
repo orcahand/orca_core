@@ -166,6 +166,44 @@ class TiCliMemoryTests(unittest.TestCase):
         self.assertEqual(run_writes, [0])
         self.assertEqual(server.memory[run_address], 0)
 
+    def test_failed_target_write_aborts_and_preserves_original_error(self):
+        from unittest.mock import Mock
+
+        server = Mock()
+        server.execute.return_value = {"status": "OK"}
+        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out"]), \
+                patch.object(cli, "DSSClient", return_value=server), \
+                patch.object(cli, "verify_firmware"), \
+                patch.object(cli, "read_var", return_value=1), \
+                patch.object(cli, "capture_snapshot", return_value={}), \
+                patch.object(cli, "write_var", side_effect=[RuntimeError("original write failed"),
+                                                          RuntimeError("cleanup failed")]) as write, \
+                patch("builtins.input", return_value="flagEnableRunAndIdentify 1") as user_input, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(RuntimeError, "original write failed"):
+                cli.main()
+        user_input.assert_called_once()
+        self.assertEqual([call.args[2] for call in write.call_args_list], ["1", "0"])
+        server.close.assert_called_once()
+        self.assertIn("Switch off motor supply power", output.getvalue())
+
+    def test_cleanup_failure_after_exit_is_reported_as_failure(self):
+        from unittest.mock import Mock
+
+        server = Mock()
+        server.execute.return_value = {"status": "OK"}
+        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out"]), \
+                patch.object(cli, "DSSClient", return_value=server), \
+                patch.object(cli, "verify_firmware"), \
+                patch.object(cli, "read_var", return_value=1), \
+                patch.object(cli, "capture_snapshot", return_value={}), \
+                patch.object(cli, "write_var", side_effect=RuntimeError("stop failed")), \
+                patch("builtins.input", return_value="exit"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "stop failed"):
+                cli.main()
+        server.close.assert_called_once()
+
     def test_fragmented_large_json_response_is_read_completely(self):
         from DSSClient import DSSClient
 
