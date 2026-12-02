@@ -3,6 +3,11 @@
 See [REVIEW.md](REVIEW.md) for the branch history, saved artifacts, verification
 results and remaining hardware checks.
 
+The importable `ti_motor` API is also used by the existing motor prompt.
+See the [Windows kit guide](../../ti_motor_control/README.md) for Python
+examples and commands with parameters, including `get_position degrees`,
+`get_velocity`, `set_velocity 15`, `start`, and `stop`.
+
 **The RAM build passed its first powered bench test on December 1.** Both cores
 initialized, M1 telemetry was live, and a speed-reference write read back
 correctly. A brief run produced encoder movement that the operator also observed.

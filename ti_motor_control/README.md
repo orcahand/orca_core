@@ -102,7 +102,31 @@ after staging succeeds in the same logic-power session.
    0.3 A, a run request of 0 and faults of 0.
 
 Use the prompt in this window to read and write M1. Keep this window open during
-control. The wrapper holds CPU2's connection while the CLI controls CPU1.
+control. The motor session holds both debug connections.
+
+## Motor functions at the prompt
+
+Enter a function followed by its arguments, one command per line.
+
+| Command | Action |
+| --- | --- |
+| `get_position` | Read motor shaft position in turns relative to the firmware's encoder reference. |
+| `get_position degrees`, `get_position radians`, `get_position counts` | Select an output unit. Counts are the raw single-turn encoder reading and wrap each revolution. |
+| `get_velocity` | Read the measured signed speed in electrical Hz. |
+| `get_velocity_target` | Read the requested speed in electrical Hz. |
+| `set_velocity 15.0` | Set the signed speed reference in electrical Hz. |
+| `get_current`, `get_current_limit` | Read measured stator current or the configured current limit in amps. |
+| `set_current_limit 0.3` | Set the current limit in amps. Use the matching motor profile. |
+| `get_status` | Read initialization, run request, active state, faults, voltage and interrupt count. |
+| `get VdcBus_V`, `set speedRef_Hz 15.0` | Read a named firmware field or write a supported setting. |
+| `start`, `stop` | Set or clear the run request. Start checks initialization and faults. Stop checks that the controller reports inactive. |
+| `reset speedRef_Hz`, `reset` | Restore a setting or stop and restore the settings captured when the prompt opened. |
+
+The position reading describes the motor shaft relative to the firmware's
+encoder reference. The reference can change as M1 enters closed-loop control.
+Commanding or holding a position requires a position controller in the firmware.
+`read FIELD` and `FIELD VALUE` remain available. Type `help` for the full
+list of firmware fields.
 
 ## Read values before motion
 
@@ -230,6 +254,57 @@ Boot and Operate follow the same hardware conditions described above.
 Operate opens an interactive prompt. The launcher returns to its menu after
 the control session ends.
 
+To invoke a function directly, first complete **Boot RAM**. From this folder,
+run Python with the staged image directory and a function with its parameters.
+This claims the staged session, completes powered initialization, and releases
+both connections on exit. Follow the Operate power and calibration steps above.
+
+```bat
+python -m ti_motor --ram-dir build/ti-ram get_position degrees
+```
+
+Use `--interactive` to keep the motor prompt open after a call. For example:
+
+```bat
+python -m ti_motor --ram-dir build/ti-ram --interactive set_velocity 15.0
+```
+
+Setting a velocity reference leaves the run request unchanged. Use `start` and
+`stop` at the prompt when ready. If using a non-default port in `settings.json`,
+pass the same base port with `--port`. Boot RAM again before opening a new
+staged session.
+
+## Import the Python library
+
+Run Python from this folder, or include this folder on the importing project's
+Python path. After **Boot RAM** succeeds, this example opens both cores,
+completes powered initialization and reads telemetry. Use the same powered
+calibration conditions as **Operate M1**.
+
+```python
+from ti_motor import open_ram_motor
+
+with open_ram_motor(directory="build/ti-ram", port=4444) as motor:
+    print(motor.get_status())
+    print(motor.get_position("degrees"))
+    print(motor.get_velocity())
+    motor.set_current_limit(0.3)
+    motor.set_velocity(15.0)
+    print(motor.get_velocity_target())
+```
+
+Use `motor.start()` and `motor.stop()` inside the same session for motion.
+The context attempts a stop if it issued a run request and then releases both
+connections. Pass `restore_settings=True` to also capture and restore writable
+settings, as the console does. TI's server halts the cores on disconnect. If
+JTAG fails during motion, use the physical supply stop.
+
+For an already initialized CPU1 session with a matching symbol file, use
+`MotorController.connect(program, port=4444, resume=True)`. This path verifies
+the image and resolves addresses. It assumes CPU2 is already initialized if the
+firmware depends on it. Omit `resume` to leave the core's run state as found
+while the connection is open.
+
 ## Files, sharing and review
 
 Share this entire folder or its ZIP. The runtime folder in the Windows temporary
@@ -240,12 +315,13 @@ installations and should update `settings.json` for that PC.
 | --- | --- |
 | `motor_control.bat` and `launch.ps1` | Windows entry point, menu and action handling. |
 | `settings.json` | Local CCS path, optional Python executable and base port. |
+| `ti_motor` | Importable motor API, terminal entry point and RAM boot logic. |
 | `scripts/superomegatests` | The tested DSS client, server and motor CLI. |
 | `scripts/superomegatests/ram_test` | RAM uploader, validator, builder and linker layout. |
 | `build/ti-ram` | Exact RAM executables, symbols, maps, hashes and build logs. |
 | `build/ti-bringup/target-cjtag.ccxml` | F28P650DK9 XDS110 target configuration. |
 | `build/ti-bringup/firmware-sources.zip` | Prepared source projects and generated configuration for review or rebuild. |
-| `tests` | The 15 targeted offline protocol and staging tests. |
+| `tests` | Offline tests for the motor API, CLI, DSS protocol and RAM staging. |
 
 The package retains the source's notices and the project `LICENSE`.
 Optional review commands, run from this folder, are:

@@ -1,12 +1,10 @@
 import struct
-import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/superomegatests/ram_test"))
-import bench_ram
-from check_images import verify_image
+from ti_motor import ram as bench_ram
+from ti_motor._ram_images import verify_image
 
 
 def executable():

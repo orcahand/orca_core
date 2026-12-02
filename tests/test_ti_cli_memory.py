@@ -1,221 +1,199 @@
-"""Check the motor CLI against the installed DSS TestServer command contract."""
+"""Exercise the public motor API and CLI using an in-memory DSS target."""
 
-import importlib.util
-from pathlib import Path
-import sys
-import unittest
-from unittest.mock import patch
-import json
-import socket
-import threading
 import contextlib
 import io
+import json
+import math
+import socket
+import struct
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from ti_motor import MotorController
+from ti_motor import cli, controller
+from ti_motor._dss import DSSClient
 
 
-SOURCE_DIR = Path(__file__).resolve().parents[1] / "scripts" / "superomegatests"
-sys.path.insert(0, str(SOURCE_DIR))
-SPEC = importlib.util.spec_from_file_location(
-    "ti_memory_cli", SOURCE_DIR / "omegasuperultimateamazingsuperbextraviganttests.py"
-)
-cli = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(cli)
-
-
-class FakeDssServer:
-    def __init__(self, fail=False):
+class FakeTarget:
+    def __init__(self, offset=0x2000):
+        self.fields = {
+            key: {"address": offset + 4 * index, "words": struct.calcsize(controller.FIELD_FORMATS[dtype]) // 2}
+            for index, (key, (dtype, _)) in enumerate(controller.MOTOR_FIELDS_INFO.items())
+        }
         self.memory = {}
-        self.fail = fail
         self.requests = []
+        self.closed = False
+        self.rejected_program = False
+        self.reply_error = None
+        self.seed("flagInitializeDone", 1)
+
+    def seed(self, key, value):
+        dtype = controller.MOTOR_FIELDS_INFO[key][0]
+        self.memory[self.fields[key]["address"]] = int.from_bytes(
+            struct.pack("<" + controller.FIELD_FORMATS[dtype], value), "little"
+        )
+
+    def open(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
     def execute(self, command):
         self.requests.append(command)
-        if self.fail:
-            return {"status": "FAIL", "message": "Target is not connected"}
-        address = command["address"]
-        if command["name"] == "writeData":
-            assert "value" in command and "values" not in command
-            for offset in range(command["typeSize"] // 16):
-                self.memory[address + offset] = (command["value"] >> (16 * offset)) & 0xFFFF
+        name = command["name"]
+        if name == "verifyProgram" and self.rejected_program:
+            return {"status": "FAIL", "message": "program differs"}
+        if name in {"connect", "verifyProgram", "runAsynch"}:
             return {"status": "OK"}
-        if command["name"] == "readData":
-            return {"status": "OK", "value": self.memory.get(address, 0)}
+        if name == "resolveAddresses":
+            return {"status": "OK", "fields": self.fields}
+        if self.reply_error:
+            return {"status": "FAIL", "message": self.reply_error}
+        if name == "writeData":
+            assert "value" in command and "values" not in command
+            self.memory[command["address"]] = command["value"]
+            return {"status": "OK"}
+        if name == "readData":
+            value = self.memory.get(command["address"], 0)
+            return {"status": "OK", "value": value}
         raise AssertionError(command)
 
+    @property
+    def writes(self):
+        return [request for request in self.requests if request["name"] == "writeData"]
 
-class TiCliMemoryTests(unittest.TestCase):
+
+class TiMotorTests(unittest.TestCase):
     def setUp(self):
-        self.original_map = dict(cli.MOTOR_VARS)
+        self.target = FakeTarget()
+        self.motor = MotorController(self.target, "example.out")
 
-    def tearDown(self):
-        cli.MOTOR_VARS.clear()
-        cli.MOTOR_VARS.update(self.original_map)
+    def test_velocity_current_and_run_round_trip(self):
+        self.motor.set_velocity(-15.0)
+        self.motor.set_current_limit("0.3")
+        self.motor.start()
+        self.assertEqual(self.motor.get_velocity_target(), -15.0)
+        self.assertAlmostEqual(self.motor.get_current_limit(), 0.3)
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 1)
+        self.motor.stop()
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+        self.assertEqual(self.target.writes[0]["typeSize"], 32)
+        self.assertEqual(self.target.writes[-1]["typeSize"], 16)
 
-    def test_current_limit_speed_and_run_flag_round_trip(self):
-        server = FakeDssServer()
-        for key, value in (("maxCurrent_A", "0.5"), ("speedRef_Hz", "15.0"),
-                           ("flagEnableRunAndIdentify", "1")):
-            with self.subTest(key=key):
-                cli.write_var(server, key, value)
-                self.assertEqual(cli.read_var(server, key), float(value))
-        self.assertEqual(server.requests[0]["value"], 0x3F000000)
-        self.assertEqual(server.requests[0]["typeSize"], 32)
+    def test_position_units_and_signed_velocity(self):
+        self.target.seed("angle_pu", -1.25)
+        self.target.seed("encNow", 2927)
+        self.target.seed("speed_Hz", -4.5)
+        self.assertEqual(self.motor.get_position(), -1.25)
+        self.assertEqual(self.motor.get_position("degrees"), -450.0)
+        self.assertAlmostEqual(self.motor.get_position("radians"), -2.5 * math.pi)
+        self.assertEqual(self.motor.get_position("counts"), 2927)
+        self.assertEqual(self.motor.get_velocity(), -4.5)
+        self.assertEqual(self.target.requests[-1]["typeSize"], 32)
 
-    def test_restore_uses_the_same_valid_write_protocol(self):
-        server = FakeDssServer()
-        cli.restore_snapshot(server, {"speedRef_Hz": [0, 0x4170]})
-        self.assertEqual(cli.read_var(server, "speedRef_Hz"), 15.0)
+    def test_invalid_settings_are_rejected_without_writes(self):
+        for args in (("ISRCount", "3"), ("angle_pu", 1), ("speedRef_Hz", "nan"),
+                     ("flagEnableRestart", "2"), ("speedRef_Hz", 1e100)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.motor.set(*args)
+        with self.assertRaisesRegex(ValueError, "Position unit"):
+            self.motor.get_position("meters")
+        self.assertEqual(self.target.writes, [])
 
-    def test_server_failures_are_reported(self):
-        server = FakeDssServer(fail=True)
-        for action in (lambda: cli.write_var(server, "speedRef_Hz", "15.0"),
-                       lambda: cli.read_var(server, "speedRef_Hz")):
-            with self.assertRaisesRegex(RuntimeError, "Target is not connected"):
-                action()
+    def test_start_and_legacy_enable_check_faults(self):
+        self.target.seed("faultMtrUse", 2)
+        for start in (self.motor.start, lambda: self.motor.set("flagEnableRunAndIdentify", "1")):
+            with self.assertRaisesRegex(ValueError, "Cannot start"):
+                start()
+        self.assertEqual(self.target.writes, [])
 
-    def test_read_only_status_is_never_written_or_snapshotted(self):
-        server = FakeDssServer()
-        with self.assertRaisesRegex(ValueError, "read-only"):
-            cli.write_var(server, "ISRCount", "0")
-        snapshot = cli.capture_snapshot(server)
-        self.assertNotIn("ISRCount", snapshot)
-        self.assertNotIn("faultMtrNow", snapshot)
+    def test_motor_instances_keep_independent_symbol_addresses(self):
+        other = FakeTarget(offset=0x4000)
+        second = MotorController(other, "other.out")
+        self.motor.set_velocity(12.0)
+        second.set_velocity(44.0)
+        self.assertEqual(self.motor.get_velocity_target(), 12.0)
+        self.assertEqual(second.get_velocity_target(), 44.0)
 
-    def test_unmatched_firmware_blocks_resume_and_writes(self):
-        commands = []
-
-        class RejectedProgram:
-            def open(self):
-                pass
-
-            def close(self):
-                pass
-
-            def execute(self, command):
-                commands.append(command["name"])
-                if command["name"] == "connect":
-                    return {"status": "OK"}
-                return {"status": "FAIL", "message": "program differs"}
-
-        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out", "--resume"]), \
-                patch.object(cli, "DSSClient", return_value=RejectedProgram()):
+    def test_mismatched_firmware_blocks_resume_and_writes(self):
+        target = FakeTarget()
+        target.rejected_program = True
+        with patch.object(controller, "DSSClient", return_value=target):
             with self.assertRaisesRegex(RuntimeError, "program differs"):
-                cli.main()
-        self.assertEqual(commands, ["connect", "verifyProgram"])
+                with MotorController.connect("example.out", resume=True):
+                    self.fail("Mismatched firmware opened")
+        self.assertEqual([request["name"] for request in target.requests], ["connect", "verifyProgram"])
+        self.assertTrue(target.closed)
 
-    def test_verified_symbols_replace_stale_addresses(self):
-        relocated = {
-            key: {"address": 0x2000 + index * 4, "words": cli.get_word_count(dtype)}
-            for index, (key, (_, dtype, _)) in enumerate(cli.MOTOR_VARS.items())
-        }
+    def test_wrong_symbol_size_rejected(self):
+        self.target.fields["speedRef_Hz"]["words"] = 1
+        with self.assertRaisesRegex(RuntimeError, "Firmware type size differs for speedRef_Hz"):
+            MotorController(self.target, "example.out")
 
-        class Symbols:
-            def execute(self, command):
-                if command["name"] == "verifyProgram":
-                    return {"status": "OK"}
-                return {"status": "OK", "fields": relocated}
-
-        cli.verify_firmware(Symbols(), "example.out")
-        for key, field in relocated.items():
-            self.assertEqual(cli.MOTOR_VARS[key][0], field["address"])
-
-    def test_invalid_symbol_size_leaves_the_address_map_unchanged(self):
-        original = dict(cli.MOTOR_VARS)
-        fields = {
-            key: {"address": 0x2000 + index * 4, "words": cli.get_word_count(dtype)}
-            for index, (key, (_, dtype, _)) in enumerate(original.items())
-        }
-        fields["speedRef_Hz"]["words"] = 1
-
-        class WrongSize:
-            def execute(self, command):
-                return {"status": "OK", "fields": fields}
-
-        with self.assertRaisesRegex(RuntimeError, "type size differs"):
-            cli.verify_firmware(WrongSize(), "example.out")
-        self.assertEqual(cli.MOTOR_VARS, original)
-
-    def test_exit_stops_the_motor_without_restoring_an_initial_run_request(self):
-        class ReadyServer(FakeDssServer):
-            def open(self):
-                pass
-
-            def close(self):
-                pass
-
-            def execute(self, command):
-                name = command["name"]
-                if name in ("connect", "verifyProgram", "resolveAddresses"):
-                    self.requests.append(command)
-                    return {"status": "OK", "fields": {
-                        key: {"address": address, "words": cli.get_word_count(dtype)}
-                        for key, (address, dtype, _) in cli.MOTOR_VARS.items()
-                    }}
-                return super().execute(command)
-
-        server = ReadyServer()
-        run_address = cli.MOTOR_VARS["flagEnableRunAndIdentify"][0]
-        server.memory[run_address] = 1
-        server.memory[cli.MOTOR_VARS["flagInitializeDone"][0]] = 1
-        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out"]), \
-                patch.object(cli, "DSSClient", return_value=server), \
-                patch("builtins.input", return_value="exit"), \
-                contextlib.redirect_stdout(io.StringIO()):
-            cli.main()
-        run_writes = [request["value"] for request in server.requests
-                      if request["name"] == "writeData" and request["address"] == run_address]
-        self.assertEqual(run_writes, [0])
-        self.assertEqual(server.memory[run_address], 0)
+    def test_session_stops_and_restores_without_reenabling(self):
+        self.target.seed("flagEnableRunAndIdentify", 1)
+        self.target.seed("speedRef_Hz", 5.0)
+        with self.motor._session(restore_settings=True):
+            self.motor.set_velocity(15.0)
+        self.assertEqual(self.motor.get_velocity_target(), 5.0)
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+        run_address = self.target.fields["flagEnableRunAndIdentify"]["address"]
+        self.assertEqual([w["value"] for w in self.target.writes if w["address"] == run_address], [0])
 
     def test_failed_target_write_aborts_and_preserves_original_error(self):
-        from unittest.mock import Mock
-
-        server = Mock()
-        server.execute.return_value = {"status": "OK"}
-        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out"]), \
-                patch.object(cli, "DSSClient", return_value=server), \
-                patch.object(cli, "verify_firmware"), \
-                patch.object(cli, "read_var", return_value=1), \
-                patch.object(cli, "capture_snapshot", return_value={}), \
-                patch.object(cli, "write_var", side_effect=[RuntimeError("original write failed"),
-                                                          RuntimeError("cleanup failed")]) as write, \
-                patch("builtins.input", return_value="flagEnableRunAndIdentify 1") as user_input, \
-                contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch.object(self.motor, "set_velocity", side_effect=RuntimeError("original write failed")), \
+                patch.object(self.motor, "stop", side_effect=RuntimeError("stop failed")) as stop, \
+                patch("builtins.input", return_value="set_velocity 15") as user_input, \
+                contextlib.redirect_stdout(io.StringIO()), self.assertLogs("ti_motor.controller", level="ERROR") as log:
             with self.assertRaisesRegex(RuntimeError, "original write failed"):
-                cli.main()
+                with self.motor._session(restore_settings=True):
+                    cli.run_console(self.motor)
         user_input.assert_called_once()
-        self.assertEqual([call.args[2] for call in write.call_args_list], ["1", "0"])
-        server.close.assert_called_once()
-        self.assertIn("Switch off motor supply power", output.getvalue())
+        stop.assert_called_once()
+        self.assertIn("Switch off motor supply power", log.output[0])
 
-    def test_cleanup_failure_after_exit_is_reported_as_failure(self):
-        from unittest.mock import Mock
+    def test_failed_stop_is_reported_when_session_would_succeed(self):
+        with patch.object(self.motor, "stop", side_effect=RuntimeError("stop failed")), \
+                self.assertLogs("ti_motor.controller", level="ERROR"), self.assertRaisesRegex(RuntimeError, "stop failed"):
+            with self.motor._session(restore_settings=True):
+                pass
 
-        server = Mock()
-        server.execute.return_value = {"status": "OK"}
-        with patch.object(sys, "argv", ["ti-cli", "--program", "example.out"]), \
-                patch.object(cli, "DSSClient", return_value=server), \
-                patch.object(cli, "verify_firmware"), \
-                patch.object(cli, "read_var", return_value=1), \
-                patch.object(cli, "capture_snapshot", return_value={}), \
-                patch.object(cli, "write_var", side_effect=RuntimeError("stop failed")), \
-                patch("builtins.input", return_value="exit"), \
-                contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(RuntimeError, "stop failed"):
-                cli.main()
-        server.close.assert_called_once()
+    def test_stop_reports_controller_that_stays_active(self):
+        self.target.seed("flagRunIdentAndOnLine", 1)
+        with patch.object(controller.time, "monotonic", side_effect=[0, 1.1]):
+            with self.assertRaisesRegex(RuntimeError, "still reports active"):
+                self.motor.stop()
+        self.assertEqual(self.target.writes[-1]["value"], 0)
+
+    def test_cli_dispatches_parameters_and_legacy_commands(self):
+        with patch("builtins.input", side_effect=[
+            "set_velocity -15.0", "read speedRef_Hz", "get_position degrees",
+            "flagEnableRunAndIdentify 1", "stop", "exit"
+        ]), contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.run_console(self.motor)
+        self.assertIn("-15.0", output.getvalue())
+        self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
+        address = self.target.fields["flagEnableRunAndIdentify"]["address"]
+        self.assertEqual([w["value"] for w in self.target.writes if w["address"] == address], [1, 0])
+
+    def test_one_shot_cli_calls_library_with_parameter(self):
+        self.target.seed("angle_pu", -0.5)
+        session = Mock(return_value=contextlib.nullcontext(self.motor))
+        with patch.object(cli, "open_ram_motor", session), contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.main(["--ram-dir", "images", "--port", "6000", "get_position", "degrees"])
+        session.assert_called_once_with(directory="images", port=6000, restore_settings=False)
+        self.assertEqual(output.getvalue().strip(), "-180.0")
 
     def test_fragmented_large_json_response_is_read_completely(self):
-        from DSSClient import DSSClient
-
         client_socket, peer = socket.socketpair()
         client_socket.settimeout(2)
-        peer.settimeout(2)
         expected = {"status": "OK", "message": "x" * 4096}
 
         def respond():
-            with peer:
-                with peer.makefile("rb") as request:
-                    request.readline()
+            with peer, peer.makefile("rb") as request:
+                request.readline()
                 encoded = (json.dumps(expected) + "\n").encode()
                 for offset in range(0, len(encoded), 173):
                     peer.sendall(encoded[offset:offset + 173])
@@ -225,7 +203,6 @@ class TiCliMemoryTests(unittest.TestCase):
         client = DSSClient("unused", 0)
         client.connection = client_socket
         client.reader = client_socket.makefile("rb")
-        client.is_connected = 1
         try:
             self.assertEqual(client.execute({"name": "inspect"}), expected)
         finally:

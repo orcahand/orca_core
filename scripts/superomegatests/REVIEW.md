@@ -48,6 +48,10 @@ git diff 23aead93170dd453b554c13a42d639a230109fa2..85f9227ca0df69203dc15b102f94d
   load/run ranges. `bench_ram.py stage` uploads checked initialized segments,
   waits for CPU1 to assign CPU2's RAM, then uploads CPU2. `controls` releases
   startup, waits for calibration and initialization, and opens the existing CLI.
+- The `ti_motor` package provides typed M1 reads and writes, position and velocity
+  helpers, and a context manager that keeps both debug connections open for
+  the staged RAM session. The prompt and `python -m ti_motor` call the same API.
+  Position comes from encoder feedback. Firmware position targeting is pending.
 
 ## Evidence and limits
 
@@ -57,7 +61,7 @@ restore. On the latest connection CPU1 was halted at `0x3FEAA2`. Both available
 CPU1 program versions failed verification at program address `0x080001`.
 The downloaded archive copies contain the same older CPU1 executable.
 
-Both flash-linked programs and both RAM programs compiled offline. All 15
+Both flash-linked programs and both RAM programs compiled offline. All 18
 targeted tests pass. Both RAM images passed load-range and hash checks.
 Their transfer chunks were reconstructed and compared byte for byte with the
 executables. A one-off compile check confirmed the CLI's 43 field expressions

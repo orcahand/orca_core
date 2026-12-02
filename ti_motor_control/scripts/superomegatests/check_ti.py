@@ -1,12 +1,12 @@
 """Inspect CPU1 and optionally read motor values using verified firmware symbols."""
 
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import time
 
 from DSSClient import DSSClient
+from ti_motor import MotorController
 
 
 def main():
@@ -28,16 +28,11 @@ def main():
         if not args.program:
             print("Connection inspected. Motor telemetry needs a matching --program file.")
             return
-        spec = importlib.util.spec_from_file_location(
-            "ti_memory_cli", Path(__file__).with_name("omegasuperultimateamazingsuperbextraviganttests.py")
-        )
-        cli = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cli)
-        cli.verify_firmware(client, args.program)
+        motor = MotorController(client, args.program)
         keys = ("flagInitializeDone", "VdcBus_V", "ISRCount", "faultMtrNow",
                 "faultMtrUse", "flagEnableRunAndIdentify", "speedRef_Hz", "speed_Hz")
         for sample in range(2):
-            print(json.dumps({key: cli.read_var(client, key) for key in keys}, indent=2))
+            print(json.dumps({key: motor.get(key) for key in keys}, indent=2))
             if sample == 0:
                 time.sleep(0.25)
     finally:
