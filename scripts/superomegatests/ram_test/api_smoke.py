@@ -63,12 +63,24 @@ def check_motor(motor, pulse):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="In motor_control.bat, choose 2 (Boot RAM), wait for staging to pass, "
+               "and leave the launcher open while running this script.",
+    )
     parser.add_argument("--port", type=int, default=4444)
     parser.add_argument("--pulse", action="store_true", help="Request a brief M1 run after verified readback")
     args = parser.parse_args()
-    with open_ram_motor(port=args.port, restore_settings=True) as motor:
-        check_motor(motor, args.pulse)
+    try:
+        with open_ram_motor(port=args.port, restore_settings=True) as motor:
+            check_motor(motor, args.pulse)
+    except ConnectionRefusedError:
+        raise SystemExit(
+            f"TI DSS connection refused on the configured port pair {args.port}/{args.port + 1}.\n"
+            "Open motor_control.bat and choose 2 (Boot RAM). Wait for RAM staging to pass, "
+            "leave the launcher open at its menu, then rerun this script.\n"
+            "If you changed the base port in settings.json, pass the same value with --port."
+        ) from None
 
 
 if __name__ == "__main__":

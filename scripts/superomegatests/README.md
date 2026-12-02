@@ -8,14 +8,21 @@ See the [Windows kit guide](../../ti_motor_control/README.md) for Python
 examples and commands with parameters, including `get_position degrees`,
 `get_velocity`, `set_velocity 15`, `start`, and `stop`.
 
-For a scripted API check, stage the RAM images and use the same bench conditions
-as powered initialization. The default command checks telemetry and setting
-readback with M1 stopped. The optional `--pulse` adds a brief run after a
-10-second countdown.
+For a scripted API check, open `ti_motor_control/motor_control.bat` and choose
+**2 — Boot RAM and verify both cores**. Wait for RAM staging to pass and leave
+the launcher open at its menu. The smoke script uses the staged session in
+place of menu action 3. With the bench ready for powered initialization,
+run the following from the repository root.
 
 ```powershell
 python scripts/superomegatests/ram_test/api_smoke.py
 ```
+
+The default command checks telemetry and setting readback with M1 stopped.
+The optional `--pulse` adds a brief run after a 10-second countdown.
+`WinError 10061` means the local DSS connection was refused. Check that Boot RAM
+succeeded and that the script's `--port` matches the launcher's `Port` setting
+(4444 by default).
 
 **The RAM build passed its first powered bench test on December 1.** Both cores
 initialized, M1 telemetry was live, and a speed-reference write read back
