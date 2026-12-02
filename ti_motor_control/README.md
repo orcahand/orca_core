@@ -124,6 +124,9 @@ Enter a function followed by its arguments, one command per line.
 
 The position reading describes the motor shaft relative to the firmware's
 encoder reference. The reference can change as M1 enters closed-loop control.
+The Python API bench test found spurious multi-turn jumps during both brief
+runs. Use the angle as diagnostic telemetry until the encoder wrap tracking
+is verified.
 Commanding or holding a position requires a position controller in the firmware.
 `read FIELD` and `FIELD VALUE` remain available. Type `help` for the full
 list of firmware fields.
@@ -235,6 +238,7 @@ restoration. Use the physical stop when feedback is unavailable.
 | Expected an idle, halted core | Stop the current control session and start a fresh idle staging session. |
 | Expected the staged CPU1 wait loop and CPU2 RAM entry | Stage both images again in the same logic-power session. |
 | Initialization timeout or a fault value | Stop the session, switch off motor power and inspect the board, calibration and logs. |
+| CPU1 stays uninitialized after warm restaging | A repeat test stalled in this state. Power-cycle the board and reconnect the probe before staging again. |
 | JTAG `-1135` | The tested link failed with this error after a successful run and stop. Perform the recovery procedure. The cause remains unresolved. |
 | IcePick `-2131` | Target registers could not be accessed. The tested supply-off attempt returned this error. Confirm target logic power and wiring before retrying. |
 

@@ -8,6 +8,15 @@ See the [Windows kit guide](../../ti_motor_control/README.md) for Python
 examples and commands with parameters, including `get_position degrees`,
 `get_velocity`, `set_velocity 15`, `start`, and `stop`.
 
+For a scripted API check, stage the RAM images and use the same bench conditions
+as powered initialization. The default command checks telemetry and setting
+readback with M1 stopped. The optional `--pulse` adds a brief run after a
+10-second countdown.
+
+```powershell
+python scripts/superomegatests/ram_test/api_smoke.py
+```
+
 **The RAM build passed its first powered bench test on December 1.** Both cores
 initialized, M1 telemetry was live, and a speed-reference write read back
 correctly. A brief run produced encoder movement that the operator also observed.
@@ -206,6 +215,8 @@ step reached, measured values or the exact error, and the next action.
 | 2026-12-01, 7:23–7:30 p.m. CT | Detected XDS110. Extended startup timeouts after DSS stalled. Both RAM images uploaded and verified, with CPU1 halted at `0xC041`, stage 1, and CPU2 at `0x0`. All 43 M1 fields resolved. Powered calibration completed on both cores. M1 bus was 23.97 V, limit 0.3 A, faults zero, and ISR count advanced. Set speed reference from 5 to 15 Hz and verified readback. Brief run changed encoder 2,927 to 17,798, reported approximately -4.40 Hz, and was visually confirmed by the operator. Stop request and active flag both returned to 0, with speed about -0.059 Hz and fault 0. A later JTAG error -1135 caused memory reads and final settings restoration to fail. Server stopped. | Switch off motor supply, recover JTAG, and inspect state. Steady 15 Hz tracking and direction remain unverified. |
 | 2026-12-01, 7:32 p.m. CT | Operator switched off the bench supply and left laptop USB connected. Restarted DSS for a read-only recovery attempt. Target connection failed with IcePick error -2131, unable to access device register. Stopped the server again. All 13 offline tests passed after the timeout changes. | Recovery remains pending with board logic powered. Start the next session by staging both RAM images again and confirming motor setup before powered calibration. |
 | 2026-12-01, subsequent operator run | Operator reported motion for about half a second followed by a stop without a stop command. First enable write succeeded. A repeated enable write and correctly spelled active-flag read failed with memory-access error 0x200000. Server log recorded CPU2 JTAG error -1135, and cleanup's stop write failed. Operator confirmed motor supply off. Saved debug logs under build/diagnostics. Updated CLI to abort on target-write failure and preserve the original error through failed cleanup. All 15 tests pass. | Investigate powered JTAG stability and the physical stop before another motor run. |
+| 2026-12-01, Python API test | A 0.30-second run at a 15 Hz reference and 0.3 A passed the API's start/stop and readback checks. Both run and active flags were 0 afterward, speed was about -0.005 Hz and faults were 0. The speed reference was restored to 5 Hz and verified while halted. Raw encoder count changed from 28,941 to 13,946. The reported multi-turn angle jumped from -318° to 43,725°. | Treat the multi-turn position as unverified. The encoder source overwrites the angle register before checking CRC, which can pass an unshifted value to wrap tracking when validation fails. |
+| 2026-12-01, Python API repeat | Restaging without a power cycle stalled before motion. CPU2 reported initialized while CPU1 stayed at 0. After a board power cycle, target access returned -2131 until the probe was reconnected. The cold repeat passed and the operator saw M1 move briefly and stop. The encoder changed from 14,109 to 18,581. The multi-turn angle jumped from -155° to 32,351°. Run and active flags were 0, faults were 0, and measured speed settled near zero. Verified 5 Hz restored and stopped DSS. | Use a cold start for repeat tests on this build. Investigate the CPU1 startup stall and record encoder CRC errors before trusting the turn count. |
 
 The December 1 recovery session used a temporary runtime directory. Its stop
 command is:
