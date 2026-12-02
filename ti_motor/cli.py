@@ -123,8 +123,17 @@ def run_easy_controls(motor):
                 active = "Active" if status["flagRunIdentAndOnLine"] else "Inactive"
                 requested = "on" if status[RUN_REQUEST] else "off"
                 print(f"{active} (run request {requested})")
-                print(f"Speed measured {motor.get_velocity():.3f} Hz, target {motor.get_velocity_target():g} Hz")
-                print(f"Current {motor.get_current():.3f} A, DC bus {status['VdcBus_V']:.2f} V")
+                target = motor.get_velocity_target()
+                ramped = motor.get("speed_int_Hz")
+                measured = motor.get_velocity()
+                filtered = motor.get("speedFilter_Hz")
+                print(f"Speed (electrical Hz)  target {target:g}, ramped {ramped:.3f}, "
+                      f"measured {measured:.3f}, filtered {filtered:.3f}")
+                current = motor.get_current()
+                demand = motor.get("IsRef_A")
+                limit = motor.get_current_limit()
+                print(f"Current (A)  measured {current:.3f}, demand {demand:.3f}, limit {limit:g}")
+                print(f"DC bus {status['VdcBus_V']:.2f} V, controller state {motor.get('motorState')}")
                 print(f"Faults now 0x{status['faultMtrNow']:04X}, active 0x{status['faultMtrUse']:04X}")
             else:
                 print("Choose 1, 2, 3, 4, or Q.")

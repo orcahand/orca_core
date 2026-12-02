@@ -98,11 +98,23 @@ for current-offset calibration. The menu opens once both cores initialize.
 | `1` | Start M1 at the displayed speed target. |
 | `2` | Request a stop and verify that the controller reports inactive. |
 | `3` | Enter a speed in electrical Hz and see the target read back. Press Enter to keep the current target. |
-| `4` | Show run state, measured speed, target speed, current, bus voltage and faults. |
+| `4` | Show run state, target, ramped and measured speeds, current demand and limit, bus voltage and faults. |
 | `Q` | Stop M1, restore the session's original settings and return to the BAT menu. |
 
 Each choice takes effect when you press Enter. Use the bench supply stop if
 communication drops during motion.
+
+### Check speed tracking
+
+Use **4** during a controlled run to compare target, ramped, measured and
+filtered speed. An idle reading after **2** shows the stopped state. The ramped
+value is the reference used by the speed controller. This Leadshine profile
+sets the nominal minimum frequency to 5 Hz. A 2 Hz setting can read back
+correctly even though tracking at that speed is unverified.
+
+If the ramped value approaches the target but measured speed differs, check
+current demand against its limit and record the faults. If measured speed jumps
+or reverses unexpectedly, stop the run and save the readings for diagnosis.
 
 ## Initialize the drives and open the M1 prompt
 

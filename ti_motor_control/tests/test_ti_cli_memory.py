@@ -188,6 +188,9 @@ class TiMotorTests(unittest.TestCase):
 
     def test_easy_menu_changes_speed_and_confirms_stop(self):
         self.target.seed("speedRef_Hz", 5.0)
+        self.target.seed("speed_int_Hz", 11.0)
+        self.target.seed("speed_Hz", 9.0)
+        self.target.seed("speedFilter_Hz", 8.75)
         with patch("builtins.input", side_effect=[
             "3", "invalid", "3", "12.5", "1", "4", "2", "q"
         ]), contextlib.redirect_stdout(io.StringIO()) as output:
@@ -196,6 +199,7 @@ class TiMotorTests(unittest.TestCase):
         self.assertIn("Target set to 12.5 Hz", output.getvalue())
         self.assertIn("Run requested at 12.5 Hz", output.getvalue())
         self.assertIn("run request on", output.getvalue())
+        self.assertIn("target 12.5, ramped 11.000, measured 9.000, filtered 8.750", output.getvalue())
         self.assertIn("Stop confirmed by the controller", output.getvalue())
         self.assertEqual(self.motor.get_velocity_target(), 5.0)
         self.assertEqual(self.motor.get("flagEnableRunAndIdentify"), 0)
