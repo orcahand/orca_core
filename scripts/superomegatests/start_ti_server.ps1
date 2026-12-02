@@ -4,6 +4,7 @@ param(
     [string]$CcsRoot = 'C:\ti\ccs1281\ccs',
     [string]$RuntimeDirectory = (Join-Path $PSScriptRoot '..\..\build\ti-session'),
     [ValidateRange(1024, 65534)][int]$Port = 4444,
+    [ValidateRange(25, 300)][int]$StartupTimeoutSeconds = 120,
     [switch]$PrepareOnly,
     [switch]$Stop
 )
@@ -83,7 +84,7 @@ $launcher = Start-Process -FilePath $env:ComSpec -ArgumentList $launchArgs -Wind
     -WorkingDirectory $RuntimeDirectory -RedirectStandardOutput (Join-Path $RuntimeDirectory 'server.stdout.log') `
     -RedirectStandardError (Join-Path $RuntimeDirectory 'server.stderr.log') -PassThru
 $launcher.Id | Set-Content -LiteralPath $pidFile
-$deadline = [DateTime]::UtcNow.AddSeconds(25)
+$deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
 while ([DateTime]::UtcNow -lt $deadline) {
     if (Get-NetTCPConnection -LocalPort ($Port + 1) -State Listen -ErrorAction SilentlyContinue) {
         Write-Output "TI server ready: CPU1 on $Port, CPU2 on $($Port + 1). Firmware has not been resumed."

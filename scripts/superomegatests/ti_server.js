@@ -8,7 +8,7 @@ var ServerSocket = function(port) {
 
 var configuration = {
     configFile: arguments[0],
-    timeout: 15000,
+    timeout: 60000,
     logFile: arguments[2],
     sessions: [
         {name: "Texas Instruments XDS110 USB Debug Probe_0/C28xx_CPU1"},

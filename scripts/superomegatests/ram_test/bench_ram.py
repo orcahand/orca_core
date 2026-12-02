@@ -24,7 +24,7 @@ def call(client, name, **fields):
 
 
 def connect(stack, port):
-    client = DSSClient("127.0.0.1", port)
+    client = DSSClient("127.0.0.1", port, timeout=70)
     client.open()
     stack.callback(client.close)
     result = client.execute({"name": "connect"})

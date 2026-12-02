@@ -3,11 +3,12 @@
 See [REVIEW.md](REVIEW.md) for the branch history, saved artifacts, verification
 results and remaining hardware checks.
 
-**The next bench test can use the temporary RAM build.** Both cores have new
-executables with debug symbols. Their memory ranges passed offline checks.
-The first hardware check is to upload and read back both executables with the
-motor power stage disabled. Flash stays untouched. To use the firmware already
-in flash, follow the installed-firmware sequence further down.
+**The RAM build passed its first powered bench test on December 1.** Both cores
+initialized, M1 telemetry was live, and a speed-reference write read back
+correctly. A brief run produced encoder movement that the operator also observed.
+The stop request and inactive state read back as zero. A subsequent JTAG error
+prevented final settings restoration. Recover the debug connection with motor
+power off before the next run. The test used temporary RAM programs.
 
 ## Temporary RAM build
 
@@ -68,8 +69,8 @@ RAM. CPU2's D4/D5 window is allocated before the debugger accesses it.
 | About 1–3 minutes | Detect the probe, start DSS, and read CPU1 connection state and program counter. |
 | About 5–10 minutes total | With a matching executable in hand, both cores initialized, and the bench ready, verify telemetry, read back a setting, briefly run M1, and confirm it stops. |
 
-These estimates cover the installed-firmware path. The first RAM upload and
-dual-core calibration have not been timed on this board.
+These estimates cover the installed-firmware path. The first successful RAM
+bench run took about six minutes including debug-server startup retries.
 
 ## Installed-firmware sequence
 
@@ -85,7 +86,9 @@ Set-Location 'C:\Users\punit\OneDrive\Documents\GitHub\orca_TI'
 ```
 
 Once the XDS110 appears, start the launcher. It configures two-pin cJTAG (OSCAN1)
-and waits up to 25 seconds for the server.
+and waits up to 120 seconds for the server. Use
+`-StartupTimeoutSeconds` to adjust that limit. Debug-server operations allow
+60 seconds, and the RAM bench client allows 70 seconds for a reply.
 
 ```powershell
 .\scripts\superomegatests\start_ti_server.ps1
@@ -195,6 +198,15 @@ step reached, measured values or the exact error, and the next action.
 | 2026-11-30, 9:09–9:10 p.m. CT | About 90 seconds from probe detection to shutdown. Step 2 read CPU1 twice: connected, halted, PC `0x3FEAA2`. DSS reported `Values at address 0x080001@Program do not match` for both the rebuilt CPU1 image and the older download. Both extracted downloads and both archive copies contain the same older CPU1 binary. No resume, motor write, spin, or flash was attempted. The server was stopped and both listeners closed. | Verify a different CPU1 executable from the actual programming session before proceeding to telemetry. |
 | 2026-11-30, offline | Built and checked both RAM images. Reconstructed CPU1's 21,025 words and CPU2's 21,468 words from the upload chunks and compared them byte for byte with the executables. Both flash builds were rejected. The compiler confirmed all 43 CLI field names and widths. All 13 offline tests passed. USB scan found 0 probes. | Stage and verify both RAM images with the drive disabled when the probe returns. Powered initialization and M1 motion are pending. |
 | 2026-12-01, readiness check | All 13 targeted tests passed again. Both RAM image hashes and memory ranges passed validation. Server JavaScript parsed, CCS and the target configuration were present, and the runtime configuration was prepared. USB scan found 0 probes. | Connect logic power and the XDS110 with the drive disabled for the first RAM staging test. Hardware validation of this path remains pending. |
+| 2026-12-01, 7:23–7:30 p.m. CT | Detected XDS110. Extended startup timeouts after DSS stalled. Both RAM images uploaded and verified, with CPU1 halted at `0xC041`, stage 1, and CPU2 at `0x0`. All 43 M1 fields resolved. Powered calibration completed on both cores. M1 bus was 23.97 V, limit 0.3 A, faults zero, and ISR count advanced. Set speed reference from 5 to 15 Hz and verified readback. Brief run changed encoder 2,927 to 17,798, reported approximately -4.40 Hz, and was visually confirmed by the operator. Stop request and active flag both returned to 0, with speed about -0.059 Hz and fault 0. A later JTAG error -1135 caused memory reads and final settings restoration to fail. Server stopped. | Switch off motor supply, recover JTAG, and inspect state. Steady 15 Hz tracking and direction remain unverified. |
+| 2026-12-01, 7:32 p.m. CT | Operator switched off the bench supply and left laptop USB connected. Restarted DSS for a read-only recovery attempt. Target connection failed with IcePick error -2131, unable to access device register. Stopped the server again. All 13 offline tests passed after the timeout changes. | Recovery remains pending with board logic powered. Start the next session by staging both RAM images again and confirming motor setup before powered calibration. |
+
+The December 1 recovery session used a temporary runtime directory. Its stop
+command is:
+
+```powershell
+.\scripts\superomegatests\start_ti_server.ps1 -Stop -RuntimeDirectory (Join-Path $env:TEMP 'orca-ti-bench-20261201')
+```
 
 ## Prepared local build
 

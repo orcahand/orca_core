@@ -63,11 +63,22 @@ Their transfer chunks were reconstructed and compared byte for byte with the
 executables. A one-off compile check confirmed the CLI's 43 field expressions
 and widths against the prepared CPU1 source.
 
-Hardware validation remains pending for the new RAM staging flow, CPU2 boot,
-runtime symbol resolution, powered calibration, meaningful live telemetry and
-motor motion. The motor was never commanded to spin during our bench sessions.
-The locally built programs have never been flashed or uploaded to this board.
-The RAM path was selected to respect the user's instruction to preserve flash.
+On December 1, both RAM images uploaded and verified on target. CPU2 boot,
+runtime resolution of all 43 M1 fields, calibration and initialization on both
+cores succeeded. M1 reported 23.97 V, a 0.3 A limit, advancing interrupts and
+zero faults. The 15 Hz reference wrote and read back correctly. A brief enabled
+run moved the encoder from 2,927 to 17,798, and the operator confirmed visible
+motion. Reported speed during startup was about -4.40 Hz. Both run request and
+active flag read back as zero after the stop command, with speed about -0.059 Hz.
+
+A later read failed with JTAG error -1135. The probe remained visible over USB,
+but further memory access and final settings restoration failed. The server was
+stopped and the operator switched off the bench supply with USB left connected.
+A read-only recovery attempt in that state failed with IcePick error -2131.
+The server was stopped again. Recovery with board logic powered remains pending.
+Steady 15 Hz tracking, direction and recovery after this link failure remain
+unverified. The flash-linked builds have never been loaded. The RAM path was
+selected to respect the user's instruction to preserve flash.
 
 ## Review before powered testing
 
@@ -110,4 +121,4 @@ node --check scripts/superomegatests/ti_server.js
 python scripts/superomegatests/ram_test/build_ram.py
 ```
 
-See the runbook for bench commands. This review handoff used offline checks.
+See the runbook for bench commands and the dated hardware results.
