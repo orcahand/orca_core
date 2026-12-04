@@ -229,6 +229,19 @@ def test_travel_and_drive_currents_are_required_even_when_the_file_lacks_them_to
     assert item(report, "Motor calibration").says == f"the board lacks: {label}" and not report.ready
 
 
+def test_what_a_board_write_leaves_out_of_the_hands_file_is_no_difference(rig):
+    """The store holds no motor without both limits and no drive current of one direction (board_store.pack):
+    the file is compared as a write would put it on the board, so Write to board settles it."""
+    cal = {**CAL, "motor_limits": {**CAL["motor_limits"], 3: [None, None]},
+           "drive_current_measured": {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0}}}
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
+    motor = item(rig.report(rig.board(cal=cal)), "Motor calibration")
+    assert motor.state == OK, motor.says
+    stale = {**cal, "motor_limits": {**cal["motor_limits"], 3: [0.5, 2.5]}}
+    motor = item(rig.report(rig.board(cal=stale)), "Motor calibration")
+    assert motor.state == FAIL and motor.says.endswith("they differ in motor limits")
+
+
 def test_without_the_hands_calibration_file_the_motor_calibration_cannot_pass(rig):
     (rig.hand / "calibration.yaml").unlink()
     motor = item(rig.report(), "Motor calibration")

@@ -443,6 +443,17 @@ def _motor_value(doc: Mapping, key: str):
     return None if v in (None, {}, [], "") else v
 
 
+def _as_stored(doc: Mapping) -> Mapping:
+    """The motor calibration a write of ``doc`` leaves on a board (board_store.pack, then unpack): what the
+    store cannot hold, a motor without both limits or a drive current of one direction, is not there.
+    ``doc`` itself when it cannot be packed."""
+    try:
+        return board_store.unpack(board_store.pack({k: doc[k] for k in MOTOR_KEYS if k in doc},
+                                                   slot_bytes=1 << 20)).calibration
+    except Exception:                                  # malformed: compared as it is, so it differs
+        return doc
+
+
 def _joints(names) -> str:
     names = list(names)
     return ", ".join(names) if len(names) <= 4 else f"{len(names)} joints"
@@ -544,7 +555,8 @@ def check_motor(store, hand_dir: Optional[Path]) -> Item:
         return Item(FAIL, title, f"the hand's calibration.yaml is not on this computer (looked in {hand_dir or '-'})",
                     "Run this check where the hand's files are (on the Pi: --console), or pass --hand-dir.")
     doc = _yaml(path) or {}
-    differ = [k for k in MOTOR_KEYS if not same(_motor_value(doc, k), _motor_value(cal, k))]
+    stored = _as_stored(doc)
+    differ = [k for k in MOTOR_KEYS if not same(_motor_value(stored, k), _motor_value(cal, k))]
     stamp = f"calibration {cal.get('sequence')} of {cal.get('calibrated_at')}"
     if differ:
         theirs = f"calibration {doc.get('sequence')} of {doc.get('calibrated_at')}"
