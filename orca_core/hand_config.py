@@ -600,7 +600,8 @@ class BaseHandConfig:
         self,
         joint_pos: OrcaJointPositions,
     ) -> OrcaJointPositions:
-        """Clamp joint positions to the configured ROM bounds."""
+        """Clamp joint positions to the configured ROM bounds; a joint whose target is not a
+        number is left out (not commanded)."""
         if not isinstance(joint_pos, OrcaJointPositions):
             raise HandConfigValidationError(
                 "joint_pos must be an OrcaJointPositions instance."
@@ -616,9 +617,15 @@ class BaseHandConfig:
 
         return OrcaJointPositions.from_dict(normalized)
 
-    def _clamp_joint_value(self, joint_name: str, joint_pos: float) -> float:
+    def _clamp_joint_value(self, joint_name: str, joint_pos: float) -> float | None:
+        """``joint_pos`` within the joint's range; None (the joint left out of the command) for a
+        value that is not a number: min/max would have turned NaN into the range's upper end."""
+        value = float(joint_pos)
+        if math.isnan(value):
+            logging.getLogger(__name__).warning("%s: a target that is not a number is not commanded", joint_name)
+            return None
         min_pos, max_pos = self.joint_roms_dict[joint_name]
-        return max(min_pos, min(max_pos, float(joint_pos)))
+        return max(min_pos, min(max_pos, value))
 
 
 @dataclass(frozen=True)
@@ -695,6 +702,17 @@ class OrcaHandConfig(BaseHandConfig):
     # steps each re-drive CALIBRATION_RETRY_STEP_MA above the last, so the top
     # attempt is retries x step above the nominal calibration current.
     calibration_max_current: int | None = None
+    # A calibration confirmed by a second attempt (calibration_routine): it
+    # counts only once two attempts find every motor stop within
+    # ``calibration_confirm_tolerance_deg`` motor degrees of each other; a third
+    # attempt, from the opened hand, settles a disagreement. Off by default in
+    # the library (one attempt, as before); orca-ui's calibrate operation, the
+    # rig's and the assemblers' flow, asks for it.
+    calibration_confirm: bool = False
+    # Back-to-back good calibrations of one hand (15 on 2 Dec 2026) differed by
+    # up to 2.3 motor degrees at a stop (a pip/mcp stop); the short thumb stops
+    # were 8-21 degrees off.
+    calibration_confirm_tolerance_deg: float = 2.5
     use_joint_feedback: bool | None = None
     # Joint names or the ["all"] sentinel (every slotted joint, wrist
     # included); an explicit finger-only list leaves the wrist open-loop.
@@ -1008,6 +1026,12 @@ class OrcaHandConfig(BaseHandConfig):
             kwargs["calibration_travel_retries"] = int(
                 config["calibration_travel_retries"]
             )
+        if "calibration_confirm" in config:
+            kwargs["calibration_confirm"] = bool(config["calibration_confirm"])
+        if "calibration_confirm_tolerance_deg" in config:
+            kwargs["calibration_confirm_tolerance_deg"] = float(
+                config["calibration_confirm_tolerance_deg"]
+            )
         if "calibration_max_current" in config:
             raw_ceiling = config["calibration_max_current"]
             kwargs["calibration_max_current"] = (
@@ -1195,6 +1219,13 @@ class OrcaHandConfig(BaseHandConfig):
             raise HandConfigValidationError(
                 "calibration_travel_retries must be non-negative, got "
                 f"{self.calibration_travel_retries!r}"
+            )
+
+        tolerance = self.calibration_confirm_tolerance_deg
+        if not math.isfinite(tolerance) or tolerance <= 0:
+            raise HandConfigValidationError(
+                "calibration_confirm_tolerance_deg must be a positive number of "
+                f"motor degrees, got {tolerance!r}"
             )
 
         # The re-drive ceiling has to leave room above the nominal pass, or

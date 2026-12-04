@@ -193,22 +193,32 @@ def load_stored_calibration(hand, hand_id: str | None = None) -> str:
     """Load a hand's stored calibration without connecting to it.
 
     ``hand_id`` names the hand's folder; without it, the one hand of this model
-    with a calibration on this computer is used. The calibration is read the
-    way the hand reads it at connect: with that hand's joint ranges and ROM
+    with a calibration on this computer is used: in its calibration.yaml, or on
+    its board as last read (board.bin). The calibration is read the way the
+    hand reads it at connect (the newest chosen of the two), with that hand's
+    joint ranges and ROM
     frame, under the hardware version its board last reported (or
     ``--hardware-version``). Returns the hand id.
 
     Raises:
         ValueError: no such hand, or several to choose from (they are listed).
     """
-    from orca_core import hand_store
+    from orca_core import board_store, hand_store
+
+    def kept(folder) -> bool:
+        if (folder / hand_store.CALIBRATION_FILE).exists():
+            return True
+        try:
+            store = board_store.unpack((folder / hand_store.BOARD_STORE_FILE).read_bytes())
+        except (OSError, board_store.BoardStoreError):
+            return False
+        return bool(store.calibration.get("motor_limits"))
 
     if hand_id is None:
         model = hand._model_name()
         candidates = [
             h["id"] for h in hand_store.known_hands()
-            if h.get("model") == model
-            and (hand_store.hand_dir(h["id"]) / hand_store.CALIBRATION_FILE).exists()
+            if h.get("model") == model and kept(hand_store.hand_dir(h["id"]))
         ]
         if len(candidates) != 1:
             known = ", ".join(candidates) or "none"
@@ -216,11 +226,14 @@ def load_stored_calibration(hand, hand_id: str | None = None) -> str:
                 f"name the hand with --hand-id; calibrated {model} hands on this "
                 f"computer: {known}")
         hand_id = candidates[0]
-    path = hand_store.hand_dir(hand_id) / hand_store.CALIBRATION_FILE
-    if not path.exists():
-        raise ValueError(f"no calibration kept for hand {hand_id} ({path})")
+    folder = hand_store.hand_dir(hand_id)
+    if not kept(folder):
+        raise ValueError(f"no calibration kept for hand {hand_id} ({folder / hand_store.CALIBRATION_FILE}, "
+                         f"or its board's in {folder / hand_store.BOARD_STORE_FILE})")
     hand._use_stored_hand(hand_id)
-    print(f"Using the calibration of hand {hand_id} in {path}")
+    where = (f"its board, as last read ({folder / hand_store.BOARD_STORE_FILE})"
+             if hand.calibration_info.get("stored_on") == "board" else folder / hand_store.CALIBRATION_FILE)
+    print(f"Using the calibration of hand {hand_id} in {where}")
     if hand.hardware_version is None and hand.config.joint_to_motor_map_v21:
         print("Its hardware version is not known here; pass --hardware-version if it is v2.1.")
     return hand_id
@@ -247,12 +260,15 @@ def push_calibration_to_board(hand) -> bool:
     Call once the hand has released its port, after a successful run on a real
     hand. Needs an orca_firmware checkout (``ORCA_FIRMWARE_REPO``, or beside
     orca_core); without one, or on a hand with no board, nothing is written and
-    the run is still complete: the hand's folder holds its calibration.
+    the run is still complete: the hand's folder holds its calibration. The
+    board keeps the joint ranges it holds: only the rig console writes measured
+    ranges, after a successful measurement.
     """
     from ..board_push import push_for_hand
 
     try:
-        result = push_for_hand(hand)
+        result = push_for_hand(hand, source={"by": "calibrate (orca_core.utils.cli.push_calibration_to_board)",
+                                             "argv": list(sys.argv)})
     except Exception as exc:
         print(f"Calibration kept on this computer only: the board was not written ({exc}).")
         return False
@@ -560,6 +576,28 @@ def print_calibration_progress(event: dict) -> None:
         print(event["table"])
     elif name == "calibration_aborted":
         print("Calibration aborted.")
+    elif name == "travel_short":
+        print(
+            f"  WARNING: {event['joint']} short at {event['travel_deg']:.1f} deg "
+            f"of {event['expected_deg']:.1f} deg; the attempts are compared."
+        )
+    elif name == "fingers_opening":
+        print(f"Opening the hand before the thumb steps ({', '.join(event['joints'])})...")
+    elif name == "fingers_opened":
+        print("  Hand open.")
+    elif name == "calibration_attempt_started":
+        print(f"Calibration attempt {event['attempt']} (of at most {event['attempts']})")
+    elif name == "calibration_attempt_done":
+        print(f"  Attempt {event['attempt']} done.")
+    elif name == "calibration_attempts_disagree":
+        print("  Attempts 1 and 2 disagree; running attempt 3.")
+    elif name == "calibration_confirmed":
+        pair = event.get("pair") or []
+        print(f"Calibration confirmed: attempts {' and '.join(map(str, pair))} agree.")
+    elif name == "calibration_not_saved":
+        print(event.get("message") or "Calibration stopped: nothing saved.")
+    elif name == "calibration_failed":
+        print(f"ERROR: {event.get('message') or 'motor calibration failed'}")
     elif name == "cleanup_failed":
         print(f"WARNING: cleanup after abort failed: {event['error']}")
 

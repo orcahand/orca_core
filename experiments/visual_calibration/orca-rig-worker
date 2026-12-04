@@ -1,0 +1,33 @@
+#!/bin/bash
+# The Mac's solve worker for the rig's Pi (hand_study.remote_worker): pulls the photos over SSH with
+# your own key, solves them here (BiRefNet + the fit), pushes the results back, keeps the photos.
+#
+#   experiments/visual_calibration/orca-rig-worker --pi orca-pi.local [--lanes 2] [--once]
+#
+# Python: $ORCA_PYTHON, else this checkout's .venv (the README's), else orca_ui's .venv beside this
+# checkout (setup_rig.sh made it). This checkout's orca_core and hand_study come first on the path (the
+# venv may hold another, editable). The hand model: always the copy hand_study ships, as on the Pi
+# ($ORCAHAND_DESCRIPTION is ignored: runs solved with another model would be refused).
+# Quit with Ctrl+C: the lanes stop; whatever was solved and not pushed is pushed at the next start.
+# On a Mac it holds the Mac awake itself while it runs (caffeinate -ims, no separate caffeinate needed)
+# and warns when the Mac runs on battery; keep it on the power adapter with the lid open.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+CORE=$(cd "$HERE/../.." && pwd)
+ROOT=$(dirname "$CORE")
+if [ -n "${ORCA_PYTHON:-}" ]; then
+    PY=$ORCA_PYTHON
+elif [ -x "$CORE/.venv/bin/python" ]; then
+    PY=$CORE/.venv/bin/python
+else
+    PY=$ROOT/$(basename "$CORE" | sed 's/^orca_core/orca_ui/')/.venv/bin/python
+    [ -x "$PY" ] || PY=$ROOT/orca_ui/.venv/bin/python
+fi
+[ -x "$PY" ] || { echo "orca-rig-worker: no Python with the rig's packages at $PY (make $CORE/.venv as the README says, or set ORCA_PYTHON)" >&2; exit 1; }
+cd "$HERE"
+# The mask model's weights (BiRefNet, 424 MB): $HF_HOME when set, else the default cache (downloaded
+# once, pinned revision).
+echo "orca-rig-worker: python $PY, HF_HOME ${HF_HOME:-~/.cache/huggingface (default)}" >&2
+unset VIRTUAL_ENV STUDY_RUN STUDY_ROM_CONFIG STUDY_SOLVE ORCAHAND_DESCRIPTION
+export PYTHONPATH="$HERE:$CORE${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1
+exec "$PY" -m hand_study.remote_worker "$@"

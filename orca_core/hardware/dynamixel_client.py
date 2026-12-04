@@ -63,6 +63,7 @@ ADDR_FEEDFORWARD_1ST_GAIN = 90
 ADDR_GAIN_BLOCK = ADDR_POSITION_D_GAIN
 LEN_GAIN_BLOCK = 12
 ADDR_PWM_LIMIT = 36
+ADDR_CURRENT_LIMIT = 38  # EEPROM, 2 bytes: Goal Current's power-up value and bound
 LEN_PWM_LIMIT = 2
 ADDR_GOAL_PWM = 100
 ADDR_GOAL_CURRENT = 102
@@ -246,6 +247,7 @@ class DynamixelClient(MotorClient):
     # Current Limit (38), whose range is 0..910. An XC330-M288 would allow 2352.
     current_scale_ma = 1.0
     max_current_ma = 910.0
+    current_capped_modes = frozenset({5})      # current-based position
     # The XC330's register is 1 mA per unit, and 300 mA moves every joint of a
     # tensioned hand to its hardstops; the packaged hands have always run here.
     default_max_current_ma = 300
@@ -658,6 +660,27 @@ class DynamixelClient(MotorClient):
         if self._model_numbers.get(motor_id) in self.MODELS_WITHOUT_CURRENT_CONTROL:
             return None
         return self.max_current_ma
+
+    def read_motor_current_limits(
+        self, motor_ids: "Sequence[int] | None" = None
+    ) -> "dict[int, float | None]":
+        """Each motor's Current Limit (38), in mA: Goal Current is set to it at power-up."""
+        requested = list(self.motor_ids if motor_ids is None else motor_ids)
+        present = set(self._present(requested))
+        out: "dict[int, float | None]" = {}
+        with self._bus_lock:
+            for motor_id in requested:
+                if motor_id not in present or self._current_ceiling_ma(motor_id) is None:
+                    out[motor_id] = None
+                    continue
+                raw, result, _ = self.packet_handler.read2ByteTxRx(
+                    self.port_handler, motor_id, ADDR_CURRENT_LIMIT)
+                if result != self.dxl.COMM_SUCCESS:
+                    self._flush_input_buffer()
+                    out[motor_id] = None
+                    continue
+                out[motor_id] = int(raw) * self.current_scale_ma
+        return out
 
     def read_goal_currents(
         self, motor_ids: "Sequence[int] | None" = None

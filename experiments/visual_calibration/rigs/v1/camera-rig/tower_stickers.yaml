@@ -1,0 +1,43 @@
+# The tower code stickers (orcahand tools tower-codes/make_codes.py, 3 Dec 2026): ArUco DICT_4X4_250 codes
+# printed black on a white sticker, stuck by hand on the flat faces of the hand's tower (ForeArmStructure).
+# Read by the tower-code fit (research code, not on this branch). Ids: tower 241-248 (calibration tiles 0-143, link stickers
+# 144-175, plates 176-240).
+#
+# Frame: the tower as it is, in orcahand_right.urdf's base frame (right_forearm, mm; y up the tower, the
+# logo face +x, the fan face -x, the front -z, the back with its raised rectangle +z). A hand's own base
+# frame holds the tower where config.yaml reference.hand_mount puts it: a left hand's base frame sits
+# 20 mm toward -x, so its stickers are these + [20, 0, 0] there.
+# Not orcahand_left.urdf's own tower mesh: that file mirrors the whole right hand through x = 0, the tower
+# too (its logo face at x -36.45, the fans at +56.55, the back rectangle at x -18.45..44.55), but every
+# hand carries the same tower part (rig photos 1 Dec, hand-B left and hand-C right: at stop 180 camera A
+# sees the fan face on both).
+#
+# A sticker: its code (code_mm, the black square) centred on the sticker (sticker_mm); placed upright (its
+# text below the code, the code's top edge toward +y) on its face, centred left-right by hand, one edge
+# flush with an edge of the face (`flush`). Corners in OpenCV ArUco order (TL, TR, BR, BL as read from
+# outside the face). Face planes and edges from the mesh (ForeArmStructure-Model.stl, v2): the side faces
+# are flat from y -57.81 (the bottom's edge) to 52.31 (the seam to the top part); the back's raised
+# rectangle from y -12.52 to 39.13 flat, its top edge at 40.2 (sheet's measure, over the fillet).
+#
+# Unknown per sticker until a run fits them (the tower-code fit): its
+# in-plane offset u (along the face's right, mm), v (up, mm) and turn psi (deg, about the outward normal),
+# held to their nominal 0 with these sigmas (the prior).
+dictionary: DICT_4X4_250
+up: [0.0, 1.0, 0.0]
+prior:                       # sigma of a sticker's placement by hand
+  u_mm: 2.0                  # centred left-right by eye
+  v_mm: 0.5                  # an edge flush with the face's edge
+  psi_deg: 1.5               # turned by eye
+stickers:
+  241: {face: logo, where: lower, normal: [1.0, 0.0, 0.0], centre: [36.45, -37.81, -0.03], sticker_mm: 40.0, code_mm: 32.0,
+        flush: bottom edge with the tower bottom}
+  242: {face: logo, where: upper, normal: [1.0, 0.0, 0.0], centre: [36.45, 32.31, -0.03], sticker_mm: 40.0, code_mm: 32.0,
+        flush: top edge with the top of the flat face}
+  243: {face: front, where: lower, normal: [0.0, 0.0, -1.0], centre: [-10.05, -37.81, -48.03], sticker_mm: 40.0, code_mm: 32.0,
+        flush: bottom edge with the tower bottom}
+  244: {face: front, where: upper, normal: [0.0, 0.0, -1.0], centre: [-10.05, 32.31, -48.03], sticker_mm: 40.0, code_mm: 32.0,
+        flush: top edge with the top of the flat face}
+  245: {face: back, where: raised rectangle, normal: [0.0, 0.0, 1.0], centre: [-13.05, 23.2, 56.98], sticker_mm: 34.0,
+        code_mm: 27.2, flush: top edge with the top of the raised rectangle, v_mm: 1.0}
+spares: [246, 247, 248]
+spacing_mm: {logo: [241, 242, 70.12], front: [243, 244, 70.12]}   # centre to centre as placed: the check of a fit

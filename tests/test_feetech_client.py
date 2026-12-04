@@ -502,3 +502,16 @@ def test_goal_currents_are_read_back_from_the_goal_current_register(client, monk
     monkeypatch.setattr(handler, "read2ByteTxRx", read2)
     assert feetech.read_goal_currents() == {
         1: 46 * feetech.current_scale_ma, 2: 0.0, 3: None}
+
+
+def test_a_lost_or_empty_protection_current_reply_is_no_limit(client):
+    """read_motor_current_limits reports what each motor answers, None for no answer or zero
+    (not the register's full scale), and leaves the clamp's ceilings alone."""
+    feetech, handler = client
+    before = dict(feetech._current_ceiling_raw)
+    handler.unavailable_ids = {2}
+    limits = feetech.read_motor_current_limits([1, 2])
+    assert limits[2] is None
+    assert limits[1] is None                     # the fake answers 0: reports none
+    assert feetech._current_ceiling_raw == before
+    assert feetech.capped_goal_current_max_ma == 1200.0

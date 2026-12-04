@@ -656,6 +656,15 @@ class MotorClient(ABC):
 
     supports_reboot: ClassVar[bool] = False
 
+    current_capped_modes: ClassVar[frozenset] = frozenset()
+    """Raw operating-mode values (as ``read_config_register(m, "operating_mode")``
+    reports them) in which a position command is limited by the goal current:
+    the modes in which a motor may be driven past its travel against a load."""
+
+    capped_goal_current_max_ma: ClassVar["float | None"] = None
+    """Above this goal current a finger is not held back short of stalling (None: the
+    motor's own limit alone decides what counts as a cap)."""
+
     # Motors clamped off by hold_motor_off, and status bytes seen since the
     # last drain. Class-level empties so a client that sets neither still
     # answers motors_unable_to_move().
@@ -922,6 +931,17 @@ class MotorClient(ABC):
         answer or has no current register. One round trip per motor.
         """
         raise NotImplementedError
+
+    def read_motor_current_limits(
+        self, motor_ids: "Sequence[int] | None" = None
+    ) -> "dict[int, float | None]":
+        """Each motor's own current limit, in mA, as its EEPROM holds it: what its
+        goal current is set to at power-up, so a goal current at it caps nothing.
+        ``None``: no current register, or no answer. Families whose
+        :meth:`read_current_limits` reads that register from the bus use it."""
+        limits = self.read_current_limits()
+        requested = list(self.motor_ids if motor_ids is None else motor_ids)
+        return {m: limits.get(m) for m in requested}
 
     def _current_ceiling_ma(self, motor_id: int) -> "float | None":
         """Cached ceiling for one motor: the family maximum unless a subclass knows better."""

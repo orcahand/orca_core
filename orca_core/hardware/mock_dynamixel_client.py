@@ -29,6 +29,7 @@ class MockDynamixelClient(MockMotorClient):
     # What this family ships: overheating + electrical shock + overload.
     default_stop_mask = 52
     default_operating_mode = 3
+    current_capped_modes = frozenset({5})
     # Factory-default position P gain; the rest start at zero, matching a
     # servo straight out of the box.
     default_servo_gains = ServoGains(kp=800, ki=0, kd=0, ff_1st=0, ff_2nd=0)

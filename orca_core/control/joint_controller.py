@@ -52,6 +52,7 @@ class JointController:
         self._ierr = np.zeros(self._num_joints)
         self._last_correction = np.zeros(self._num_joints)
         self._integral_frozen = False
+        self._integral_held = np.zeros(self._num_joints)
 
     @property
     def num_joints(self) -> int:
@@ -112,7 +113,8 @@ class JointController:
             if not self._integral_frozen:
                 saturated = np.abs(u_unsat) >= self._correction_max_deg
                 pushing_into_sat = np.sign(err) == np.sign(u_unsat)
-                allow_integrate = ~(saturated & pushing_into_sat)
+                held_way = self._integral_held * err > 0.0       # error pushing into a held bound
+                allow_integrate = ~(saturated & pushing_into_sat) & ~held_way
                 self._ierr = np.where(
                     allow_integrate, self._ierr + err * dt_clamped, self._ierr
                 )
@@ -135,6 +137,20 @@ class JointController:
             self._ierr = np.zeros(self._num_joints)
             self._last_correction = np.zeros(self._num_joints)
             self._integral_frozen = False
+            self._integral_held = np.zeros(self._num_joints)
+
+    def hold_integral(self, direction: np.ndarray) -> None:
+        """From the next step on, hold each joint's integral in one direction: ``+1`` where the
+        joint's motor sits on the bound that keeps it from going higher (error that would push it
+        higher is not integrated), ``-1`` for the lower bound, ``0`` free. Error the other way is
+        integrated as usual, so an integral banked earlier unwinds as soon as it can. A joint on
+        its travel limit cannot follow; error banked there would only unwind slowly once it can.
+        Cleared by :meth:`reset`."""
+        d = np.sign(np.asarray(direction, dtype=np.float64))
+        if d.shape != (self._num_joints,):
+            raise ValueError(f"direction must have shape ({self._num_joints},), got {d.shape}")
+        with self._lock:
+            self._integral_held = d
 
     def freeze_integral(self) -> None:
         with self._lock:

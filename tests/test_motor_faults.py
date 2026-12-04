@@ -619,3 +619,231 @@ class TestEveryConditionIsReported:
         prominent = [a for a in actions if a.kind == NOTIFY and a.prominent]
         assert prominent
         assert "position sensor" in prominent[0].reason
+
+
+class TestTheOperatorsTorqueOff:
+    """A motor that faulted while the hand was held is never re-energized by its recovery
+    while the whole hand is off (the operator's torque off, an E-STOP): the hand runs a
+    recovery's ENABLE_TORQUE only while it is on. The policy keeps what the motor had, so once
+    the hand is on again its recovery gives the torque back."""
+
+    def test_the_hand_never_runs_a_torque_restore_into_a_hand_that_is_off(self, monkeypatch):
+        from orca_core import MockOrcaHand
+        from orca_core.hardware.motor_faults import FaultAction
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            hand.enable_torque()
+            hand.poll_faults()                                 # the policy exists
+            motor = hand.config.motor_ids[0]
+            policy = hand._fault_policy
+            policy.record(motor).torque_was_on = True
+            hand.disable_torque()                              # the operator's torque off
+            monkeypatch.setattr(policy, "observe", lambda obs, now=None: [
+                FaultAction(ENABLE_TORQUE, motor, "torque was on before it overheated")])
+            hand.poll_faults()
+            assert not hand.motor_client._torque_enabled[motor]
+        finally:
+            hand.disconnect()
+
+    def test_a_motor_that_cools_after_the_hand_went_off_and_on_again_gets_its_torque_back(self, monkeypatch):
+        """Thermal shutdown while the hand is held; the whole hand goes off and on again (the
+        operator's quick Enable) before the motor has cooled; it cools and is recovered: the hand is
+        on, so it is given its torque back, not left limp beside the others."""
+        from orca_core import MockOrcaHand
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            client, motor = hand.motor_client, hand.config.motor_ids[0]
+            temps = {m: 45.0 for m in hand.config.motor_ids}
+            monkeypatch.setattr(hand, "get_motor_temp", lambda as_dict=False: dict(temps))
+            hand.enable_torque()
+            hand.poll_faults()
+            client.latched_errors[motor] = 0x04               # overheated: it stops itself
+            client._torque_enabled[motor] = False
+            temps[motor] = 81.0
+            hand.poll_faults()
+            assert hand._fault_policy.record(motor).cooling
+
+            hand.disable_torque()                              # the operator's torque off...
+            hand.enable_torque()                               # ... and on again, while it cools
+            client._torque_enabled[motor] = False              # a motor in its latch takes no torque
+            temps[motor] = 60.0
+            taken = _kinds(hand.poll_faults())
+            assert REBOOT in taken and ENABLE_TORQUE in taken
+            assert client._torque_enabled[motor] and motor not in client.latched_errors
+        finally:
+            hand.disconnect()
+
+    def test_a_motor_that_cools_while_the_hand_is_off_stays_off(self, monkeypatch):
+        from orca_core import MockOrcaHand
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            client, motor = hand.motor_client, hand.config.motor_ids[0]
+            temps = {m: 45.0 for m in hand.config.motor_ids}
+            monkeypatch.setattr(hand, "get_motor_temp", lambda as_dict=False: dict(temps))
+            hand.enable_torque()
+            hand.poll_faults()
+            client.latched_errors[motor] = 0x04
+            client._torque_enabled[motor] = False
+            temps[motor] = 81.0
+            hand.poll_faults()
+            hand.disable_torque()                              # the operator's torque off
+            temps[motor] = 60.0
+            assert REBOOT in _kinds(hand.poll_faults())
+            assert not any(client._torque_enabled.values())
+        finally:
+            hand.disconnect()
+
+    def test_a_single_motor_enabled_after_the_whole_hand_went_off_re_arms_no_other(self, monkeypatch):
+        """Bare mode: the whole hand off, then one other motor's torque on. The motor that faulted
+        before the off is not wanted on: its recovery leaves it off."""
+        from orca_core import MockOrcaHand
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            client, motor, other = hand.motor_client, hand.config.motor_ids[0], hand.config.motor_ids[1]
+            temps = {m: 45.0 for m in hand.config.motor_ids}
+            monkeypatch.setattr(hand, "get_motor_temp", lambda as_dict=False: dict(temps))
+            hand.enable_torque()
+            hand.poll_faults()
+            client.latched_errors[motor] = 0x04
+            client._torque_enabled[motor] = False
+            temps[motor] = 81.0
+            hand.poll_faults()
+            hand.disable_torque()                              # the whole hand off
+            hand.enable_torque([other])                        # one other motor on
+            temps[motor] = 60.0
+            taken = _kinds(hand.poll_faults())
+            assert REBOOT in taken
+            assert not client._torque_enabled[motor] and client._torque_enabled[other]
+        finally:
+            hand.disconnect()
+
+    def test_recovery_s_own_torque_toggles_do_not_change_what_is_wanted(self):
+        from orca_core import MockOrcaHand
+        from orca_core.hardware.motor_faults import FaultAction
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            motor = hand.config.motor_ids[0]
+            hand.enable_torque()
+            hand._recovering.on = True
+            try:
+                hand._run_fault_actions([FaultAction(DISABLE_TORQUE, motor, "fault")], hand.motor_client)
+            finally:
+                hand._recovering.on = False
+            assert hand._wants_torque(motor) and not hand.motor_client._torque_enabled[motor]
+        finally:
+            hand.disconnect()
+
+    def test_an_operator_s_off_during_a_recovery_s_enable_wins(self, monkeypatch):
+        """Review 3 (L7): the recovery reads the wish and enables under the wish lock; an operator's
+        off that comes between its check and its write waits, and lands after: the motor ends off."""
+        import threading
+        from orca_core import MockOrcaHand
+        from orca_core.hardware.motor_faults import FaultAction
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            motor = hand.config.motor_ids[0]
+            hand.enable_torque()
+            checked, go = threading.Event(), threading.Event()
+            enable = hand.enable_torque
+
+            def slow_enable(ids=None):
+                checked.set()                                  # the wish was read: on
+                go.wait(5)
+                return enable(ids)
+
+            monkeypatch.setattr(hand, "enable_torque", slow_enable)
+
+            def recovery():
+                hand._recovering.on = True
+                try:
+                    hand._run_fault_actions([FaultAction(ENABLE_TORQUE, motor, "back")], hand.motor_client)
+                finally:
+                    hand._recovering.on = False
+
+            t = threading.Thread(target=recovery)
+            t.start()
+            assert checked.wait(5)
+            off = threading.Thread(target=lambda: hand.disable_torque([motor]))   # the operator's off
+            off.start()
+            off.join(0.3)
+            assert off.is_alive(), "the off waits for the recovery's enable"
+            go.set()
+            t.join(5)
+            off.join(5)
+            assert not hand.motor_client._torque_enabled[motor] and not hand._wants_torque(motor)
+        finally:
+            monkeypatch.undo()
+            hand.disconnect()
+
+    def test_a_disconnect_during_a_recovery_s_enable_never_deadlocks(self, monkeypatch):
+        """Review 4 (M1): the recovery between its wish check and its enable, a disconnect arriving
+        (motor lock, then the wish lock in its torque off): both end, in that order."""
+        import threading
+        from orca_core import MockOrcaHand
+        from orca_core.hardware.motor_faults import FaultAction
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        motor = hand.config.motor_ids[0]
+        hand.enable_torque()
+        checked, go = threading.Event(), threading.Event()
+        enable = hand.enable_torque
+
+        def slow_enable(ids=None):
+            checked.set()
+            go.wait(5)
+            return enable(ids)
+
+        monkeypatch.setattr(hand, "enable_torque", slow_enable)
+
+        def recovery():
+            hand._recovering.on = True
+            try:
+                hand._run_fault_actions([FaultAction(ENABLE_TORQUE, motor, "back")], hand.motor_client)
+            finally:
+                hand._recovering.on = False
+
+        t = threading.Thread(target=recovery, daemon=True)
+        t.start()
+        assert checked.wait(5)
+        closed = threading.Thread(target=hand.disconnect, daemon=True)
+        closed.start()
+        closed.join(0.3)
+        assert closed.is_alive(), "the disconnect waits for the recovery's enable"
+        go.set()
+        t.join(5)
+        closed.join(5)
+        assert not t.is_alive() and not closed.is_alive(), "deadlock: recovery and disconnect wait on each other"
+
+    def test_a_torque_off_whose_write_raises_still_leaves_the_motor_unwanted(self, monkeypatch):
+        from orca_core import MockOrcaHand
+
+        hand = MockOrcaHand()
+        assert hand.connect()[0]
+        try:
+            motor = hand.config.motor_ids[0]
+            hand.enable_torque()
+
+            def broken(ids, enabled):
+                raise OSError("no status packet")
+
+            monkeypatch.setattr(hand.motor_client, "set_torque_enabled", broken)
+            with pytest.raises(OSError):
+                hand.disable_torque([motor])
+            assert not hand._wants_torque(motor)
+        finally:
+            monkeypatch.undo()
+            hand.disconnect()
+

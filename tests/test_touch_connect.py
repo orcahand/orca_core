@@ -77,6 +77,11 @@ def _install_fake_resolution(monkeypatch, auto_port: str | None):
 
     monkeypatch.setattr(hardware_hand_sensing, "resolve_sensing_ports", fake_resolve)
     monkeypatch.setattr(hardware_hand_sensing, "baud_for_port", lambda port: 921600)
+    # No motor port to find: the hand's identity is settled without asking the machine's real
+    # serial ports (auto_detect_port sends ORCA_ID? to every /dev/cu.usbmodem*).
+    import orca_core.hardware_hand as hardware_hand
+    monkeypatch.setattr(hardware_hand, "auto_detect_port", lambda motor_type=None: None)
+    monkeypatch.setattr(hardware_hand, "find_single_usb_serial_port", lambda: None)
 
 
 def test_silent_configured_port_falls_back_to_discovered_port(monkeypatch):

@@ -265,7 +265,7 @@ class TestOneCalibrationOfUndo:
         hand._task_thread = threading.Thread(target=release.wait)
         hand._task_thread.start()
         try:
-            for change in (hand.restore_previous_calibration, hand.adopt_board_calibration,
+            for change in (hand.restore_previous_calibration, lambda: hand.choose_version("motor", "computer"),
                            lambda: hand.set_hardware_version(210)):
                 with pytest.raises(RuntimeError, match="task"):
                     change()
@@ -285,16 +285,20 @@ class TestOneCalibrationOfUndo:
         with pytest.raises(FileNotFoundError):
             hand.restore_previous_calibration()
 
-    def test_other_routines_keys_survive_a_calibration(self, model_dir):
+    def test_other_routines_keys_survive_a_calibration_and_a_touch_zero_moves_out(self, model_dir):
         hand = self.calibrated_hand(model_dir())
         hand.calibrate(persist=True)
         path = hand.config.calibration_path
         doc = read_yaml(path)
         doc["sensor_offsets"] = {"index": [[1.0, 2.0, 3.0]]}
+        doc["someone_else"] = 1
         from orca_core.hand_store import write_doc
         write_doc(path, doc)
         hand.calibrate(persist=True)
-        assert read_yaml(path)["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}
+        assert read_yaml(path)["someone_else"] == 1
+        assert read_yaml(os.path.join(os.path.dirname(path), "touch_zero.yaml"))["sensor_offsets"] == \
+            {"index": [[1.0, 2.0, 3.0]]}
+        assert read_yaml(path)["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}, "its mirror"
 
     def test_the_run_says_which_file_it_wrote(self, model_dir):
         hand = self.calibrated_hand(model_dir())
@@ -357,8 +361,9 @@ class TestASwapCutShort:
             "calibration.previous.yaml", "calibration.yaml"]
 
 
-class TestTheTactileZeroStaysWithTheComputer:
-    """Restoring or adopting a calibration never changes the tactile zero in force."""
+class TestTheTouchZeroIsItsOwnUnit:
+    """Restoring or adopting a calibration never changes the touch zero in force: it lives
+    in touch_zero.yaml; one an older calibration.yaml kept is moved there first."""
 
     def _write(self, path, when, zero=None):
         from orca_core.constants import MOTOR_LIMITS_DICT
@@ -368,6 +373,10 @@ class TestTheTactileZeroStaysWithTheComputer:
             doc["sensor_offsets"] = zero
         write_doc(str(path), doc)
 
+    def _zero(self, path):
+        from orca_core import hand_units
+        return hand_units.read_touch_zero(str(path))[0]
+
     def test_restoring_keeps_the_zero_in_force_both_ways(self, tmp_path):
         path = tmp_path / "calibration.yaml"
         self._write(calibration_store.previous_path(str(path)), "old", zero={"index": [[9.0, 9.0, 9.0]]})
@@ -376,14 +385,18 @@ class TestTheTactileZeroStaysWithTheComputer:
             calibration_store.restore_previous(str(path))
             doc = read_yaml(str(path))
             assert doc["calibrated_at"] == expected
-            assert doc["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}
+            assert doc["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}, "the mirror of the zero in force"
+            assert self._zero(path) == {"sensor_offsets": {"index": [[1.0, 2.0, 3.0]]}}
+            assert doc["chosen"]["how"] == "restored"
 
     def test_restoring_brings_no_old_zero_back_after_a_reset(self, tmp_path):
+        from orca_core import hand_units
         path = tmp_path / "calibration.yaml"
         self._write(calibration_store.previous_path(str(path)), "old", zero={"index": [[9.0, 9.0, 9.0]]})
         self._write(path, "new")
+        hand_units.write_touch_zero(str(path), None, how=hand_units.HOW_CLEARED)
         calibration_store.restore_previous(str(path))
-        assert "sensor_offsets" not in read_yaml(str(path))
+        assert "sensor_offsets" not in read_yaml(str(path)) and self._zero(path) == {}
 
     def test_restoring_over_a_newer_orca_core_s_file_keeps_its_zero(self, tmp_path):
         from orca_core.hand_store import SCHEMA, write_doc
@@ -392,9 +405,8 @@ class TestTheTactileZeroStaysWithTheComputer:
         write_doc(str(path), {"schema": SCHEMA + 1, "calibrated_at": "newer", "sequence": 2,
                               "sensor_offsets": {"index": [[1.0, 2.0, 3.0]]}})
         calibration_store.restore_previous(str(path))
-        doc = read_yaml(str(path))
-        assert doc["calibrated_at"] == "old"
-        assert doc["sensor_offsets"] == {"index": [[1.0, 2.0, 3.0]]}
+        assert read_yaml(str(path))["calibrated_at"] == "old"
+        assert self._zero(path) == {"sensor_offsets": {"index": [[1.0, 2.0, 3.0]]}}
 
     BOARD_ZERO = {"sensor_offsets": {"thumb": [[5.0, 5.0, 5.0]]},
                   "resultant_offsets": {"thumb": [5.0, 5.0, 5.0]},
@@ -406,17 +418,16 @@ class TestTheTactileZeroStaysWithTheComputer:
                  **self.BOARD_ZERO}
         calibration_store.adopt(str(path), board, source="board", **kwargs)
         doc = read_yaml(str(path))
-        return {k: doc[k] for k in calibration_store.TACTILE_ZERO_KEYS if k in doc}
+        assert doc.get("sensor_offsets") != self.BOARD_ZERO["sensor_offsets"], "never the board's"
+        return self._zero(path)
 
     def test_adopting_keeps_a_partial_zero_here_whole_with_none_of_the_board_s(self, tmp_path):
         here = tmp_path / "calibration.yaml"
         self._write(here, "here", zero={"thumb": [[1.0, 1.0, 1.0]]})
         assert self._adopt(here) == {"sensor_offsets": {"thumb": [[1.0, 1.0, 1.0]]}}
 
-    def test_adopting_after_a_reset_zero_brings_no_zero_back(self, tmp_path):
+    def test_adopting_never_takes_the_board_s_zero(self, tmp_path):
         here = tmp_path / "calibration.yaml"
         self._write(here, "here")
         assert self._adopt(here) == {}
-
-    def test_first_contact_takes_the_board_s_zero_whole(self, tmp_path):
-        assert self._adopt(tmp_path / "calibration.yaml", keep_sequence=True) == self.BOARD_ZERO
+        assert self._adopt(tmp_path / "new" / "calibration.yaml", keep_sequence=True) == {}

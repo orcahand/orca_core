@@ -123,6 +123,8 @@ class MockMotorClient(MotorClient):
         self._pos = {mid: 0.0 for mid in self.motor_ids}
         self._vel = {mid: 0.0 for mid in self.motor_ids}
         self._cur = {mid: 0.0 for mid in self.motor_ids}
+        # Goal current: at power-up a real motor holds its own current limit there.
+        self._goal_cur = {mid: self.max_current_ma for mid in self.motor_ids}
         # Fault simulation, shared by every family's mock so recovery code is
         # exercised the same way whichever one a test picks.
         #
@@ -179,6 +181,8 @@ class MockMotorClient(MotorClient):
 
     def read_config_register(self, motor_id: int, key: str) -> "int | None":
         self._config_register(key)
+        if key == "operating_mode" and int(motor_id) in self._operating_mode:
+            return self._operating_mode[int(motor_id)]      # the mode the motor runs in
         return self._config_values.setdefault(int(motor_id), {}).get(key)
 
     def write_config_register(self, motor_id: int, key: str, value: int) -> "int | None":
@@ -302,6 +306,7 @@ class MockMotorClient(MotorClient):
                 logging.error('Write ignored for unknown motor ID %d', mid)
                 continue
             self._cur[mid] = raw * self.current_scale_ma
+            self._goal_cur[mid] = raw * self.current_scale_ma
 
     def _current_ceiling_ma(self, motor_id: int) -> "float | None":
         return self.current_ceilings_ma.get(motor_id, self.max_current_ma)
@@ -311,7 +316,7 @@ class MockMotorClient(MotorClient):
     ) -> "dict[int, float | None]":
         self.check_connected()
         requested = list(self.motor_ids if motor_ids is None else motor_ids)
-        return {mid: self._cur.get(mid) for mid in requested}
+        return {mid: self._goal_cur.get(mid) for mid in requested}
 
     def read_servo_gains(self, motor_ids: Sequence[int]):
         self.check_connected()

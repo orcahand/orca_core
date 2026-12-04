@@ -6,19 +6,22 @@
 # See the LICENSE file at the root of this repository for full license information.
 # ==============================================================================
 
+import copy
 import dataclasses
 import logging
 import math
 import os
 import threading
 import time
+import warnings
 from datetime import datetime, timezone
 from threading import RLock
 from typing import Dict, List, Optional, Union
 
 import numpy as np
 
-from . import board_store, board_sync, calibration_store, hand_store
+from . import board_store, board_sync, calibration_store, hand_store, hand_units, joint_map
+from .hand_units import BOARD, COMPUTER, MOTOR, RANGES, TOUCH, UNITS
 from .base_hand import BaseHand
 from .calibration import (
     FINGERPRINT,
@@ -29,7 +32,7 @@ from .calibration import (
     joint_fingerprints,
     result_from_mapping,
 )
-from .hand_config import HandConfigValidationError, OrcaHandConfig, _valid_rom, load_config
+from .hand_config import HandConfigValidationError, OrcaHandConfig, load_config
 from .hardware.motor_factory import create_mock_motor_client, create_motor_client
 from .hardware.motor_client import (
     MotionTimeoutError,
@@ -74,6 +77,7 @@ from .constants import (
     HARDWARE_VERSION,
     MODE_MAP,
     MOTOR_BAUD_RATES,
+    MOTOR_LIMITS_DICT,
     MIN_MOTOR_TRAVEL_RAD,
     MOTOR_PORT_CLOSE_SETTLE_S,
     MOTOR_TORQUE_DISABLE_SETTLE_S,
@@ -95,20 +99,9 @@ MOCK_JOINT_TO_MOTOR_RATIO = 0.007
 LEGACY_KEY = "legacy_files"
 """hand.yaml key: older per-hand files found when the folder was created, until dismissed."""
 
-KEPT_KEY = "board_calibration_kept"
-"""hand.yaml key: the board/computer stamps whose difference the user chose to keep."""
-
-
-def _instant(stamp: str):
-    """A ``calibrated_at`` stamp as something comparable."""
-    try:
-        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-    except ValueError:
-        return (0, str(stamp))
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return (1, when.timestamp())
-
+# joint_ranges_info while the model's ranges are in force.
+_MODEL_RANGES_INFO = {"source": "model", "measured_at": None, "joints": [],
+                      "stored_on": None, "path": None}
 
 # How encoder-measured joint travel is laid onto the config ROM (see
 # effective_joint_roms_dict). "anchor" pins the flex hardstop to the config
@@ -120,6 +113,10 @@ ROM_FRAME_CENTERED = "centered"
 ROM_FRAMES = (ROM_FRAME_ANCHOR, ROM_FRAME_CENTERED)
 
 logger = logging.getLogger(__name__)
+
+
+class _ModesReadAborted(Exception):
+    """A read of the motors' modes stopped between round trips (see _abort_mode_reads)."""
 
 
 class OrcaHand(BaseHand):
@@ -174,6 +171,11 @@ class OrcaHand(BaseHand):
         # Whether this hand is energized, so fault recovery restores what the
         # operator had instead of energizing a hand they deliberately relaxed.
         self._torque_enabled: bool = False
+        # The torque each motor was last asked for (by anyone but fault recovery), acknowledged or
+        # not: a recovery gives a motor its torque back only when it is wanted on.
+        self._torque_wanted: Dict[int, bool] = {}
+        self._torque_wish_lock = threading.Lock()
+        self._recovering = threading.local()        # .on: this thread runs fault actions (poll_faults)
         # Fault handling is opt-in: built on the first poll_faults() call, so
         # a caller that never asks never gets an automatic reboot.
         self._fault_policy = None
@@ -194,12 +196,39 @@ class OrcaHand(BaseHand):
         self._current_task = None
 
         self._rom_frame = ROM_FRAME_ANCHOR
-        # Ranges measured on this hand (joint_ranges.yaml), and the joints they are in force for.
+        # Ranges measured on this hand (joint_ranges.yaml, else its board's), where they
+        # are kept, and what joint_ranges_info reports once they are in force.
         self._joint_ranges: dict = {}
-        self._joint_ranges_measured_at = None
+        self._joint_ranges_origin: dict = {}
+        self._joint_ranges_info: dict = _MODEL_RANGES_INFO
+        # The joint map measured with those ranges (joint_map.JointMap), None: their straight lines.
+        self._joint_map = None
+        # Each joint's motor share as last sent (motor writes only): what a joint not commanded holds
+        # while the map solves the others; a joint never sent a target is taken at rest.
+        self._commanded_shares: dict = {}
+        # With a joint map: each map motor's mode, goal current and current limit (mA) as read back
+        # (None: no answer); only a current-capped one may be sent past its travel (_current_capped_joints).
+        self._motor_modes: dict = {}
+        self._goal_currents: dict = {}
+        self._current_limits: dict = {}
+        self._mode_read_problem: str | None = "not read yet"
+        self._modes_read_at = -math.inf
+        self._modes_stale = True
+        self._modes_reader: threading.Thread | None = None
+        self._modes_generation = 0
+        # Until when a coupled partial command is refused at once after a failed seed read.
+        self._seed_refuse_until = 0.0
+        # The hand whose board was asked what it holds this session (not a copy last read).
+        self._board_asked_for: str | None = None
+        # Where what is known of the board's store comes from (board_store_source).
+        self._board_store_source: dict | None = None
         self._measured_range_joints: frozenset = frozenset()
         self._hand_id: str | None = None
         self._board_hand_id: str | None = None
+        # The board id (BID) the hand's board reported at connect: what its store is written to.
+        self._board_id: str | None = None
+        # The firmware version the hand's board reported at connect (None: no board, or not said).
+        self._board_firmware_version: int | None = None
         # (port, BoardContact) already read by detection, so connect need not ask again.
         self._board_hint = None
         # config.port holds the device a connect resolved; what was configured
@@ -207,6 +236,12 @@ class OrcaHand(BaseHand):
         self._configured_port: str | None = None
         self._resolved_port: str | None = None
         self._board_store = None
+        # Per unit (motor, touch, ranges): which version is in force and the dates of both.
+        self._units: dict = {}
+        # The touch zero in force (this computer's or the board's).
+        self._touch_zero: dict = {}
+        # The board's motor calibration while it is the one in force (nothing copied).
+        self._motor_board_doc: dict | None = None
         # Hardware version: what the board reported, what the operator chose for
         # this session (never saved), and a pin written into config.yaml.
         self._board_hardware_version: int | None = None
@@ -251,6 +286,13 @@ class OrcaHand(BaseHand):
         return self._board_hand_id
 
     @property
+    def board_id(self) -> str | None:
+        """The board id (``BID``, upper case) the hand's board reported at
+        connect: the board a write of its store is addressed to. ``None``
+        without a board, or when its firmware does not say."""
+        return self._board_id
+
+    @property
     def hand_dir(self) -> str | None:
         """This hand's folder (see :mod:`orca_core.hand_store`); ``None`` until known."""
         return self.config.hand_dir or None
@@ -293,27 +335,39 @@ class OrcaHand(BaseHand):
     # The calibration kept on the hand's own board
     # ------------------------------------------------------------------
 
-    def _take_board_store(self, folder: str, blob: bytes | None) -> None:
-        """Keep what the board held at connect, and on first contact with this
-        hand on this computer make the board's calibration this computer's."""
+    def _take_board_store(self, folder: str, blob: bytes | None, unread: bool = False) -> None:
+        """Keep what the board held at connect (and a copy of it, ``board.bin``).
+        Nothing is copied from it: per unit, the newest chosen version is in
+        force (:mod:`orca_core.hand_units`), the board's applied from its store.
+
+        ``unread``: the board holds a store that could not be read now (or one
+        this orca_core cannot decode): the copy last read (``board.bin``) stands
+        for it, every unit of it, as the last known."""
         self._board_store = None
+        self._board_asked_for = self._hand_id
+        self._board_store_source = {"source": "connect", "copy_from": None}
         if not blob:
+            if unread:
+                self._keep_last_board_store(folder)
             return
         try:
             store = board_store.unpack(blob)
         except board_store.BoardStoreError as exc:
             logger.warning("the calibration store on this hand's board cannot be read "
                            "by this orca_core (%s); it is not used", exc)
+            self._keep_last_board_store(folder)
             return
         self._board_store = store
         self._write_board_cache(folder, blob)
-        path = os.path.join(folder, hand_store.CALIBRATION_FILE)
-        if self._explicit_calibration or os.path.exists(path) \
-                or not store.calibration.get("motor_limits"):
-            return
-        calibration_store.adopt(path, store.calibration, source="board", keep_sequence=True)
-        logger.info("first contact with this hand here: its calibration was copied from "
-                    "its board into %s", path)
+
+    def _keep_last_board_store(self, folder: str) -> None:
+        last = self._last_board_store(folder)
+        self._board_store = last
+        self._board_store_source = {"source": "unreadable",
+                                    "copy_from": self._board_copy_date(folder) if last else None}
+        if last is not None:
+            logger.info("what this hand's board holds is taken from the copy of its store last "
+                        "read, in %s", folder)
 
     @staticmethod
     def _write_board_cache(folder: str, blob: bytes) -> None:
@@ -332,66 +386,229 @@ class OrcaHand(BaseHand):
     def _remember_board_store(self, blob: bytes) -> None:
         """The board now holds ``blob`` (it was just written)."""
         self._board_store = board_store.unpack(blob)
+        self._board_store_source = {"source": "written", "copy_from": None}
         if self.hand_dir:
             self._write_board_cache(self.hand_dir, blob)
+            self._use_folder(self.hand_dir, reload=True)
 
-    def _board_and_computer_stamps(self):
-        store = self._board_store
-        if store is None:
-            return None
-        board = calibration_store.stamp_of(store.calibration)
-        if not board["calibrated_at"]:
-            return None
-        return {"board": board, "computer": dict(self._calibration_doc_stamp)}
+    def _board_choices(self) -> dict:
+        """The board versions chosen on this computer (hand.yaml)."""
+        if not self.hand_dir:
+            return {}
+        choices = hand_store.read_hand(self.hand_dir).get(hand_units.BOARD_CHOICES_KEY)
+        return choices if isinstance(choices, dict) else {}
+
+    def _board_versions(self) -> dict:
+        """Per unit, the dates of the board's version (``None``: it holds none)."""
+        return hand_units.board_versions(self._board_store, self._board_choices())
+
+    def _board_rival(self, unit: str) -> str | None:
+        """When the board's version of ``unit`` was chosen: what this computer's must beat."""
+        board = (self._units.get(unit) or {}).get("board")
+        return board.chosen_at if board is not None else None
+
+    def _read_touch_zero(self) -> None:
+        """Which touch zero is in force: this computer's or the board's (a snapshot,
+        renewed whenever this hand writes one of its files)."""
+        path = self._calibration_file()
+        migrate = hand_units.older_zero_pending(path or None)
+        if migrate:
+            # A zero orca_core 0.14 wrote into calibration.yaml becomes a version of its own now,
+            # dated by that file as first read (the file's date moves with any later write); the
+            # mirror is renewed below. A local move: nothing is copied from the board.
+            try:
+                hand_units.settle_touch(path)
+            except (OSError, calibration_store.NewerCalibrationError) as exc:
+                migrate = False
+                logger.warning("could not move the touch zero orca_core 0.14 wrote into %s out of it (%s); "
+                               "it is used, dated by that file, this session", path, exc)
+        zero, computer, _ = hand_units.read_touch_zero(path or None)
+        board = self._board_versions()[TOUCH] if path else None
+        in_force = hand_units.winner(computer, board)
+        if in_force == BOARD:
+            zero = dict(hand_units.board_contents(self._board_store)[TOUCH] or {})
+        self._touch_zero = zero if in_force else {}
+        self._units = {**self._units, TOUCH: {"in_force": in_force, "computer": computer, "board": board}}
+        if migrate and in_force is not None:
+            try:
+                hand_units.mirror_touch(path, self._touch_zero)
+            except (OSError, calibration_store.NewerCalibrationError) as exc:
+                logger.warning("could not renew the copy of the touch zero in %s (%s)", path, exc)
+
+    def _mirror_touch_zero(self) -> None:
+        """calibration.yaml's touch keys mirror the zero in force (for orca_core 0.14)."""
+        self._read_touch_zero()
+        path = self._calibration_file()
+        if path and self._units[TOUCH]["in_force"] is not None:
+            hand_units.mirror_touch(path, self._touch_zero)
+
+    def touch_zero_in_force(self) -> dict:
+        """The tactile zero in force: ``{"zero": {sensor_offsets, resultant_offsets,
+        taxel_noise_gates}, "in_force": "computer" | "board" | None, "path"}`` --
+        this computer's ``touch_zero.yaml`` or the board's, whichever was chosen
+        later (a cleared zero is a choice too: nothing). Never talks to the board."""
+        path = self._calibration_file() or None
+        return {"zero": copy.deepcopy(self._touch_zero), "in_force": (self._units.get(TOUCH) or {}).get("in_force"),
+                "path": hand_units.touch_zero_path(path) if path else None}
+
+    def keep_touch_zero(self, zero: dict | None) -> str:
+        """Make ``zero`` (``sensor_offsets``, ``resultant_offsets``,
+        ``taxel_noise_gates``; ``None``: cleared) this hand's touch zero, measured
+        and chosen now (after the board's, whatever its date), in its
+        ``touch_zero.yaml``; the one it replaces is kept as
+        ``touch_zero.previous.yaml``. Returns the file written.
+
+        Raises:
+            RuntimeError: the hand's folder is not known yet.
+            NewerCalibrationError: a newer orca_core wrote the zero's file.
+        """
+        path = self._calibration_file()
+        if not path:
+            raise RuntimeError("this hand's folder is not known yet, so a zero could not be kept: "
+                               "connect it with its motors powered once, then zero again")
+        calibration_store.check_writable(hand_units.touch_zero_path(path))
+        written = hand_units.write_touch_zero(
+            path, zero, how=hand_units.HOW_MEASURED if zero else hand_units.HOW_CLEARED,
+            beat=self._board_rival(TOUCH))
+        self._mirror_touch_zero()
+        return written
+
+    @property
+    def units_info(self) -> dict:
+        """Per unit (``motor``, ``touch``, ``ranges``): ``in_force`` (``"computer"``,
+        ``"board"`` or ``None`` with neither), the dates of this computer's and
+        the board's version (``{"measured_at", "chosen_at", "how"}``, ``None``
+        where there is none), and ``board_source``: where the board's comes from
+        (:attr:`board_store_source`: read at connect, written, the copy last
+        read, or that copy for a store unreadable at connect). Never talks to
+        the board."""
+        source = (self.board_store_source or {}).get("source")
+        out = {}
+        for unit in UNITS:
+            u = self._units.get(unit) or {}
+            out[unit] = {**hand_units.describe(u.get("computer"), u.get("board"), u.get("in_force")),
+                         "board_source": source if u.get("board") is not None else None}
+        return out
+
+    def choose_version(self, unit: str, version: str) -> dict:
+        """Make this computer's (``"computer"``) or the board's (``"board"``)
+        version of ``unit`` the one in force: it is chosen now (a second after
+        the other one when that is dated ahead), so it wins at every connect
+        until another is chosen. The board's is applied from its store, never
+        copied. It is put in force now, or, while the joint loop runs (which
+        keeps the map it started with), at the next connect. Returns
+        :attr:`units_info`.
+
+        Raises:
+            ValueError: an unknown unit or version.
+            RuntimeError: there is no such version, the hand's folder is not
+                known, or a task is running.
+        """
+        if self.task_running:
+            raise RuntimeError("choose_version() while a task is running is not supported; stop the task first")
+        if unit not in UNITS or version not in (COMPUTER, BOARD):
+            raise ValueError(f"choose {COMPUTER!r} or {BOARD!r} for one of {UNITS}")
+        if not self.hand_dir:
+            raise RuntimeError("connect the hand first: its folder is not known yet")
+        units = self.units_info
+        if version == BOARD:
+            choice = hand_units.board_choice(self._board_store, unit)
+            choice["at"] = hand_units.later_than((units[unit]["computer"] or {}).get("chosen_at"))
+            hand_store.update_hand(self.hand_dir, **{
+                hand_units.BOARD_CHOICES_KEY: {**self._board_choices(), unit: choice}})
+        elif units[unit]["computer"] is None:
+            raise RuntimeError(f"this computer holds no {hand_units.LABELS[unit]} for the hand")
+        else:
+            beat = (units[unit]["board"] or {}).get("chosen_at")
+            if unit == MOTOR:
+                calibration_store.choose(self._calibration_file(), hand_units.HOW_KEPT, beat=beat)
+            elif unit == TOUCH:
+                hand_units.choose_touch_zero(self._calibration_file(), hand_units.HOW_KEPT, beat=beat)
+            else:
+                hand_units.choose_joint_ranges(self.hand_dir, hand_units.HOW_KEPT, at=hand_units.later_than(beat))
+        logger.info("the %s in force for this hand is now %s's", hand_units.LABELS[unit],
+                    "the board" if version == BOARD else "this computer")
+        if unit == TOUCH:
+            self._mirror_touch_zero()
+        try:
+            self._refuse_routine_while_loop_runs("choose_version")
+        except RuntimeError:
+            return self.units_info              # in force at the next connect
+        self._use_folder(self.hand_dir, reload=True)
+        return self.units_info
+
+    # orca_core 0.14's board-calibration offer, for its callers (orca_ui main): mapped onto the units above.
 
     def board_calibration_newer(self) -> dict | None:
-        """Whether the hand's board holds a newer calibration than this computer.
-
-        Answers from what the board held at connect; never talks to the board.
-        Returns ``{"board": {"sequence", "calibrated_at"}, "computer": {...}}``
-        when the board's ``calibrated_at`` is later than the computer's (or the
-        computer has none), else ``None``. Also ``None`` while
-        :meth:`keep_computer_calibration` has been chosen for exactly this pair.
-        """
-        stamps = self._board_and_computer_stamps()
-        if stamps is None:
-            return None
-        computer_at = stamps["computer"]["calibrated_at"]
-        if computer_at and _instant(stamps["board"]["calibrated_at"]) <= _instant(computer_at):
-            return None
-        if self.hand_dir and hand_store.read_hand(self.hand_dir).get(KEPT_KEY) == stamps:
-            return None
-        return stamps
+        """Deprecated: see :attr:`units_info`. ``{"board": {"sequence", "calibrated_at"},
+        "computer": {...}}`` while the board's motor calibration is in force over one this
+        computer holds by its date alone (not chosen here), else ``None``. Never talks to the board."""
+        warnings.warn("OrcaHand.board_calibration_newer() is deprecated: use units_info",
+                      DeprecationWarning, stacklevel=2)
+        return self._board_motor_offer()
 
     def keep_computer_calibration(self) -> dict | None:
-        """Stop :meth:`board_calibration_newer` reporting this board calibration
-        until either side's calibration changes. Saves the pair of stamps in
-        ``hand.yaml`` and returns it (``None`` when the board has none)."""
-        stamps = self._board_and_computer_stamps()
-        if stamps is None or not self.hand_dir:
-            return None
-        hand_store.update_hand(self.hand_dir, **{KEPT_KEY: stamps})
+        """Deprecated: ``choose_version("motor", "computer")``, for the board calibration
+        :meth:`board_calibration_newer` reports. Returns that pair of stamps (``None``: none)."""
+        warnings.warn('OrcaHand.keep_computer_calibration() is deprecated: use choose_version("motor", "computer")',
+                      DeprecationWarning, stacklevel=2)
+        stamps = self._board_motor_offer()
+        if stamps is not None:
+            self.choose_version(MOTOR, COMPUTER)
         return stamps
 
     def adopt_board_calibration(self) -> dict:
-        """Make the calibration the board held at connect this computer's; the
-        one it replaces becomes the previous calibration. Returns
-        :attr:`calibration_info`.
+        """Deprecated: ``choose_version("motor", "board")``. The board's motor calibration is in
+        force from now (applied from its store, not copied). Returns :attr:`calibration_info`.
 
         Raises:
-            RuntimeError: the board held no calibration at connect, or a task
-                or the joint loop is running.
+            RuntimeError: the board held no calibration at connect, or a task or the joint loop is running.
         """
+        warnings.warn('OrcaHand.adopt_board_calibration() is deprecated: use choose_version("motor", "board")',
+                      DeprecationWarning, stacklevel=2)
         self._refuse_while_busy("adopt_board_calibration")
-        store = self._board_store
-        if store is None or not store.calibration.get("motor_limits"):
-            raise RuntimeError("this hand's board held no calibration when it connected")
-        path = self._calibration_file(create=True)
-        calibration_store.adopt(path, store.calibration, source="board")
-        self._load_calibration(path)
-        self._sanity_check()
-        logger.info("the board's calibration is now this hand's, in %s", path)
+        self.choose_version(MOTOR, BOARD)
         return self.calibration_info
+
+    def _board_motor_offer(self) -> dict | None:
+        motor = self._units.get(MOTOR) or {}
+        board = motor.get("board")
+        if motor.get("in_force") != BOARD or motor.get("computer") is None or board is None \
+                or board.how == hand_units.HOW_BOARD:
+            return None
+        computer = calibration_store.read_document(self._calibration_file() or None)
+        return {"board": calibration_store.stamp_of(self._motor_board_doc or {}),
+                "computer": calibration_store.stamp_of(computer)}
+
+    @property
+    def board_store_known(self) -> bool:
+        """Whether this session knows what the hand's board holds: the board was
+        asked at connect (or written since), or the copy last read
+        (``board.bin``) was taken in its place. Never talks to the board."""
+        return self._board_store is not None or (
+            self._board_asked_for is not None and self._board_asked_for == self._hand_id)
+
+    @property
+    def board_store_source(self) -> dict | None:
+        """Where :attr:`board_joint_ranges` comes from, for saying how sure it is:
+        ``{"source": ..., "copy_from": ...}`` with source ``"connect"`` (the board
+        was read at this connect), ``"written"`` (this session wrote it since),
+        ``"copy"`` (the copy last read, ``board.bin``, from ``copy_from``: the
+        board was not asked) or ``"unreadable"`` (the board's store could not be
+        read at connect; the ranges are the copy's from ``copy_from``, or none
+        without one). ``None`` when nothing is known. Never talks to the board."""
+        if not self.board_store_known:
+            return None
+        return dict(self._board_store_source) if self._board_store_source else None
+
+    @property
+    def board_joint_ranges(self) -> dict | None:
+        """The joint ranges (store section 16) the hand's board held when last
+        read: at connect, or after this session wrote it. ``None`` when it holds
+        none, or nothing is known (:attr:`board_store_known`). Never talks to
+        the board, so it never takes the port from the connected hand."""
+        ranges = self._board_store.joint_ranges if self._board_store is not None else None
+        return copy.deepcopy(ranges) if ranges else None
 
     # ------------------------------------------------------------------
     # Hardware version
@@ -408,6 +625,12 @@ class OrcaHand(BaseHand):
     def board_hardware_version(self) -> int | None:
         """The version the hand's board reported; ``None`` without a board."""
         return self._board_hardware_version
+
+    @property
+    def board_firmware_version(self) -> int | None:
+        """The firmware version the hand's board reported at connect; ``None``
+        without a board, or when its firmware does not say."""
+        return self._board_firmware_version
 
     @property
     def hardware_version_override(self) -> int | None:
@@ -473,6 +696,11 @@ class OrcaHand(BaseHand):
         measured = {**kept, **self._joint_ranges}
         self._measured_range_joints = frozenset(self._joint_ranges)
         self.config = config.with_measured_ranges(measured) if measured else config
+        # One assignment, so a reader never sees one hand's joints with another's origin.
+        self._joint_ranges_info = (
+            {"source": "measured", **self._joint_ranges_origin,
+             "joints": sorted(self._joint_ranges), **self._map_info()}
+            if self._joint_ranges else _MODEL_RANGES_INFO)
 
     # ------------------------------------------------------------------
     # Joint ranges measured on this hand
@@ -480,30 +708,84 @@ class OrcaHand(BaseHand):
 
     @property
     def joint_ranges_info(self) -> dict:
-        """Where this hand's joint ranges come from: ``{"source": "model",
-        "measured_at": None, "joints": []}``, or ``"measured"`` with the date
-        and the joints ``joint_ranges.yaml`` in its folder measured."""
-        if not self._measured_range_joints:
-            return {"source": "model", "measured_at": None, "joints": []}
-        return {"source": "measured", "measured_at": self._joint_ranges_measured_at,
-                "joints": sorted(self._measured_range_joints)}
+        """Where this hand's joint ranges come from. ``source`` is ``"model"``
+        (the model's ranges; every other field empty) or ``"measured"`` (on this
+        hand, at ``measured_at``, for ``joints``). ``stored_on`` says where
+        measured ranges are kept: ``"file"``, the ``joint_ranges.yaml`` at
+        ``path``, or ``"board"``, the hand's board store, in force while there
+        is no such file (``path`` is then ``None``). When a joint map was
+        measured with the ranges (:attr:`joint_map`), ``map`` is its kind
+        (``"coupled-hinge"``), ``map_shape`` the shared shape it was fitted
+        with and ``map_joints`` the joints it maps; without one these keys are
+        absent and motor positions map to angles along the ranges' lines.
+        ``map_approximate`` (:attr:`map_approximate_joints`), present only while
+        a motor cannot be read, names the joints whose angles are approximate."""
+        info = self._joint_ranges_info
+        approximate = self.map_approximate_joints if "map_joints" in info else {}
+        return {**info, "joints": list(info["joints"]),
+                **({"map_joints": list(info["map_joints"])} if "map_joints" in info else {}),
+                **({"map_approximate": approximate} if approximate else {})}
+
+    @property
+    def joint_map(self):
+        """The joint map in force (:class:`orca_core.joint_map.JointMap`),
+        measured with the joint ranges in force; ``None`` when the hand maps
+        motor positions to angles along the ranges' straight lines."""
+        return self._joint_map
+
+    def _map_info(self) -> dict:
+        jm = self._joint_map
+        if jm is None:
+            return {}
+        return {"map": joint_map.KIND, "map_shape": jm.shape, "map_joints": list(jm.joints)}
+
+    @property
+    def map_approximate_joints(self) -> dict:
+        """Joints whose angle through the joint map is approximate, each with the joints it is
+        coupled to whose motor cannot say where it is (absent from the bus, or not calibrated):
+        those are taken at rest, wherever they really sit. Empty when every motor reads."""
+        jm = self._joint_map
+        if jm is None or self._motor_client is None:
+            return {}
+        unknown = self._map_unknowable()
+        out = {}
+        for j in jm.joints:
+            if j in unknown:
+                continue
+            i = jm.index[j]
+            partners = sorted(p for p in unknown
+                              if jm.lin[i, jm.index[p]] != 0.0 or jm.hinge[i, jm.index[p]] != 0.0)
+            if partners:
+                out[j] = partners
+        return out
 
     def _read_joint_ranges(self, folder: str) -> None:
+        """The ranges in force: ``joint_ranges.yaml`` in ``folder`` or the
+        board's, whichever was chosen later (a tie: the file's). The board's are
+        applied from its store, never written to a file."""
         path = os.path.join(folder, hand_store.JOINT_RANGES_FILE)
-        doc = hand_store.read_doc(path, "joint_ranges")
-        roms = doc.get("joint_roms") or {}
-        if not isinstance(roms, dict):
-            hand_store._set_aside(path, "joint_roms is not a mapping of joint ranges")
-            doc, roms = {}, {}
-        ranges = {}
-        for joint, rom in roms.items():
-            if joint in self.config.joint_ids and _valid_rom(rom):
-                ranges[str(joint)] = [float(rom[0]), float(rom[1])]
-            else:
-                logger.warning("ignoring joint range %s=%r in %s", joint, rom,
-                               os.path.join(folder, hand_store.JOINT_RANGES_FILE))
-        self._joint_ranges = ranges
-        self._joint_ranges_measured_at = doc.get("measured_at")
+        file_doc = hand_store.read_joint_ranges(folder, self.config.joint_ids)
+        held = self.board_joint_ranges
+        board_doc = hand_store.applicable_joint_ranges(
+            held, self.config.joint_ids, "this hand's board store",
+            unknown_joints_level=logging.DEBUG) if held else {}
+        computer = hand_units.file_version(file_doc, "measured_at", path) if file_doc else None
+        board = self._board_versions()[RANGES] if board_doc else None
+        in_force = hand_units.winner(computer, board)
+        self._units = {**self._units, RANGES: {"in_force": in_force, "computer": computer, "board": board}}
+        doc, origin = file_doc, {"stored_on": "file", "path": path}
+        if in_force == BOARD:
+            doc, origin = board_doc, {"stored_on": "board", "path": None}
+        version = board if in_force == BOARD else computer
+        self._joint_ranges = doc.get("joint_roms") or {}
+        self._joint_map = joint_map.from_ranges_doc(
+            doc, self.config.joint_ids, path if in_force != BOARD else "this hand's board store") \
+            if doc else None
+        self._commanded_shares = {}
+        self._modes_stale = True
+        self._joint_ranges_origin = (
+            {"measured_at": doc.get("measured_at"),
+             "chosen_at": version.chosen_at if version else None, **origin} if doc else {})
 
     def _model_name(self) -> str:
         config_path = self.config.config_path or ""
@@ -569,6 +851,8 @@ class OrcaHand(BaseHand):
             self._hardware_version_override = None
             self._board_hardware_version = None
         self._hand_id, self._board_hand_id = hand_id, from_board
+        self._board_id = board_id.upper() if board_id else None
+        self._board_firmware_version = info.fw_version if info is not None else None
         if info is not None:
             self._board_hardware_version = normalize_hardware_version(info.hw_version)
         self._apply_hardware_version()
@@ -584,7 +868,7 @@ class OrcaHand(BaseHand):
                     "found per-hand files from an older orca_core beside %s (%s); they are "
                     "not used: this hand's files now live in %s, so calibrate it again",
                     config_dir, ", ".join(os.path.basename(p) for p in legacy), folder)
-        self._take_board_store(str(folder), contact.store)
+        self._take_board_store(str(folder), contact.store, unread=contact.store_unread)
         # The folder is the source of truth: another hand object (an operation's
         # fresh hand) may have calibrated this hand since it was last read.
         self._use_folder(str(folder), reload=True)
@@ -604,24 +888,39 @@ class OrcaHand(BaseHand):
     def _use_stored_hand(self, hand_id: str) -> str:
         """Take the files of the hand filed under ``hand_id`` without connecting:
         its joint ranges and calibration, under the hardware version its board
-        reported when last read (unless this session chose one). Returns the folder."""
+        reported when last read (unless this session chose one). What its board
+        holds is the copy last read (``board.bin``), unless this session asked
+        that hand's board itself. Returns the folder."""
         folder = str(hand_store.hand_dir(hand_id))
+        if self._board_asked_for != hand_id:
+            self._board_store = self._last_board_store(folder)
+            self._board_store_source = ({"source": "copy", "copy_from": self._board_copy_date(folder)}
+                                        if self._board_store else None)
         self._hand_id = hand_id
-        if self._board_hardware_version is None:
-            self._board_hardware_version = self._last_board_version(folder)
+        if self._board_hardware_version is None and self._board_store is not None:
+            self._board_hardware_version = normalize_hardware_version(
+                self._board_store.identity.hw_version)
         self._apply_hardware_version()
         self._use_folder(folder, reload=True)
         return folder
 
     @staticmethod
-    def _last_board_version(folder: str) -> int | None:
-        """The hardware version in the board store last read for this hand."""
+    def _board_copy_date(folder: str) -> str | None:
+        """When the copy of the board's store (``board.bin``) was last written."""
+        try:
+            mtime = os.path.getmtime(os.path.join(folder, hand_store.BOARD_STORE_FILE))
+        except OSError:
+            return None
+        return datetime.fromtimestamp(mtime, timezone.utc).astimezone().isoformat(timespec="seconds")
+
+    @staticmethod
+    def _last_board_store(folder: str) -> "board_store.BoardStore | None":
+        """The board store last read for this hand (``board.bin``), if readable."""
         try:
             with open(os.path.join(folder, hand_store.BOARD_STORE_FILE), "rb") as file:
-                identity = board_store.unpack(file.read()).identity
+                return board_store.unpack(file.read())
         except (OSError, board_store.BoardStoreError):
             return None
-        return normalize_hardware_version(identity.hw_version)
 
     def _use_folder(self, folder: str, reload: bool = False) -> None:
         """Read and write this hand's files in ``folder`` from now on."""
@@ -634,6 +933,7 @@ class OrcaHand(BaseHand):
         if (moved or reload) and not self._explicit_calibration:
             self._load_calibration(calibration)
             self._sanity_check()
+        self._read_touch_zero()
 
     def _use_no_folder(self) -> None:
         """This hand has no folder: nothing read from a folder earlier stays in
@@ -641,10 +941,14 @@ class OrcaHand(BaseHand):
         calibration = self.config.calibration_path if self._explicit_calibration else ""
         self.config = dataclasses.replace(self.config, hand_dir="", calibration_path=calibration)
         self._board_store = None
-        self._joint_ranges, self._joint_ranges_measured_at = {}, None
+        self._board_asked_for = None
+        self._board_store_source = None
+        self._joint_ranges, self._joint_ranges_origin = {}, {}
+        self._joint_map, self._commanded_shares = None, {}
         self._rebuild_config(self.config.hardware_version)
         if not self._explicit_calibration:
             self._load_calibration(None)
+        self._read_touch_zero()
 
     def __del__(self):
         # Best-effort release of every link the subclass opened; a hand whose
@@ -749,15 +1053,61 @@ class OrcaHand(BaseHand):
         self._wrap_offsets_dict = None
 
     def _load_calibration(self, path: str | None) -> None:
-        """Make the calibration document at ``path`` (none: empty) the stored
-        calibration, and derive the one in force from it. A document whose
-        values are not a calibration's is set aside like an unreadable one."""
+        """Make the calibration in force the stored calibration, and derive the
+        one in force from it: the document at ``path`` (none: empty), or the
+        board's when it was chosen later (never for a calibration file the
+        caller named). A document whose values are not a calibration's is set
+        aside like an unreadable one."""
         doc = calibration_store.read_document(path)
+        doc = {k: v for k, v in doc.items()
+               if k not in hand_units.TOUCH_ZERO_KEYS and k != hand_units.MIRROR_KEY}
+        computer = calibration_store.version_of(doc) if doc.get(MOTOR_LIMITS_DICT) else None
+        board, board_doc = None, None
+        if path and not self._explicit_calibration and self._board_store is not None:
+            board_doc = hand_units.board_contents(self._board_store)[MOTOR]
+            board = self._board_versions()[MOTOR] if board_doc else None
+        in_force = hand_units.winner(computer, board)
+        self._units = {**self._units, MOTOR: {"in_force": in_force, "computer": computer, "board": board}}
+        self._motor_board_doc = None
+        if in_force == BOARD:
+            try:
+                self._take_calibration_document({**board_doc, calibration_store.SOURCE: "board"})
+                self._motor_board_doc = dict(board_doc)
+                return
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+                logger.warning("the calibration on this hand's board is not one (%s); this "
+                               "computer's is used", exc)
+                self._units = {**self._units, MOTOR: {"in_force": COMPUTER if computer else None,
+                                                      "computer": computer, "board": None}}
         try:
             self._take_calibration_document(doc)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
             hand_store._set_aside(path, f"not a calibration: {exc}")
+            self._units = {**self._units, MOTOR: {"in_force": None, "computer": None, "board": None}}
             self._take_calibration_document({})
+
+    def _copy_board_calibration(self, path: str, keep_dates: bool = False) -> None:
+        """The board's calibration in force becomes this computer's file, to be
+        changed (chosen now; ``keep_dates``: with the board's dates, as the one
+        a new calibration keeps to go back to); the computer's own becomes the
+        previous."""
+        board = (self._units.get(MOTOR) or {}).get("board")
+        dated = keep_dates and board is not None and board.chosen_at
+        calibration_store.adopt(path, self._motor_board_doc, source="board",
+                                how=(board.how or hand_units.HOW_BOARD) if dated else hand_units.HOW_CHANGED,
+                                chosen_at=board.chosen_at if dated else
+                                hand_units.later_than(board.chosen_at if board is not None else None),
+                                keep_sequence=True)
+        logger.info("the calibration in force, the board's, is now kept in %s", path)
+        self._motor_board_doc = None
+
+    def _note_calibration_file(self, doc: dict) -> None:
+        """This computer's file now holds ``doc``, the calibration in force."""
+        self._calibration_doc_stamp = calibration_store.stamp_of(doc)
+        board = (self._units.get(MOTOR) or {}).get("board")
+        self._units = {**self._units, MOTOR: {"in_force": COMPUTER, "board": board,
+                                              "computer": calibration_store.version_of(doc)}}
+        self._motor_board_doc = None
 
     def _take_calibration_document(self, doc: dict) -> None:
         self._calibration_doc_stamp = calibration_store.stamp_of(doc)
@@ -816,12 +1166,19 @@ class OrcaHand(BaseHand):
         if result is self._calibration:
             # The hand's own: written with the dropped limits it left alone.
             result, fingerprint = self._stored_calibration, self._stored_fingerprint
+        if self._motor_board_doc is not None:
+            # The board's is in force: it is copied here first, so a new calibration
+            # builds on it (its frame, its anchors) and keeps it as the one to go back to,
+            # and a change to it is made on the copy.
+            self._copy_board_calibration(path, keep_dates=start_run)
         doc = calibration_store.save(
             path, result, include_encoder=include_encoder,
             fingerprint=fingerprint,
             start_run=start_run, stamp=stamp, in_progress=in_progress,
+            beat=self._board_rival(MOTOR),
         )
-        self._calibration_doc_stamp = calibration_store.stamp_of(doc)
+        self._note_calibration_file(doc)
+        self._mirror_touch_zero()
         return path
 
     @property
@@ -833,10 +1190,19 @@ class OrcaHand(BaseHand):
         computer), ``calibrated_at`` (UTC ISO, ``None`` if never), and
         ``previous``: the ``{sequence, calibrated_at}`` that
         :meth:`restore_previous_calibration` would bring back, or ``None``.
+        ``stored_on``: where the calibration in force is kept, ``"file"``
+        (``path``) or ``"board"`` (the hand's board, chosen later than this
+        computer's file; nothing copied), ``None`` with none; ``chosen_at``:
+        when it was last chosen (:mod:`orca_core.hand_units`).
         """
         path = self._calibration_file() or None
         previous = calibration_store.previous_stamp(path) if path else None
-        return {"path": path, **self._calibration_doc_stamp, "previous": previous}
+        motor = self._units.get(MOTOR) or {}
+        in_force = motor.get("in_force")
+        version = motor.get("board") if in_force == BOARD else motor.get("computer")
+        return {"path": path, **self._calibration_doc_stamp, "previous": previous,
+                "stored_on": {COMPUTER: "file", BOARD: "board"}.get(in_force),
+                "chosen_at": version.chosen_at if version is not None else None}
 
     def restore_previous_calibration(self) -> dict:
         """Put the previous calibration back in force (and keep the one it
@@ -855,6 +1221,7 @@ class OrcaHand(BaseHand):
         calibration_store.restore_previous(path)
         self._load_calibration(path)
         self._sanity_check()
+        self._mirror_touch_zero()
         logger.info("previous calibration restored in %s", path)
         return self.calibration_info
 
@@ -924,12 +1291,17 @@ class OrcaHand(BaseHand):
             self._update_calibration_file({ROM_FRAME_KEY: mode})
 
     def _update_calibration_file(self, values: dict) -> None:
-        """Set top-level keys of this hand's calibration file, atomically."""
+        """Set top-level keys of this hand's calibration file, atomically (the
+        board's in force is copied here first: :meth:`_copy_board_calibration`)."""
         path = self._calibration_file(create=True)
         calibration_store.check_writable(path)
+        if self._motor_board_doc is not None:
+            self._copy_board_calibration(path)
         doc = calibration_store.read_document(path)
         doc.update(values)
-        write_doc(path, doc)
+        calibration_store.write(path, doc)
+        self._note_calibration_file(doc)
+        self._mirror_touch_zero()
 
     @property
     def calibrated(self) -> bool:
@@ -1023,6 +1395,14 @@ class OrcaHand(BaseHand):
         # current limits before anything reads them.
         self.config = self.config.with_family_currents(type(self._motor_client))
         self._unlimitable_motors_warned = False
+        self._motor_modes = {}
+        self._goal_currents = {}
+        self._current_limits = {}
+        self._mode_read_problem = "not read yet"
+        self._modes_read_at = -math.inf
+        self._modes_stale = True
+        self._commanded_shares = {}
+        self._seed_refuse_until = 0.0
         with self._motor_lock:
             self._motor_client.connect()
         absent = self.absent_joints
@@ -1030,6 +1410,7 @@ class OrcaHand(BaseHand):
             logger.warning(
                 "no motor answered for %s (motor IDs %s); maintenance routines "
                 "leave these joints out", absent, self.absent_motor_ids)
+        self._read_motor_modes()          # map motors only; nothing without a map
 
     def _try_port(
         self, port: str, base_config: "OrcaHandConfig"
@@ -1054,11 +1435,13 @@ class OrcaHand(BaseHand):
 
     # Everything a connect derives from which hand it is talking to.
     _IDENTITY_STATE = (
-        "_hand_id", "_board_hand_id", "_board_store",
+        "_hand_id", "_board_hand_id", "_board_id", "_board_firmware_version", "_board_store",
         "_board_hardware_version", "_hardware_version_override",
-        "_joint_ranges", "_joint_ranges_measured_at", "_measured_range_joints",
+        "_joint_ranges", "_joint_ranges_origin", "_joint_ranges_info", "_joint_map",
+        "_measured_range_joints", "_board_asked_for", "_board_store_source", "_touch_zero",
         "_stored_calibration", "_stored_fingerprint", "_derived_for", "_calibration",
         "_calibration_doc_stamp", "_rom_frame", "_wrap_offsets_dict", "_config",
+        "_units", "_motor_board_doc",
     )
 
     def _identity_state(self) -> dict:
@@ -1202,6 +1585,10 @@ class OrcaHand(BaseHand):
         """
         if not self.is_connected():
             return True, "Disconnected successfully"
+        self._abort_mode_reads()
+        reader = self._modes_reader
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=1.0)                # stops within one round trip
         failure = None
         with self._motor_lock:
             try:
@@ -1258,12 +1645,24 @@ class OrcaHand(BaseHand):
     def _set_torque(self, motor_ids: Optional[List[int]], enabled: bool) -> List[int]:
         """Switch torque on or off for ``motor_ids`` (all motors when ``None``); return the motors that did not ack."""
         motor_ids = self.config.motor_ids if motor_ids is None else motor_ids
+        if not enabled:
+            self._abort_mode_reads()                # a torque-off never waits on that read
+        # The wish first: a write that raises still leaves what was asked (see below).
+        if not getattr(self._recovering, "on", False):
+            with self._torque_wish_lock:
+                for motor_id in motor_ids:
+                    self._torque_wanted[int(motor_id)] = enabled
 
         with self._motor_lock:
             failed_ids = list(self._motor_client.set_torque_enabled(motor_ids, enabled))
         # Remembered so fault recovery restores what the operator had rather
-        # than energizing a hand they deliberately relaxed. Enabling counts if
-        # any motor took it; disabling only once the whole hand is off.
+        # than energizing a hand they deliberately relaxed: per motor, what it
+        # was asked for (poll_faults runs a recovery's enable only for a motor
+        # wanted on; its own toggles are not a wish). The fault policy keeps
+        # whether each faulted motor had torque, so a motor that recovers after
+        # the hand went off and on again is not left limp. The hand-level flag:
+        # enabling counts if any motor took it; disabling only once the whole
+        # hand is off.
         if enabled:
             if len(failed_ids) < len(list(motor_ids)):
                 self._torque_enabled = True
@@ -1306,9 +1705,21 @@ class OrcaHand(BaseHand):
         if any(not math.isfinite(value) or value < 0 for value in currents):
             raise ValueError("Current limits must be non-negative finite values in mA.")
 
+        # A read of the motors' modes in flight would save the goal currents from before this
+        # write and call them fresh: stop it first, and one started before the lock was taken after.
+        self._abort_mode_reads()
         with self._motor_lock:
             self._warn_unlimitable_motors_once()
             self._motor_client.write_desired_current(motor_ids, np.array(currents))
+            self._abort_mode_reads()
+            if self._joint_map is not None:
+                # What the motors hold now, not what was asked: read back at once, or, within
+                # _MODES_MIN_INTERVAL_S of the last read (a routine stepping the ceiling),
+                # marked stale and read again when the joint loop next needs it.
+                if time.monotonic() - self._modes_read_at >= self._MODES_MIN_INTERVAL_S:
+                    self._read_motor_modes()
+                else:
+                    self._modes_stale = True
 
     def _warn_unlimitable_motors_once(self) -> None:
         """Name, once per connect, the motors whose model has no current register."""
@@ -1402,7 +1813,9 @@ class OrcaHand(BaseHand):
             )
 
         # Holds the lock for the whole torque-off/mode-write/torque-on sequence
-        # so it can't interleave with other bus traffic.
+        # so it can't interleave with other bus traffic. A read of the motors' modes in flight
+        # would save the modes from before this change: stop it first.
+        self._abort_mode_reads()
         with self._motor_lock:
             if motor_ids is None:
                 motor_ids = self.config.motor_ids
@@ -1417,18 +1830,159 @@ class OrcaHand(BaseHand):
                     motor_ids_without_wrist = [
                         motor_id for motor_id in motor_ids if motor_id != wrist_motor_id
                     ]
-                    self._motor_client.set_operating_mode(
-                        motor_ids_without_wrist, mode_value
-                    )
-
-                    if wrist_motor_id in motor_ids:
+                    try:
                         self._motor_client.set_operating_mode(
-                            [wrist_motor_id], WRIST_MODE_VALUE
+                            motor_ids_without_wrist, mode_value
                         )
+
+                        if wrist_motor_id in motor_ids:
+                            self._motor_client.set_operating_mode(
+                                [wrist_motor_id], WRIST_MODE_VALUE
+                            )
+                    finally:
+                        # A motor that did not ack the torque-off is skipped by the
+                        # client without an error: record what each one now holds.
+                        self._read_motor_modes(motor_ids)
 
                     return
 
-            self._motor_client.set_operating_mode(motor_ids, mode_value)
+            try:
+                self._motor_client.set_operating_mode(motor_ids, mode_value)
+            finally:
+                self._read_motor_modes(motor_ids)
+
+    _CAP_FRACTION = 0.8
+    _MODES_YIELD_S = 0.001
+    _MODES_MIN_INTERVAL_S = 0.5
+
+    def _map_motor_ids(self) -> list:
+        jm = self._joint_map
+        if jm is None:
+            return []
+        absent = set(self.absent_motor_ids)
+        ids = [self.config.joint_to_motor_map.get(j) for j in jm.joints]
+        return [m for m in ids if m is not None and m not in absent]
+
+    def _read_motor_modes(self, motor_ids=None) -> None:
+        """Read back each map motor's operating mode, goal current and own current limit from
+        the bus: the truth whoever set them (an EEPROM mode left by calibration, a console that
+        never sets one, a motor that skipped a change). ``motor_ids``: a subset to refresh. A
+        motor that does not answer is recorded as unknown (not capped); a failed full read keeps
+        its reason for the joint loop to log. Nothing at all without a joint map."""
+        client = self._motor_client
+        mapped = self._map_motor_ids()
+        if client is None or not mapped:
+            return
+        full = motor_ids is None or set(mapped) <= set(motor_ids)
+        ids = mapped if full else [m for m in motor_ids if m in set(mapped)]
+        if not ids:
+            return
+        # The motor lock is taken per round trip, never for the whole read, so the joint loop's
+        # writes and a torque-off wait at most one transaction; an abort (disconnect, torque
+        # off, the loop pausing its writes) stops the read between round trips.
+        generation = self._modes_generation
+        in_background = threading.current_thread() is self._modes_reader
+        modes, currents, limits, problem = {}, {}, {}, None
+        try:
+            for m in ids:
+                for store, read in ((modes, lambda: client.read_config_register(m, "operating_mode")),
+                                    (currents, lambda: client.read_goal_currents([m]).get(m)),
+                                    (limits, lambda: client.read_motor_current_limits([m]).get(m))):
+                    if generation != self._modes_generation or not self.is_connected():
+                        problem = "the read of the motors' modes was interrupted"
+                        raise _ModesReadAborted
+                    with self._motor_lock:
+                        store[m] = read()
+                    if in_background:
+                        # Let a waiting writer (the joint loop, a torque-off) take the lock
+                        # between round trips: a lock is not fair, and this thread would take it
+                        # straight back. A caller in the foreground may hold it already (it is
+                        # re-entrant): no sleep there.
+                        time.sleep(self._MODES_YIELD_S)
+        except _ModesReadAborted:
+            pass
+        except Exception as exc:                        # noqa: BLE001 - kept as the reason
+            logger.debug("reading the motors' modes failed", exc_info=True)
+            problem = f"the motors' modes could not be read ({exc})"
+        with self._motor_lock:
+            if generation != self._modes_generation:
+                problem = problem or "the read of the motors' modes was interrupted"
+            self._motor_modes.update({m: modes.get(m) for m in ids})
+            self._goal_currents.update({m: currents.get(m) for m in ids})
+            self._current_limits.update({m: limits.get(m) for m in ids})
+            if problem is not None:
+                self._modes_stale = True              # read again when next needed
+                if full:
+                    self._mode_read_problem = problem
+            elif full:
+                silent = [m for m in ids if None in (self._motor_modes.get(m), self._goal_currents.get(m),
+                                                     self._current_limits.get(m))]
+                self._mode_read_problem = (
+                    f"motors {silent} did not report their mode, goal current and current limit"
+                    if silent else None)
+                self._modes_read_at = time.monotonic()
+                self._modes_stale = False
+
+    def _abort_mode_reads(self) -> None:
+        """Stop a read of the motors' modes in flight (the background one above all) at its next
+        round trip: on disconnect, torque off, and when the joint loop pauses its writes."""
+        self._modes_generation += 1
+
+    def _mode_write_done(self, stale: bool = True) -> None:
+        """A write that changed what a motor holds is done: a read of the motors' modes started since
+        the abort before it (the joint loop starts one while the record is stale) may hold what was
+        there before, so it is stopped too, and the record is ``stale`` until read again."""
+        with self._motor_lock:
+            self._abort_mode_reads()
+            if stale:
+                self._modes_stale = True
+
+    def _ensure_motor_modes(self) -> None:
+        """Read the map motors' modes now if the record is stale (at the joint loop's start)."""
+        if self._modes_stale and self._joint_map is not None:
+            self._read_motor_modes()
+
+    def _current_capped_joints(self) -> set:
+        """Joints whose motor holds, as read back from the bus, a current-capped position mode
+        (the client's ``current_capped_modes``) with a goal current at most ``_CAP_FRACTION`` of
+        the motor's own current limit (at power-up the goal current equals that limit, which
+        caps nothing): the only ones the joint loop may send past their travel. While the record
+        is stale none is, and it is read again in the background (never on the loop's cycle)."""
+        if self._modes_stale:
+            self._read_modes_in_background()
+            return set()
+        capped = getattr(self._motor_client, "current_capped_modes", frozenset())
+        # A goal current above what stalls a finger caps nothing that matters (the client's
+        # capped_goal_current_max_ma; none: its own limit alone decides).
+        stall_cap = getattr(self._motor_client, "capped_goal_current_max_ma", None) or math.inf
+        out = set()
+        for m in self._map_motor_ids():
+            goal, limit = self._goal_currents.get(m), self._current_limits.get(m)
+            if (self._motor_modes.get(m) in capped and goal is not None and limit is not None
+                    and goal <= min(self._CAP_FRACTION * limit, stall_cap)):
+                out.add(self.config.motor_to_joint_dict[m])
+        return out
+
+    def _read_modes_in_background(self) -> None:
+        reader = self._modes_reader
+        if self._joint_map is None or not self.is_connected() or (reader is not None and reader.is_alive()):
+            return
+        if time.monotonic() - self._modes_read_at < self._MODES_MIN_INTERVAL_S:
+            return
+        self._modes_reader = threading.Thread(target=self._read_motor_modes, name="ReadMotorModes",
+                                              daemon=True)
+        self._modes_reader.start()
+
+    def _uncapped_reason(self, joints) -> str:
+        """Why ``joints`` are not current-capped, in a sentence for the log."""
+        if self._mode_read_problem:
+            return self._mode_read_problem
+        bound = getattr(self._motor_client, "capped_goal_current_max_ma", None)
+        return ("their motors do not hold a current-capped position mode with a goal current "
+                f"at most {self._CAP_FRACTION:.0%} of their own limit"
+                + (f" and at most {bound:.0f} mA (finger stall)" if bound else "")
+                + f" (modes {self._motor_modes}, goal currents {self._goal_currents}, "
+                f"limits {self._current_limits})")
 
     def _warn_single_turn_wrist(self, mode: str) -> None:
         """Warn once that the wrist stays in ``mode`` for lack of multi-turn."""
@@ -1577,12 +2131,35 @@ class OrcaHand(BaseHand):
                 joint=joint_of.get(int(motor_id)),
                 temperature_c=temps.get(int(motor_id)),
                 temperature_limit_c=self._temperature_limits.get(int(motor_id)),
-                torque_enabled=self._torque_enabled,
+                torque_enabled=self._wants_torque(motor_id),
             )
             for motor_id in self.config.motor_ids
         ]
 
         actions = self._fault_policy.observe(observations)
+        self._recovering.on = True                    # its own torque toggles are not a wish
+        try:
+            self._run_fault_actions(actions, client)
+        finally:
+            self._recovering.on = False
+        return actions
+
+    def _wants_torque(self, motor_id: int) -> bool:
+        """Whether ``motor_id``'s torque was last asked on (by anyone but fault recovery)."""
+        return self._torque_wanted.get(int(motor_id), False)
+
+    def _enable_if_wanted(self, motor_id: int) -> None:
+        """A recovery's enable, only into a motor wanted on. The wish is read and the enable written
+        under the wish lock, so an operator's off lands before (no enable) or after it (off again),
+        never between the check and the write. The enable itself records no wish (_recovering).
+        The motor lock is taken first (re-entrant; disconnect's order: motor lock, then the wish
+        lock inside its torque off), so the two never wait on each other."""
+        with self._motor_lock, self._torque_wish_lock:
+            if self._wants_torque(motor_id):
+                self.enable_torque([motor_id])
+
+    def _run_fault_actions(self, actions, client) -> None:
+        joint_of = self.config.motor_to_joint_dict
         for action in actions:
             joint = joint_of.get(action.motor_id)
             who = f"motor {action.motor_id}" + (f" ({joint})" if joint else "")
@@ -1591,17 +2168,28 @@ class OrcaHand(BaseHand):
                 log("%s %s", who, action.reason)
                 continue
             try:
+                if action.kind in (REBOOT, HOLD_OFF, RELEASE):
+                    # Each changes what a motor holds (its RAM; its goal current): a read of
+                    # the motors' modes in flight would save what it held before.
+                    self._abort_mode_reads()
                 if action.kind == REBOOT:
                     client.reboot_motor(action.motor_id)
+                    self._mode_write_done(stale=False)
+                    self._read_motor_modes([action.motor_id])
                 elif action.kind == DISABLE_TORQUE:
                     self.disable_torque([action.motor_id])
                 elif action.kind == ENABLE_TORQUE:
-                    self.enable_torque([action.motor_id])
+                    # Only into a motor wanted on: never after the operator turned it (or the
+                    # whole hand) off, whatever else was turned on since.
+                    self._enable_if_wanted(action.motor_id)
                 elif action.kind == HOLD_OFF:
                     # A zero ceiling persists; a torque disable does not on a
                     # family that re-energizes itself, so it is the fallback
                     # for motors with no current register.
-                    if client.hold_motor_off(action.motor_id):
+                    self._modes_stale = True        # its goal current changes: read again
+                    held = client.hold_motor_off(action.motor_id)
+                    self._mode_write_done()
+                    if held:
                         self._fault_torque_held.discard(action.motor_id)
                     else:
                         self.disable_torque([action.motor_id])
@@ -1611,14 +2199,14 @@ class OrcaHand(BaseHand):
                     # fallback has no ceiling to restore, so releasing it
                     # means giving its torque back - without this it stays
                     # dead after the hand has recovered.
+                    self._modes_stale = True        # its goal current changes: read again
                     client.release_motor(action.motor_id)
+                    self._mode_write_done()
                     if action.motor_id in self._fault_torque_held:
                         self._fault_torque_held.discard(action.motor_id)
-                        if self._torque_enabled:
-                            self.enable_torque([action.motor_id])
+                        self._enable_if_wanted(action.motor_id)
             except Exception:
                 logger.exception("%s: %s failed", who, action.kind)
-        return actions
 
     def clear_fault_record(self, motor_id: int) -> None:
         """Forget one motor's reboot history, after a manual reboot.
@@ -1659,10 +2247,6 @@ class OrcaHand(BaseHand):
         motor_pos = self.get_motor_pos()
         return OrcaJointPositions.from_dict(self._motor_to_joint_pos(motor_pos))
 
-    def _set_joint_positions(self, joint_pos: OrcaJointPositions) -> bool:
-        motor_pos = self._joint_to_motor_pos(joint_pos.as_dict())
-        self._set_motor_pos(motor_pos)
-        return True
 
     def write_motor_pos(self, motor_ids: List[int], positions) -> None:
         """Write motor-position targets for an explicit subset of motors.
@@ -1674,6 +2258,102 @@ class OrcaHand(BaseHand):
         """
         with self._motor_lock:
             self._motor_client.write_desired_pos(motor_ids, positions)
+            self._note_motor_targets(dict(zip(motor_ids, positions)))
+
+    def _map_unknowable(self) -> set:
+        """Map joints whose motor cannot say where it is: not calibrated, or absent from the bus
+        (its slot reads the reader's cache, never a reading). Taken at rest wherever needed."""
+        jm = self._joint_map
+        if jm is None:
+            return set()
+        absent = set(self.absent_motor_ids)
+        out = set()
+        for j in jm.joints:
+            m = self.config.joint_to_motor_map.get(j)
+            if m is None or m in absent or not self.calibration._motor_ready(m):
+                out.add(j)
+        return out
+
+    _SEED_REFUSE_S = 0.2
+
+    def _seed_commanded_shares(self, commanded=None, retries: int = 1, retry_interval: float = 0.0,
+                               throttle: bool = True) -> None:
+        """Before a command through the map: take each joint whose motor has not been sent a
+        target yet at its share as read now (where the hand sits), not at rest.
+
+        Only from a read the bus answered (``last_read_ok``, retried ``retries`` times; the
+        joint loop's start uses the anchor read's budget). Joints whose motor cannot be read
+        (:meth:`_map_unknowable`) are not waited for: they are taken at rest. With ``commanded``
+        (the map joints about to be commanded) the read is made only when a joint coupled to one
+        of them is unknown, and if it still is after the retries this raises rather than solve
+        against a guess; for ``_SEED_REFUSE_S`` after a failed read such a command is refused at
+        once, without reading again (``throttle``). Commands that need no unknown partner go
+        ahead. Nothing to do without a map or once every joint that can be is known."""
+        jm = self._joint_map
+        if jm is None:
+            return
+        unknowable = self._map_unknowable()
+        missing = [j for j in jm.joints if j not in self._commanded_shares and j not in unknowable]
+        if not missing:
+            return
+        needed = missing
+        if commanded is not None:
+            commanded = set(commanded)
+            needed = sorted(p for p in missing if p not in commanded and any(
+                jm.lin[jm.index[j], jm.index[p]] != 0.0 or jm.hinge[jm.index[j], jm.index[p]] != 0.0
+                for j in commanded if j in jm.index))
+            if not needed:
+                return
+        problem = "the bus did not answer"
+        if commanded is not None and throttle and time.monotonic() < self._seed_refuse_until:
+            problem = "the last read failed moments ago; not read again yet"
+        else:
+            for attempt in range(retries):
+                try:
+                    with self._motor_lock:
+                        read = self.get_motor_pos(as_dict=True)
+                        ok = bool(self._motor_client.last_read_ok)
+                except Exception as exc:                        # noqa: BLE001 - reported below
+                    read, ok, problem = None, False, str(exc)
+                if ok:
+                    motors = {self.config.joint_to_motor_map[j] for j in missing}
+                    self._note_motor_targets({m: read[m] for m in motors if m in read})
+                    return
+                if attempt + 1 < retries and retry_interval > 0:
+                    time.sleep(retry_interval)
+            self._seed_refuse_until = time.monotonic() + self._SEED_REFUSE_S
+        if commanded is None:
+            return
+        raise RuntimeError(
+            f"motor position read failed ({problem}): the joint map needs where "
+            f"{', '.join(needed)} sit to command {', '.join(sorted(commanded))}. Retry; if it "
+            "persists, check the motors' power supply and the bus cable, then reconnect.")
+
+    def _note_motor_targets(self, targets: dict) -> None:
+        """Record the motor share each written target (motor id -> position) puts its joint at:
+        every path that moves a motor goes through here, so a joint the map does not command
+        next holds where it was last sent, whoever sent it. Nothing to do without a map."""
+        jm = self._joint_map
+        if jm is None:
+            return
+        if self._wrap_offsets_dict is None:
+            self._compute_wrap_offsets_dict()      # once, before the first translation; RLock
+        noted = {}
+        roms = self.effective_joint_roms_dict
+        absent = set(self.absent_motor_ids)
+        for motor_id, pos in targets.items():
+            joint = self.config.motor_to_joint_dict.get(motor_id)
+            if joint not in jm.index or pos is None or not math.isfinite(float(pos)) \
+                    or motor_id in absent or not self.calibration._motor_ready(motor_id):
+                continue
+            # As _motor_to_joint_pos reads a motor: degrees along the range, then its share.
+            d = (float(pos) - self._wrap_offsets_dict.get(motor_id, 0.0) - self.motor_limits_dict[motor_id][0]) \
+                / self.calibration.joint_to_motor_ratios_dict[motor_id]
+            lo, hi = roms[joint]
+            t = d / (hi - lo)
+            noted[joint] = 1.0 - t if self.config.joint_inversion_dict.get(joint, False) else t
+        if noted:
+            self._commanded_shares = {**self._commanded_shares, **noted}
 
     def init_joints(self, force_calibrate: bool = False, move_to_neutral: bool = True):
         """Prepare the hand for operation.
@@ -1855,6 +2535,7 @@ class OrcaHand(BaseHand):
         persist: bool | None = None,
         manual: bool = False,
         prompt_callback=None,
+        confirm: bool | None = None,
     ):
         """Run the joint calibration routine.
 
@@ -1892,6 +2573,13 @@ class OrcaHand(BaseHand):
                 for a joint whose motor cannot reach its own hardstop.
             prompt_callback: Blocking ``callable(dict) -> str`` used only in
                 manual mode; return ``"record"``, ``"skip"`` or ``"abort"``.
+            confirm: Count the result only once two attempts agree on every
+                motor stop, at most three attempts (``None``: the config's
+                ``calibration_confirm``, off unless set). When no two agree,
+                the calibration in force before is kept, nothing is written
+                and :class:`~orca_core.maintenance.calibration_routine.CalibrationNotConfirmed`
+                is raised (from a blocking call; a background one logs it).
+                Every driven run opens the fingers before its first thumb step.
             persist: Whether results are written to ``calibration.yaml``
                 (in-memory ``self.calibration`` updates either way). ``None``
                 (default) defers to the class: real hands persist, ``Mock*``
@@ -1913,6 +2601,7 @@ class OrcaHand(BaseHand):
             persist=persist,
             manual=manual,
             prompt_callback=prompt_callback,
+            confirm=confirm,
         )
 
     def _calibrate_and_apply(self, **kwargs):
@@ -2163,6 +2852,7 @@ class OrcaHand(BaseHand):
             self._motor_client.write_desired_pos(
                 list(to_write), np.array(list(to_write.values()), dtype=float)
             )
+            self._note_motor_targets(to_write)
 
     def _refuse_routine_while_loop_runs(self, routine: str) -> None:
         """Maintenance routines check this first; only hands with a joint loop refuse."""
@@ -2190,7 +2880,12 @@ class OrcaHand(BaseHand):
             self._compute_wrap_offsets_dict()
 
         joint_roms = self.effective_joint_roms_dict
+        jm = self._joint_map
+        shares = {}
         joint_pos = {}
+        # An absent motor's slot holds the reader's cache, not a reading: through the map it is
+        # taken at rest, so it moves no other joint's angle.
+        absent = set(self.absent_motor_ids) if jm is not None else set()
         for idx, pos in enumerate(motor_pos):
             motor_id = self.config.motor_ids[idx]
             joint_name = self.config.motor_to_joint_dict.get(motor_id)
@@ -2206,19 +2901,60 @@ class OrcaHand(BaseHand):
                     wrapped_pos - self.motor_limits_dict[motor_id][0]
                 ) / self.calibration.joint_to_motor_ratios_dict[motor_id]
                 lo, hi = joint_roms[joint_name]
-                joint_pos[joint_name] = (
-                    hi - d
-                    if self.config.joint_inversion_dict.get(joint_name, False)
-                    else lo + d
-                )
+                inverted = self.config.joint_inversion_dict.get(joint_name, False)
+                joint_pos[joint_name] = hi - d if inverted else lo + d
+                if jm is not None and motor_id in absent:
+                    # Its slot is the reader's cache, not a reading: no angle (as for a motor
+                    # without calibration), and through the map it is taken at rest.
+                    joint_pos[joint_name] = None
+                if jm is not None and motor_id not in absent:
+                    # The motor's share of its calibrated travel, oriented like the joint.
+                    shares[joint_name] = (hi - lo - d if inverted else d) / (hi - lo)
+        if jm is not None:
+            joint_pos.update(jm.angles_of(shares))
         return joint_pos
 
     def _joint_to_motor_pos(self, joint_pos: dict) -> np.ndarray:
+        """Motor targets for ``joint_pos`` (joint -> degrees; None or absent: not commanded).
+        A pure translation: nothing about the hand changes (set_joint_positions records what
+        it commands). Through the joint map, joints not named hold the share last sent to their
+        motors (set_joint_positions reads it from the motors before the first command)."""
+        return self._joint_to_motor_and_shares(joint_pos)[0]
+
+    def _set_joint_positions(self, joint_pos: OrcaJointPositions) -> bool:
+        jm = self._joint_map
+        if jm is not None:
+            commanded = {j for j, v in joint_pos.as_dict().items()
+                         if j in jm.index and v is not None and math.isfinite(float(v))}
+            self._seed_commanded_shares(commanded)
+        motor_pos, _ = self._joint_to_motor_and_shares(joint_pos.as_dict())
+        self._set_motor_pos(motor_pos)          # records the shares it sends (_note_motor_targets)
+        return True
+
+    def _joint_to_motor_and_shares(self, joint_pos: dict) -> tuple:
         if self._wrap_offsets_dict is None:
             self._compute_wrap_offsets_dict()
 
         joint_roms = self.effective_joint_roms_dict
         motor_pos = [None] * len(self.config.motor_ids)
+        jm = self._joint_map
+        absent_ids = set(self.absent_motor_ids) if jm is not None else set()
+        mapped = {}
+        if jm is not None:
+            # A joint whose motor is absent cannot move: it is held at rest in the solve (as
+            # when it is not named), not solved free at the angle asked of it.
+            absent = set(self.absent_motor_ids)
+            targets = {j: float(p) for j, p in joint_pos.items()
+                       if p is not None and j in jm.index and math.isfinite(float(p))
+                       and self.config.joint_to_motor_map.get(j) not in absent
+                       and self.calibration._motor_ready(self.config.joint_to_motor_map.get(j))}
+            if targets:
+                # Every commanded motor stays within its calibrated travel (shares 0..1): a
+                # target the map cannot reach with the other joints where they are is met as
+                # nearly as the travel allows. This bounds the wrist too, whose motor runs
+                # without a current cap; the clip below says so again.
+                mapped = jm.motor_shares(targets, self._commanded_shares)
+                mapped = {j: min(1.0, max(0.0, s)) for j, s in mapped.items()}
 
         for joint_name, pos in joint_pos.items():
             motor_id = self.config.joint_to_motor_map.get(joint_name)
@@ -2230,24 +2966,31 @@ class OrcaHand(BaseHand):
                 continue
 
             idx = self.config.motor_id_to_idx_dict[motor_id]
+            if jm is not None and joint_name in jm.index and motor_id in absent_ids:
+                # Absent: the map holds it at rest; nothing is sent to a motor that is not there.
+                motor_pos[idx] = None
+                continue
             if not self.calibration._motor_ready(motor_id):
                 motor_pos[idx] = None
                 self._warn_uncalibrated(motor_id, joint_name, "joint-to-motor ratio")
                 continue
 
             lo, hi = joint_roms[joint_name]
-            d = (
-                (hi - pos)
-                if self.config.joint_inversion_dict.get(joint_name, False)
-                else (pos - lo)
-            ) * self.calibration.joint_to_motor_ratios_dict[motor_id]
+            inverted = self.config.joint_inversion_dict.get(joint_name, False)
+            if joint_name in mapped:
+                # The map's share, as the degrees along the range the ratio scales.
+                share = mapped[joint_name]
+                d = ((1.0 - share) if inverted else share) * (hi - lo)
+            else:
+                d = (hi - pos) if inverted else (pos - lo)
+            d *= self.calibration.joint_to_motor_ratios_dict[motor_id]
             motor_pos[idx] = (
                 self.motor_limits_dict[motor_id][0]
                 + d
                 + self._wrap_offsets_dict.get(motor_id, 0.0)
             )
 
-        return motor_pos
+        return motor_pos, mapped
 
     def _sanity_check(self):
         """Demote the calibrated flag when any motor limit is missing.
@@ -2267,8 +3010,8 @@ class OrcaHand(BaseHand):
             # Only dropped for this config (a changed mapping): the file is right.
             return
         self._stored_calibration = dataclasses.replace(stored, calibrated=False)
-        if not self._persist_calibration:
-            return
+        if not self._persist_calibration or self._motor_board_doc is not None:
+            return                      # the board's in force: no file here to correct
         calibration_path = self._calibration_file()
         if not calibration_path or not calibration_store.read_document(
                 calibration_path).get(CALIBRATED):
@@ -2472,6 +3215,9 @@ class MockMotorResolutionMixin:
         if not (folder / hand_store.HAND_FILE).exists():
             hand_store.record_contact(folder, hand_id, model=self._model_name())
         self._hand_id, self._board_hand_id = hand_id, None
+        self._board_id = self._board_firmware_version = None
+        self._board_store = self._board_asked_for = None
+        self._board_store_source = None
         self._use_folder(str(folder))
 
     def _install_mock_calibration(self) -> None:

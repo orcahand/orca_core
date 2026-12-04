@@ -73,7 +73,9 @@ def main() -> int:
             # A failed bus read leaves cached values behind, which would replay
             # as real motion; drop the frame instead of recording a lie.
             if hand.last_read_ok:
-                data["angles"].append([float(value) for value in pose])
+                # A joint with no angle (its motor absent from the bus) is recorded as NaN,
+                # which a replay leaves uncommanded.
+                data["angles"].append([float("nan") if value is None else float(value) for value in pose])
             else:
                 stale_frames += 1
             print(

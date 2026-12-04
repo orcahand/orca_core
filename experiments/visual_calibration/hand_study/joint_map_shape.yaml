@@ -1,0 +1,578 @@
+shape: map-best-skin-20261201
+kind: coupled-hinge
+about: 'Shared shape of the coupled hinge joint map, skin references (map-best, 1 Dec 2026): fitted on the N07 blocks of 3
+  runs of 3 hands, one each (hand-A/20261127-150423, hand-B/20261128-235345, hand-C/20261130-121440), their references
+  re-solved as skpc: skin + plain photo, BiRefNet at 1024 px on the hand box. Per-run offset and gain. Coefficients are relative
+  to the joint''s own gain, in the right-hand frame: on a left hand a term flips sign when exactly one of (joint, partner)
+  is in `mirror`. A joint''s own hinge is floored at provenance.own_hinge_floor so the fits keep it in the map more often.
+  Per run: offset + gain on the shape, plus `deviations` (own hinge, same-finger and wrist terms) fitted with ridge `ridge`
+  (deg^2 per (deg/share)^2).'
+provenance:
+  runs:
+  - hand-A/20261127-150423
+  - hand-B/20261128-235345
+  - hand-C/20261130-121440
+  references: 'skpc: skin + plain photo, BiRefNet 1024 on the hand box (N07 short block trains, N08-V held out)'
+  replaces: 'map-best-20261201 (joint_map_shape_bones.yaml: 13 runs on bones references), kept for maps that name it'
+  own_hinge_floor: -0.8
+  own_hinge_floor_rule: 'training runs only: one 0.05 step inside the most negative own-hinge floor at which the training
+    runs'' own fits need neither the MIN_OWN_SLOPE fallback nor the MAX_COUPLING shrink. On these three runs that floor is
+    -0.85 (-0.9 needs the shrink on all three, -1.0 also puts thumb_dip on its straight line), so -0.8. An independent nested
+    LOHO pick (-0.75/-0.7/-0.75) scores -0.12 [-0.21, -0.05] against the bones shape: choosing the floor costs about 0.01
+    deg.'
+  loho: 'Held-out RMS on N08-V through joint_map_fit.fit and quick''s scoring, the scored hand never in its shape: skin shape
+    from the other two hands'' skpc runs (own hinge floored like this one) vs bones shape from their production runs; paired
+    pose bootstrap 95% CI of the difference. hand-A skpc 2.25 vs 2.36 (-0.11 [-0.21, +0.01]); hand-B skpc 1.76 vs 2.00 (-0.25
+    [-0.41, -0.09]); hand-C 121440 skpc 2.59 vs 2.65 (-0.06 [-0.20, +0.07]); hand-C 220851 live clean run 1.79 vs 1.98 (-0.19
+    [-0.30, -0.08]); pooled 3 skpc runs 2.23 vs 2.35 (-0.13 [-0.20, -0.05]); pooled hand-A + hand-B skpc + hand-C live 1.94 vs 2.12
+    (-0.18 [-0.25, -0.10]); linear on the 3 skpc runs 3.08. On bones references it is neutral to worse (-0.05, -0.02, +0.11):
+    the rig is skin only (Diego, 30 Nov).'
+  caveats: 3 hands, one run each; the CIs cover pose noise, not hand-to-hand spread (the sign held for every held-out hand);
+    a new hand gets the shape of all three.
+mirror:
+- index_abd
+- middle_abd
+- pinky_abd
+- ring_abd
+ridge: 1.0
+joints:
+  thumb_cmc:
+    shape:
+    - - lin
+      - thumb_abd
+      - -0.02939
+    - - lin
+      - thumb_mcp
+      - 0.015769
+    - - lin
+      - thumb_dip
+      - 0.019375
+    - - hinge
+      - thumb_mcp
+      - 0.381524
+    - - hinge
+      - thumb_dip
+      - -0.059441
+    - - lin
+      - wrist
+      - 0.073161
+    deviations:
+    - - lin
+      - thumb_abd
+    - - lin
+      - thumb_mcp
+    - - lin
+      - thumb_dip
+    - - hinge
+      - thumb_mcp
+    - - hinge
+      - thumb_dip
+    - - lin
+      - wrist
+  thumb_abd:
+    shape:
+    - - lin
+      - thumb_cmc
+      - 0.00148
+    - - lin
+      - thumb_mcp
+      - 0.016257
+    - - lin
+      - thumb_dip
+      - 0.003804
+    - - hinge
+      - thumb_mcp
+      - 0.089079
+    - - hinge
+      - thumb_dip
+      - 0.041536
+    - - lin
+      - wrist
+      - 0.03151
+    deviations:
+    - - lin
+      - thumb_cmc
+    - - lin
+      - thumb_mcp
+    - - lin
+      - thumb_dip
+    - - hinge
+      - thumb_mcp
+    - - hinge
+      - thumb_dip
+    - - lin
+      - wrist
+  thumb_mcp:
+    shape:
+    - - hinge
+      - thumb_mcp
+      - -0.577061
+    - - lin
+      - thumb_cmc
+      - -0.005756
+    - - lin
+      - thumb_abd
+      - -0.013688
+    - - lin
+      - thumb_dip
+      - -0.001286
+    - - hinge
+      - thumb_dip
+      - 0.303004
+    - - lin
+      - wrist
+      - -0.042359
+    deviations:
+    - - hinge
+      - thumb_mcp
+    - - lin
+      - thumb_cmc
+    - - lin
+      - thumb_abd
+    - - lin
+      - thumb_dip
+    - - hinge
+      - thumb_dip
+    - - lin
+      - wrist
+  thumb_dip:
+    shape:
+    - - hinge
+      - thumb_dip
+      - -0.8
+    - - lin
+      - thumb_cmc
+      - 0.005061
+    - - lin
+      - thumb_abd
+      - 0.012539
+    - - lin
+      - thumb_mcp
+      - 0.029786
+    - - hinge
+      - thumb_mcp
+      - 0.072327
+    - - lin
+      - wrist
+      - -0.009307
+    deviations:
+    - - hinge
+      - thumb_dip
+    - - lin
+      - thumb_cmc
+    - - lin
+      - thumb_abd
+    - - lin
+      - thumb_mcp
+    - - hinge
+      - thumb_mcp
+    - - lin
+      - wrist
+  index_abd:
+    shape:
+    - - lin
+      - index_mcp
+      - 0.103759
+    - - lin
+      - index_pip
+      - 0.027455
+    - - hinge
+      - index_mcp
+      - -0.09764
+    - - hinge
+      - index_pip
+      - -0.490633
+    - - lin
+      - wrist
+      - -0.064561
+    deviations:
+    - - lin
+      - index_mcp
+    - - lin
+      - index_pip
+    - - hinge
+      - index_mcp
+    - - hinge
+      - index_pip
+    - - lin
+      - wrist
+  index_mcp:
+    shape:
+    - - hinge
+      - index_mcp
+      - -0.220106
+    - - lin
+      - index_abd
+      - 0.000695
+    - - lin
+      - index_pip
+      - 0.044478
+    - - hinge
+      - index_pip
+      - 0.201714
+    - - lin
+      - wrist
+      - 0.010106
+    - - lin
+      - middle_mcp
+      - 0.01226
+    - - lin
+      - ring_mcp
+      - 0.003807
+    - - lin
+      - pinky_mcp
+      - -0.00036
+    deviations:
+    - - hinge
+      - index_mcp
+    - - lin
+      - index_abd
+    - - lin
+      - index_pip
+    - - hinge
+      - index_pip
+    - - lin
+      - wrist
+  index_pip:
+    shape:
+    - - hinge
+      - index_pip
+      - -0.8
+    - - lin
+      - index_abd
+      - 0.00368
+    - - lin
+      - index_mcp
+      - -0.022463
+    - - hinge
+      - index_mcp
+      - 0.330256
+    - - lin
+      - wrist
+      - -0.030361
+    - - lin
+      - middle_mcp
+      - -0.004011
+    - - lin
+      - ring_mcp
+      - 0.013676
+    - - lin
+      - pinky_mcp
+      - -0.008611
+    deviations:
+    - - hinge
+      - index_pip
+    - - lin
+      - index_abd
+    - - lin
+      - index_mcp
+    - - hinge
+      - index_mcp
+    - - lin
+      - wrist
+  middle_abd:
+    shape:
+    - - lin
+      - middle_mcp
+      - 0.061634
+    - - lin
+      - middle_pip
+      - -0.002487
+    - - hinge
+      - middle_mcp
+      - -0.144741
+    - - hinge
+      - middle_pip
+      - -0.029554
+    - - lin
+      - wrist
+      - -0.060114
+    deviations:
+    - - lin
+      - middle_mcp
+    - - lin
+      - middle_pip
+    - - hinge
+      - middle_mcp
+    - - hinge
+      - middle_pip
+    - - lin
+      - wrist
+  middle_mcp:
+    shape:
+    - - hinge
+      - middle_mcp
+      - -0.254823
+    - - lin
+      - middle_abd
+      - 0.005619
+    - - lin
+      - middle_pip
+      - 0.024398
+    - - hinge
+      - middle_pip
+      - 0.162709
+    - - lin
+      - wrist
+      - -0.002365
+    - - lin
+      - index_mcp
+      - -0.005904
+    - - lin
+      - ring_mcp
+      - -0.001234
+    - - lin
+      - pinky_mcp
+      - -0.002171
+    deviations:
+    - - hinge
+      - middle_mcp
+    - - lin
+      - middle_abd
+    - - lin
+      - middle_pip
+    - - hinge
+      - middle_pip
+    - - lin
+      - wrist
+  middle_pip:
+    shape:
+    - - hinge
+      - middle_pip
+      - -0.748615
+    - - lin
+      - middle_abd
+      - -0.013261
+    - - lin
+      - middle_mcp
+      - -0.021652
+    - - hinge
+      - middle_mcp
+      - 0.335087
+    - - lin
+      - wrist
+      - -0.029453
+    - - lin
+      - index_mcp
+      - 0.01049
+    - - lin
+      - ring_mcp
+      - 0.010345
+    - - lin
+      - pinky_mcp
+      - -0.006183
+    deviations:
+    - - hinge
+      - middle_pip
+    - - lin
+      - middle_abd
+    - - lin
+      - middle_mcp
+    - - hinge
+      - middle_mcp
+    - - lin
+      - wrist
+  ring_abd:
+    shape:
+    - - lin
+      - ring_mcp
+      - 0.068615
+    - - lin
+      - ring_pip
+      - 0.009717
+    - - hinge
+      - ring_mcp
+      - -0.075204
+    - - hinge
+      - ring_pip
+      - -0.012714
+    - - lin
+      - wrist
+      - -0.061456
+    deviations:
+    - - lin
+      - ring_mcp
+    - - lin
+      - ring_pip
+    - - hinge
+      - ring_mcp
+    - - hinge
+      - ring_pip
+    - - lin
+      - wrist
+  ring_mcp:
+    shape:
+    - - hinge
+      - ring_mcp
+      - -0.229844
+    - - lin
+      - ring_abd
+      - -0.000716
+    - - lin
+      - ring_pip
+      - 0.035509
+    - - hinge
+      - ring_pip
+      - 0.170147
+    - - lin
+      - wrist
+      - -0.00848
+    - - lin
+      - index_mcp
+      - -0.01558
+    - - lin
+      - middle_mcp
+      - -0.004592
+    - - lin
+      - pinky_mcp
+      - -0.008961
+    deviations:
+    - - hinge
+      - ring_mcp
+    - - lin
+      - ring_abd
+    - - lin
+      - ring_pip
+    - - hinge
+      - ring_pip
+    - - lin
+      - wrist
+  ring_pip:
+    shape:
+    - - hinge
+      - ring_pip
+      - -0.738692
+    - - lin
+      - ring_abd
+      - -0.006676
+    - - lin
+      - ring_mcp
+      - -0.013747
+    - - hinge
+      - ring_mcp
+      - 0.295452
+    - - lin
+      - wrist
+      - -0.002845
+    - - lin
+      - index_mcp
+      - 0.004408
+    - - lin
+      - middle_mcp
+      - 0.009067
+    - - lin
+      - pinky_mcp
+      - 0.017173
+    deviations:
+    - - hinge
+      - ring_pip
+    - - lin
+      - ring_abd
+    - - lin
+      - ring_mcp
+    - - hinge
+      - ring_mcp
+    - - lin
+      - wrist
+  pinky_abd:
+    shape:
+    - - lin
+      - pinky_mcp
+      - 0.046189
+    - - lin
+      - pinky_pip
+      - 0.003533
+    - - hinge
+      - pinky_mcp
+      - -0.060237
+    - - hinge
+      - pinky_pip
+      - -0.023528
+    - - lin
+      - wrist
+      - -0.043813
+    deviations:
+    - - lin
+      - pinky_mcp
+    - - lin
+      - pinky_pip
+    - - hinge
+      - pinky_mcp
+    - - hinge
+      - pinky_pip
+    - - lin
+      - wrist
+  pinky_mcp:
+    shape:
+    - - hinge
+      - pinky_mcp
+      - -0.238251
+    - - lin
+      - pinky_abd
+      - -0.000178
+    - - lin
+      - pinky_pip
+      - 0.029889
+    - - hinge
+      - pinky_pip
+      - 0.199756
+    - - lin
+      - wrist
+      - 0.009095
+    - - lin
+      - index_mcp
+      - -0.00257
+    - - lin
+      - middle_mcp
+      - -0.005312
+    - - lin
+      - ring_mcp
+      - -0.011751
+    deviations:
+    - - hinge
+      - pinky_mcp
+    - - lin
+      - pinky_abd
+    - - lin
+      - pinky_pip
+    - - hinge
+      - pinky_pip
+    - - lin
+      - wrist
+  pinky_pip:
+    shape:
+    - - hinge
+      - pinky_pip
+      - -0.8
+    - - lin
+      - pinky_abd
+      - -0.003516
+    - - lin
+      - pinky_mcp
+      - -0.014523
+    - - hinge
+      - pinky_mcp
+      - 0.285194
+    - - lin
+      - wrist
+      - -0.04481
+    - - lin
+      - index_mcp
+      - 0.008369
+    - - lin
+      - middle_mcp
+      - 0.002673
+    - - lin
+      - ring_mcp
+      - 0.016606
+    deviations:
+    - - hinge
+      - pinky_pip
+    - - lin
+      - pinky_abd
+    - - lin
+      - pinky_mcp
+    - - hinge
+      - pinky_mcp
+    - - lin
+      - wrist

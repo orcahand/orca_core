@@ -30,10 +30,12 @@ class FakeBoard:
 
     ``corrupt`` names chunk indices to answer wrongly the first time each, so
     the retry path is driven; ``always_corrupt`` never answers them cleanly.
+    ``bid``: the board id it answers ``ORCA_INFO?`` with.
     """
 
     def __init__(self, store=None, chunk_bytes=128, slot=0,
-                 corrupt=(), always_corrupt=(), answers_info=True):
+                 corrupt=(), always_corrupt=(), answers_info=True, bid=b"0123456789ABCDEF"):
+        self.bid = bid
         self.store = store
         self.chunk_bytes = chunk_bytes
         self.slot = slot
@@ -59,7 +61,7 @@ class FakeBoard:
         line = bytes(data).strip()
         if line == b"ORCA_INFO?" and self.answers_info:
             self.out += (b"ORCA:MOTOR;SIDE=R;HW=21;FW=3;CFG=2500;SN=ser-0000;"
-                         b"BID=0123456789ABCDEF\n")
+                         b"BID=%s\n" % self.bid)
             return
         if line == b"ORCA_CAL?":
             if self.store is None:

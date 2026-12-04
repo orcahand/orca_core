@@ -1,0 +1,26 @@
+#!/bin/bash
+# Is the hand on the console ready to ship? (hand_study.ship_check), from a Mac over SSH:
+#   ssh orca@orca-pi.local ~/rig/bin/ship-check                      # the console's hand
+#   ~/rig/bin/ship-check --expect-bid <BID>                           # refuse any other board
+# Asks the running console (GET only) and reads the hand's files and runs here. Writes nothing,
+# opens no port: --port is refused here, as the console never opens a hand board but its own
+# (rig.env ORCA_RIG_HAND_BOARD) and another person's hand may be on this Pi. Settings (ORCA_HOME,
+# PORT) from ~/rig/rig.env.
+set -euo pipefail
+RIG=${RIG_DIR:-$HOME/rig}
+set -a
+. "$RIG/rig.env"
+[ -f "$RIG/DEPLOYED" ] && . "$RIG/DEPLOYED"
+set +a
+C=$RIG/code/orca_core
+X=$C/experiments/visual_calibration
+export ORCA_HOME PYTHONPATH=$X:$C PYTHONDONTWRITEBYTECODE=1
+unset VIRTUAL_ENV
+cd "$X"
+case " $* " in
+    *" --port "*|*" --port="*)
+        echo "ship-check: --port is refused on the Pi (it would open a hand board): use the console (the default) or --dump" >&2
+        exit 2 ;;
+    *" --dump "*|*" --console"*) exec "$RIG/venv/bin/python" -m hand_study.ship_check "$@" ;;
+esac
+exec "$RIG/venv/bin/python" -m hand_study.ship_check --console "http://127.0.0.1:${PORT:-5001}" "$@"

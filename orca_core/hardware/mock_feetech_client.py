@@ -32,6 +32,8 @@ class MockFeetechClient(MockMotorClient):
     default_stop_mask = 13
     # Servo mode, the family's power-on default.
     default_operating_mode = 0
+    current_capped_modes = frozenset({0})
+    capped_goal_current_max_ma = 1200.0
     # The gains a Feetech servo powers up with, from its EEPROM
     # counterparts. Read off a real chain: Kp 32, Kd 32, Ki 0.
     default_servo_gains = ServoGains(kp=32, ki=0, kd=32)

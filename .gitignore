@@ -120,6 +120,8 @@ dmypy.json
 .vscode/
 
 urdf/
+# ...but the rig's shipped hand model (tools/sync_hand_description.py) keeps its URDFs
+!experiments/visual_calibration/visual_calibration/hand_description/v2/models/urdf/
 
 dev_scripts/
 

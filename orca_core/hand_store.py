@@ -14,8 +14,9 @@ folder per hand, outside every installed package::
     $ORCA_HOME/                     (default ~/.orca)
       hands/<hand id>/
         hand.yaml                   identity: id, aliases seen, model, nickname, first/last seen
-        calibration.yaml            measurements of the last calibration
+        calibration.yaml            the motor calibration: measurements of the last one
         calibration.previous.yaml   the calibration before it
+        touch_zero.yaml             the tactile zero (optional; older files kept it in calibration.yaml)
         joint_ranges.yaml           joint ranges measured on this hand (optional)
         setup.yaml                  the latest setup record of each kind
         board.bin                   the board's calibration store as last read
@@ -58,6 +59,7 @@ HANDS_DIR = "hands"
 HAND_FILE = "hand.yaml"
 CALIBRATION_FILE = "calibration.yaml"
 PREVIOUS_CALIBRATION_FILE = "calibration.previous.yaml"
+TOUCH_ZERO_FILE = "touch_zero.yaml"
 JOINT_RANGES_FILE = "joint_ranges.yaml"
 SETUP_FILE = "setup.yaml"
 BOARD_STORE_FILE = "board.bin"
@@ -334,6 +336,105 @@ def update_hand(folder: os.PathLike | str, **values: Any) -> Dict[str, Any]:
     doc.update(values)
     write_doc(folder / HAND_FILE, doc)
     return doc
+
+
+# --- joint_ranges.yaml ------------------------------------------------------------
+
+
+def write_joint_ranges(
+    folder: os.PathLike | str,
+    joint_roms: Dict[str, Any],
+    *,
+    source: str,
+    measured_at: Optional[str] = None,
+    joint_ids: Optional[List[str]] = None,
+    joint_map: Optional[Dict[str, Any]] = None,
+) -> Path:
+    """Record joint ranges measured on the hand in ``folder`` as its ``joint_ranges.yaml``.
+
+    ``joint_roms`` maps a joint to ``[min, max]`` degrees and replaces the whole
+    previous file, so a joint left out goes back to its model range. The hand
+    puts these ranges in force at its next connect (unless its board's were
+    chosen later: :mod:`orca_core.hand_units`). ``source`` says what measured
+    them, ``measured_at`` defaults to now (they are chosen when they were
+    measured), and ``joint_ids`` are the joints a range may name (default: the
+    packaged model's). ``joint_map`` (a :mod:`orca_core.joint_map` document,
+    measured with the ranges) is kept beside them: with it the hand maps motor
+    positions to angles through the map, without it along the ranges' lines.
+
+    Raises:
+        ValueError: no ranges, a joint not in ``joint_ids``, a range that is
+            not ``[min, max]`` of finite numbers with ``min < max``, or a joint
+            map that cannot be used.
+    """
+    from .hand_config import _valid_rom, canonical_joint_ids
+
+    if not joint_roms:
+        raise ValueError("no joint ranges to record")
+    known = set(joint_ids if joint_ids is not None else canonical_joint_ids())
+    roms = {}
+    for joint, rom in joint_roms.items():
+        if joint not in known:
+            raise ValueError(f"{joint!r} is not a joint of this hand")
+        if not _valid_rom(rom):
+            raise ValueError(f"range for {joint} must be [min, max] in degrees with min < max, got {rom!r}")
+        roms[str(joint)] = [float(rom[0]), float(rom[1])]
+    from .hand_units import CHOSEN, HOW_MEASURED, mark
+
+    doc = {}
+    if joint_map is not None:
+        from .joint_map import JointMap
+        doc["joint_map"] = JointMap.from_doc(joint_map, known).doc   # JointMapError is a ValueError
+    measured_at = measured_at or now_iso()
+    return write_doc(Path(folder) / JOINT_RANGES_FILE, {
+        "measured_at": measured_at,
+        CHOSEN: mark(measured_at, HOW_MEASURED, measured_at),
+        "source": str(source),
+        "joint_roms": roms,
+        **doc,
+    })
+
+
+def read_joint_ranges(folder: os.PathLike | str, joint_ids: List[str]) -> Dict[str, Any]:
+    """The ``joint_ranges.yaml`` in ``folder`` as ``{"measured_at", "source",
+    "joint_roms"}``, keeping the ranges of ``joint_ids`` that are ``[min, max]``
+    with ``min < max`` (any other is logged and ignored). ``{}`` when there is
+    no file or no range in it to apply. A ``joint_roms`` that is not a mapping
+    sets the file aside."""
+    path = Path(folder) / JOINT_RANGES_FILE
+    doc = read_doc(path, "joint_ranges")
+    if not isinstance(doc.get("joint_roms") or {}, dict):
+        _set_aside(path, "joint_roms is not a mapping of joint ranges")
+        return {}
+    return applicable_joint_ranges(doc, joint_ids, str(path))
+
+
+def applicable_joint_ranges(doc: Optional[Dict[str, Any]], joint_ids: List[str],
+                            where: str, *, unknown_joints_level: int = logging.WARNING
+                            ) -> Dict[str, Any]:
+    """``doc`` (shaped like a ``joint_ranges.yaml``, its ``chosen`` mark and its
+    ``joint_map`` kept) keeping only the ranges a hand with ``joint_ids``
+    applies; ``{}`` when none. Each range dropped is
+    logged against ``where``, one for a joint not in ``joint_ids`` at
+    ``unknown_joints_level``."""
+    from .hand_config import _valid_rom
+
+    roms = (doc or {}).get("joint_roms") or {}
+    ranges = {}
+    for joint, rom in (roms.items() if isinstance(roms, dict) else ()):
+        if joint in joint_ids and _valid_rom(rom):
+            ranges[str(joint)] = [float(rom[0]), float(rom[1])]
+        else:
+            level = logging.WARNING if joint in joint_ids else unknown_joints_level
+            logger.log(level, "ignoring joint range %s=%r in %s", joint, rom, where)
+    if not ranges:
+        return {}
+    out = {"measured_at": doc.get("measured_at"), "source": doc.get("source"), "joint_roms": ranges}
+    if doc.get("joint_map") is not None:
+        out["joint_map"] = copy.deepcopy(doc["joint_map"])     # checked where it is put in force
+    if doc.get("chosen") is not None:
+        out["chosen"] = doc["chosen"]
+    return out
 
 
 def known_hands() -> List[Dict[str, Any]]:

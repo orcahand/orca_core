@@ -740,6 +740,9 @@ class OrcaHandJointFeedback(OrcaHand):
         """Stop the loop and drop the encoder link/client. Tolerates
         partial-connect state so failure paths can re-enter cleanly. Errors
         are logged (not swallowed) so a stuck teardown still surfaces."""
+        abort = getattr(self, "_abort_mode_reads", None)
+        if abort is not None:
+            abort()          # a read of the motors' modes yields before the loop is stopped
         if self._loop is not None:
             try:
                 if not self._loop.stop():
@@ -914,10 +917,12 @@ class OrcaHandJointFeedback(OrcaHand):
             else:
                 rest[joint] = float(value)
 
-        if loop_targets:
-            self._loop.set_target(loop_targets)
+        # The open-loop part first: it may refuse (a joint map that cannot tell where a coupled
+        # joint sits raises), and a refused command must leave the loop's target untouched too.
         if rest:
             super()._set_joint_positions(OrcaJointPositions(rest))
+        if loop_targets:
+            self._loop.set_target(loop_targets)
         return True
 
     def _get_joint_positions(self):

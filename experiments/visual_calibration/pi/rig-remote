@@ -1,0 +1,18 @@
+#!/bin/bash
+# The Pi's side of remote solving (hand_study.remote), for the Macs' workers over SSH:
+#   ssh orca@orca-pi.local ~/rig/bin/rig-remote jobs --worker NAME ...
+#   ~/rig/bin/rig-remote status        # here: the queue, the workers, the free disk
+#   ~/rig/bin/rig-remote cleanup       # delete the photos of runs a Mac has archived
+# Touches no hardware. Settings (ORCA_HOME) from ~/rig/rig.env.
+set -euo pipefail
+RIG=${RIG_DIR:-$HOME/rig}
+set -a
+. "$RIG/rig.env"
+[ -f "$RIG/DEPLOYED" ] && . "$RIG/DEPLOYED"
+set +a
+C=$RIG/code/orca_core
+X=$C/experiments/visual_calibration
+export ORCA_HOME PYTHONPATH=$X:$C PYTHONDONTWRITEBYTECODE=1 ORCA_RIG_DEPLOYED=$RIG/DEPLOYED
+unset VIRTUAL_ENV
+cd "$X"
+exec "$RIG/venv/bin/python" -m hand_study.remote "$@"

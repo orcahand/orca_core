@@ -3,6 +3,7 @@ import dataclasses
 import sys
 from contextlib import ExitStack
 
+from orca_core.maintenance.calibration_routine import CalibrationNotConfirmed
 from orca_core.utils.cli import (
     add_hand_arguments,
     connect_hand,
@@ -56,6 +57,14 @@ def main():
         help="Individual joints to calibrate (e.g., --joints thumb_cmc index_mcp)",
     )
     parser.add_argument(
+        "--confirm",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Count the result only once two attempts agree on every motor stop (at most "
+             "three attempts); --no-confirm: one attempt. Default: the config's "
+             "calibration_confirm (off unless set).",
+    )
+    parser.add_argument(
         "--encoder-port",
         default=None,
         help='Override config encoder_serial_port for the joint-encoder pass. '
@@ -89,6 +98,7 @@ def main():
         board_store_problem(hand)
 
     finished = []
+    failed = False
 
     def progress(event):
         if event.get("event") == "calibration_done":
@@ -120,9 +130,12 @@ def main():
             joints=joints,
             joint_encoder_client=client,
             progress_callback=progress,
+            confirm=args.confirm,
         )
     except KeyboardInterrupt:
         print("\nCalibration interrupted.")
+    except CalibrationNotConfirmed:
+        failed = True                              # said by the progress printer; nothing was written
     finally:
         streams.close()
         shutdown_hand(hand)
@@ -131,6 +144,8 @@ def main():
     # writes it opens the port itself.
     if finished and not args.mock:
         push_calibration_to_board(hand)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

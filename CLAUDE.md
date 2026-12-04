@@ -59,7 +59,10 @@ tests/                # Unit tests
 docs/                 # MkDocs site sources (docs/pages/) - partially stale, verify against code
 ```
 
-Only `orca_core/` ships in the wheel. Anything both a script and an external
+Only `orca_core/` ships in the wheel, and beside it the camera rig's top-level
+`visual_calibration` and `hand_study` packages (`experiments/visual_calibration`,
+with about 19 MB of hand-model STL; see pyproject's wheel `sources`), which
+orca_ui's visual calibration imports. Anything both a script and an external
 front-end (e.g. orca_ui) needs must live in the package: operations report
 progress via `progress_callback` and request human action via `prompt_callback`,
 so a terminal and a GUI drive the identical routine.

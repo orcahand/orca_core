@@ -178,3 +178,22 @@ def test_reset_and_set_gains_are_safe_during_concurrent_steps():
     assert not errors
     assert not thread.is_alive()
     assert np.all(np.abs(controller.get_state()["ierr_deg"]) <= max_ierr + 1e-9)
+
+
+def test_hold_integral_holds_only_the_marked_joints():
+    c = JointController(num_joints=2)
+    c.set_gains(0.1, 1.0, 50.0)
+    c.hold_integral(np.array([True, False]))
+    for _ in range(10):
+        c.step(np.array([5.0, 5.0]), np.zeros(2), 0.01)
+    state = c.get_state()
+    assert state["ierr_deg"][0] == 0.0 and state["ierr_deg"][1] > 0.0
+    c.hold_integral(np.array([False, False]))
+    c.step(np.array([5.0, 5.0]), np.zeros(2), 0.01)
+    assert c.get_state()["ierr_deg"][0] > 0.0
+    c.hold_integral(np.array([True, True]))
+    c.reset()
+    c.step(np.array([5.0, 5.0]), np.zeros(2), 0.01)
+    assert np.all(c.get_state()["ierr_deg"] > 0.0)
+    with pytest.raises(ValueError):
+        c.hold_integral(np.array([True]))

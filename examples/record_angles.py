@@ -65,7 +65,9 @@ def main() -> int:
                 stale_captures += 1
                 print("Motor read failed; waypoint discarded. Try again.")
                 continue
-            replay_buffer.append([float(value) for value in waypoint])
+            # A joint with no angle (its motor absent from the bus) is kept as NaN,
+            # which a replay leaves uncommanded.
+            replay_buffer.append([float("nan") if value is None else float(value) for value in waypoint])
             print(f"Captured waypoint #{len(replay_buffer)}")
     except KeyboardInterrupt:
         print("\nRecording finished.")

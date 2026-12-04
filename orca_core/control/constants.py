@@ -51,6 +51,12 @@ DEFAULT_JOINT_GAIN_OVERRIDES = {
 # limiting, so the loop clamps its commanded position to the calibrated
 # travel plus this margin (joint-space degrees). Fingers stay unclamped:
 # their tendon-stretch over-travel is deliberate and mode 5 caps current.
+# With a joint map in force the loop keeps this bound and no more: the target
+# is first brought to what the map reaches within every motor's travel (in
+# every watchdog tier), and the correction then moves a finger's motor share
+# by at most what the straight line would (correction_max_deg over the joint's
+# span), past its travel only while the hand has put that finger's motor in
+# current_based_position with its goal current set (checked every cycle).
 WRIST_MOTOR_TARGET_MARGIN_DEG = 3.0
 
 # Freshness warning is rate-limited so a chronic stale-encoder condition

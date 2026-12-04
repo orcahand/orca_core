@@ -236,6 +236,11 @@ class FeetechClient(MotorClient):
     position_range_rad = POSITION_RANGE_RAD
     current_scale_ma = HLS.CURRENT_SCALE_MA
     max_current_ma = HLS.GOAL_CURRENT_MAX_RAW * HLS.CURRENT_SCALE_MA
+    current_capped_modes = frozenset({0})      # servo mode, limited by the goal current (reg. 44)
+    # A goal current above this caps nothing that matters: a finger motor stalls at about 1.5 A
+    # (orca_ui docs/feetech_control_tables.md), while the power-up goal current is the protection
+    # current (about 2925 mA). The default ceiling (900 mA) is well below it.
+    capped_goal_current_max_ma = 1200.0
     # HLS3915 fingers stall at 1.5 A and spend about 260 mA on their own
     # losses, so 300 mA barely moves a joint; the stiffest joint of a tensioned
     # hand needs about 800 mA to reach its hardstops, and 900 leaves margin.
@@ -1225,6 +1230,22 @@ class FeetechClient(MotorClient):
     def _current_ceiling_ma(self, motor_id: int) -> "float | None":
         ceiling_raw = self._current_ceiling_raw.get(motor_id, HLS.GOAL_CURRENT_MAX_RAW)
         return ceiling_raw * self.current_scale_ma
+
+    def read_motor_current_limits(
+        self, motor_ids: "Sequence[int] | None" = None
+    ) -> "dict[int, float | None]":
+        """Each motor's protection current (register 28), in mA, as it reports it: None for a
+        motor that does not answer or reports none (not the register's full scale, which
+        :meth:`read_current_limits` keeps for its clamp). Read only, for ``motor_ids``: the
+        ceilings the clamp uses are left as they are."""
+        self.check_connected()
+        requested = list(self.motor_ids if motor_ids is None else motor_ids)
+        out: "dict[int, float | None]" = {}
+        with self._bus_lock:
+            for motor_id in requested:
+                raw = self._read_word(motor_id, HLS.PROTECTION_CURRENT, 'protection current')
+                out[motor_id] = None if raw is None or raw <= 0 else int(raw) * self.current_scale_ma
+        return out
 
     def read_goal_currents(
         self, motor_ids: "Sequence[int] | None" = None

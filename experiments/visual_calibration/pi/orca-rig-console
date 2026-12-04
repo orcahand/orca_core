@@ -1,0 +1,127 @@
+#!/bin/bash
+# The rig's console on the Pi (run by the Pi's systemd unit orca-rig.service, set up on the Pi itself and
+# not part of this repo), from the code deploy.sh copied:
+#   ~/rig/code/orca_core  (orca_core + experiments/visual_calibration: hand_study, visual_calibration)
+#   ~/rig/code/orca_ui    (the console, its built webui)
+#   ~/rig/venv            (third-party packages only: nothing in it shadows the code above)
+# Settings from ~/rig/rig.env (ORCA_HOME, HOST, PORT, ORCA_UI_ALLOW_FROM, STUDY_SOLVE=remote ...),
+# the deployed commits from ~/rig/DEPLOYED (ORCA_RIG_CODE: what each run records, what the Mac's
+# worker checks it solves with).
+#
+#   ~/rig/bin/orca-rig-console            # preflight, then the console (in the foreground)
+#   ~/rig/bin/orca-rig-console --check    # the preflight only
+#
+# The preflight reads files only and touches no hardware. It refuses to start when the code is not
+# where deploy.sh put it, a module imports from elsewhere, the hand study lacks the torque latch or
+# remote solving, the port is taken, or ORCA_HOME is missing.
+#
+# The hand board (rig.env ORCA_RIG_HAND_BOARD: its USB serial or /dev/serial/by-id path) is resolved
+# from the system's listing (no port opened) and passed as --board/--board-serial: the console is
+# pinned and locked to it from the first moment, so another person's hand on this Pi is never opened,
+# probed or asked its identity. Set but not plugged in: the console starts with no hand and waits for
+# that board; it never falls back to looking at the other boards.
+set -euo pipefail
+RIG=${RIG_DIR:-$HOME/rig}
+[ -f "$RIG/rig.env" ] || { echo "orca-rig-console: no $RIG/rig.env (run deploy.sh from the Mac)" >&2; exit 1; }
+set -a
+. "$RIG/rig.env"
+[ -f "$RIG/DEPLOYED" ] && . "$RIG/DEPLOYED"
+set +a
+C=$RIG/code/orca_core
+U=$RIG/code/orca_ui
+X=$C/experiments/visual_calibration
+PY=$RIG/venv/bin/python
+HOST=${HOST:-0.0.0.0}
+PORT=${PORT:-5001}
+
+export ORCA_HOME ORCA_VISUAL_CALIBRATION=$X ORCA_UI=$U ORCA_RIG_DEPLOYED=$RIG/DEPLOYED
+export PYTHONPATH=$X:$C:$U
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+unset VIRTUAL_ENV STUDY_RUN STUDY_ROM_CONFIG ORCAHAND_DESCRIPTION   # the hand model: the copy hand_study ships
+
+# ---- preflight (reads files only; touches no hardware) ----
+for d in "$C" "$U" "$X"; do [ -d "$d" ] || { echo "preflight: no $d (run deploy.sh from the Mac)" >&2; exit 1; }; done
+[ -x "$PY" ] || { echo "preflight: no $PY (run deploy.sh from the Mac)" >&2; exit 1; }
+[ -d "$ORCA_HOME" ] || { echo "preflight: ORCA_HOME $ORCA_HOME does not exist" >&2; exit 1; }
+# Not just the folder (a dry run or a worker's call makes it): the rig's own calibration, copied from the laptop.
+[ -z "${ORCA_RIG_ID:-}" ] || [ -f "$ORCA_HOME/rigs/$ORCA_RIG_ID/calibration.yaml" ] || {
+    echo "preflight: no $ORCA_HOME/rigs/$ORCA_RIG_ID/calibration.yaml: copy the rig's folder (rig.yaml, calibration.yaml) there first" >&2; exit 1; }
+[ -n "${ORCA_RIG_ID:-}" ] || echo "preflight: WARNING ORCA_RIG_ID is empty in $RIG/rig.env: set it to this rig's turntable board" >&2
+[ -z "${ORCA_RIG_CODE:-}" ] && echo "preflight: WARNING no ~/rig/DEPLOYED: the runs record no code version" >&2
+if "$PY" -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('$HOST', $PORT))" 2>/dev/null; then :; else
+    echo "preflight: port $PORT is taken: another console is running (systemctl status orca-rig)" >&2; exit 1
+fi
+(cd "$U" && "$PY" - <<EOF
+import sys, orca_core, orca_ui, hand_study, hand_study.hw as hw, hand_study.remote as remote, visual_calibration
+want = {"orca_core": "$C/", "orca_ui": "$U/", "hand_study": "$X/", "visual_calibration": "$X/"}
+got = {"orca_core": orca_core.__file__, "orca_ui": orca_ui.__file__, "hand_study": hand_study.__file__,
+       "visual_calibration": visual_calibration.__file__}
+bad = [f"{k} from {got[k]}" for k in want if not got[k].startswith(want[k])]
+if not hasattr(hw, "BY_RUN") or not hasattr(hw, "TORQUE_LATCH"):
+    bad.append("hand_study.hw has no BY_RUN/TORQUE_LATCH (the operator's torque off would not be latched)")
+if not remote.enabled():
+    print("  WARNING STUDY_SOLVE is not 'remote': the runs would solve on the Pi (hours)", file=sys.stderr)
+if bad:
+    sys.exit("preflight: " + "; ".join(bad))
+for k, v in got.items():
+    print(f"  {k:<19} {v}")
+print(f"  free on ORCA_HOME   {remote.free_gb():.1f} GB (a run needs {remote.min_free_gb():g})")
+# The plate the hand solves mask (rig.yaml plate.model, else config.yaml's default). Only printed: it
+# reads files, writes nothing, and never stops the start (a rig that doesn't load says so in the console).
+try:
+    import os
+    from visual_calibration.rig_config import RigConfig
+    rig = RigConfig.load(rig_id=os.environ.get("ORCA_RIG_ID") or None)
+    o = rig.plate_outline
+    src = "rig.yaml" if "plate" in (rig.local or {}) else "config.yaml default"
+    print(f"  plate               {(rig.raw.get('plate') or {}).get('model')} "
+          + (f"(outline r {o['radius_mm']:g} mm)" if o else "(no outline)")
+          + f" from {src}, rig {rig.home or 'no rig folder'}")
+except Exception as e:
+    print(f"  WARNING the rig's config does not load: {e}", file=sys.stderr)
+EOF
+)
+echo "  code ${ORCA_RIG_CODE:-?} ui ${ORCA_RIG_UI:-?} (deployed ${DEPLOYED_AT:-?})  ORCA_HOME=$ORCA_HOME  $HOST:$PORT  allow ${ORCA_UI_ALLOW_FROM:-every network}"
+
+# ---- the hand board: pinned and locked from the start (reads the listing only; opens no port) ----
+# Required: unset or empty refuses to start (a console that is not pinned asks every hand board on
+# this Pi, another person's too). ORCA_RIG_HAND_BOARD=unpinned is the explicit opt-out.
+PIN=()
+V=${ORCA_RIG_HAND_BOARD:-}
+case "$V" in
+    "")
+        echo "preflight: no ORCA_RIG_HAND_BOARD in $RIG/rig.env: set the hand board's USB serial (or its" \
+             "/dev/serial/by-id path), or ORCA_RIG_HAND_BOARD=unpinned to ask every hand board on this Pi" >&2
+        exit 1;;
+    unpinned)
+        echo "  WARNING ORCA_RIG_HAND_BOARD=unpinned: the console asks every hand board on this machine (another person's hand too)" >&2;;
+    /dev/serial/by-id/*|[A-Za-z0-9]*)
+        case "$V" in
+            /*) ;;
+            *) [[ "$V" =~ ^[A-Za-z0-9_.-]{8,128}$ ]] || { echo "preflight: ORCA_RIG_HAND_BOARD=$V is not a USB serial" >&2; exit 1; };;
+        esac
+        DEV=- SER=-
+        RES=$(cd "$U" && "$PY" -m orca_ui.hand.port_scope "$V" 2>/dev/null) || RES=""
+        [ -n "$RES" ] && IFS=$'\t' read -r DEV SER <<<"$RES"
+        # Only a device path and a serial are taken from the resolver; anything else: not known now.
+        [[ "$DEV" == /dev/* ]] || DEV=-
+        [[ "$SER" =~ ^[A-Za-z0-9_.-]{8,128}$ ]] || SER=-
+        case "$V" in
+            /*) # udev's by-id link, named after the board's own USB serial
+                if [ "$DEV" != - ] && [ "$SER" != - ]; then PIN=(--board "$DEV" --board-serial "$SER")
+                else PIN=(--board "$V" --board-locked); fi;;
+            *)  [ "$SER" = - ] && SER=$V
+                if [ "$DEV" != - ]; then PIN=(--board "$DEV" --board-serial "$SER")
+                else PIN=(--board-serial "$SER"); fi;;
+        esac
+        echo "  hand board          ${PIN[*]}  (ORCA_RIG_HAND_BOARD; locked: no other board's port is opened)"
+        [ "$DEV" = - ] && echo "  WARNING the hand board $V is not plugged in now: the console starts with no hand and waits for it (never another board)" >&2;;
+    *)
+        echo "preflight: ORCA_RIG_HAND_BOARD=$V: give the board's USB serial or its /dev/serial/by-id/ path" \
+             "(a /dev/tty* name can be another board after a replug)" >&2
+        exit 1;;
+esac
+if [ "${1:-}" = --check ]; then echo "preflight ok (--check: not starting)"; exit 0; fi
+
+cd "$U"
+exec "$PY" -m orca_ui --host "$HOST" --port "$PORT" --no-browser --no-teleop ${PIN[@]+"${PIN[@]}"} "$@"

@@ -46,8 +46,11 @@ from typing import Callable, Dict, Optional, TYPE_CHECKING
 import numpy as np
 
 from ..calibration import CalibrationResult, JointEncoderCal
+from ..calibration_store import read_document
 from ..constants import (
+    CALIBRATED,
     CURRENT_BASED_POSITION,
+    MOTOR_LIMITS_DICT,
     DRIVE_STEP_TIMEOUT_S,
     MAX_DRIVE_TURNS,
     OVERRUN_BASELINE_SCALE,
@@ -211,8 +214,19 @@ def run_calibration(
     persist: bool = True,
     manual: bool = False,
     prompt_callback: Optional[ManualPromptCallback] = None,
+    confirm: bool | None = None,
 ) -> CalibrationResult | None:
     """Run the calibration routine on ``hand`` and return the result.
+
+    Every driven run opens the fingers (motor level) before its first thumb
+    step: a thumb driven into flexed fingers stalls there, and the stall
+    reads as its hardstop.
+
+    ``confirm`` (``None``: the config's ``calibration_confirm``): the result
+    counts only once two attempts agree on every motor stop
+    (:func:`_calibrate_confirmed`, at most three attempts); when no two do,
+    :class:`CalibrationNotConfirmed` is raised, the calibration in force
+    before is put back and nothing is written. Not for a manual run.
 
     Returns ``None`` on early exit (``should_stop`` triggered). On any exit
     without a result — abort or exception — torque is released and the
@@ -265,8 +279,21 @@ def run_calibration(
             "when each joint is at its hardstop"
         )
 
+    if confirm is None:
+        confirm = bool(getattr(hand.config, "calibration_confirm", False))
     result = None
     try:
+        if confirm and not manual:
+            result = _calibrate_confirmed(
+                hand,
+                force_wrist=force_wrist,
+                joints=joints,
+                joint_encoder_client=joint_encoder_client,
+                progress_callback=progress_callback,
+                should_stop=should_stop,
+                persist=persist,
+            )
+            return result
         result = _drive_calibration(
             hand,
             force_wrist=force_wrist,
@@ -1021,6 +1048,543 @@ def _capture_step_manually(
     return directions
 
 
+def _is_thumb(joint: str) -> bool:
+    return joint.startswith("thumb")
+
+
+# The opening drives at this fraction of each motor's calibration drive current: a finger opens
+# against little load (the drives drew 140-200 mA of a 910 mA ceiling on 2 Dec 2026), and less
+# current is gentler on whatever a finger meets on its way.
+OPEN_CURRENT_FRACTION = 0.5
+# The thumb's tip joints are uncurled before the fingers unfold past it.
+THUMB_TIP = ("thumb_mcp", "thumb_dip")
+
+
+def _opening_groups(hand: "OrcaHand") -> list[list[str]]:
+    """What the opening drives, in order, one group at a time (at most one joint per finger, so
+    at most four motors at once, as the sequence's own finger steps): the thumb's tip (MCP,
+    DIP), then every finger's MCP, then every PIP, then any other finger flexion joint. Only
+    joints the calibration sequence extends, with a motor that answered; never thumb_cmc or
+    thumb_abd, an abduction or the wrist."""
+    absent = set(getattr(hand, "absent_joints", None) or [])
+    extended = {
+        joint
+        for step in hand.config.calibration_sequence
+        for joint, direction in step[JOINTS].items()
+        if direction == EXTEND
+    }
+    usable = [
+        joint for joint in hand.config.joint_ids
+        if joint in extended and joint in hand.config.joint_to_motor_map
+        and joint not in absent and joint != WRIST and not joint.endswith("_abd")
+        and (not _is_thumb(joint) or joint in THUMB_TIP)
+    ]
+    tip = [j for j in usable if j in THUMB_TIP]
+    fingers = [j for j in usable if j not in THUMB_TIP]
+    mcp = [j for j in fingers if j.endswith("_mcp")]
+    pip = [j for j in fingers if j.endswith("_pip")]
+    rest = [j for j in fingers if j not in mcp and j not in pip]
+    return [group for group in (tip, mcp, pip, rest) if group]
+
+
+def _finger_opening_joints(hand: "OrcaHand") -> list[str]:
+    return [joint for group in _opening_groups(hand) for joint in group]
+
+
+def _walk_open(hand: "OrcaHand", joints: list[str], should_stop: ShouldStop) -> tuple[dict, list] | None:
+    """Torque ``joints`` and walk their motors in the extend direction until each stops; torque
+    off after. Returns ({joint: degrees moved}, [joints that never settled]), or None on a stop.
+    A Stop or E-STOP is checked before each motor's torque goes on, as _drive_step does: one
+    between two groups energises nothing."""
+    signs: Dict[int, int] = {}
+    idx_of = hand.config.motor_id_to_idx_dict
+    joint_of = hand.config.motor_to_joint_dict
+    try:
+        for joint in joints:
+            if should_stop():
+                return None                            # the torque already on goes off below
+            motor_id = hand.config.joint_to_motor_map[joint]
+            if _latched_fault(hand, motor_id):
+                continue                               # _drive_step reports it at its own step
+            if motor_id in (hand.enable_torque(motor_ids=[motor_id]) or []):
+                continue
+            signs[motor_id] = _direction_sign(hand, joint, EXTEND)
+        try:
+            start = read_motor_pos_checked(hand)
+        except Exception:
+            start = None
+        buffers = {m: deque(maxlen=hand.config.calibration_num_stable) for m in signs}
+        moving = set(signs)
+        deadline = time.monotonic() + DRIVE_STEP_TIMEOUT_S
+        while moving and time.monotonic() < deadline:
+            if should_stop():
+                return None
+            hand._set_motor_pos(
+                {m: signs[m] * hand.config.calibration_step_size for m in moving},
+                rel_to_current=True,
+            )
+            time.sleep(hand.config.calibration_step_period)
+            with hand._motor_lock:
+                read = hand.motor_client.read_position_velocity_current()
+                read_ok = hand.motor_client.last_read_ok
+            if not read_ok:
+                continue
+            for motor_id in list(moving):
+                pos = float(read.position[idx_of[motor_id]])
+                if start is not None and abs(pos - float(start[idx_of[motor_id]])) > MAX_DRIVE_TURNS * 2 * math.pi:
+                    moving.discard(motor_id)           # no stop ahead: its own step says so
+                    continue
+                buffers[motor_id].append(pos)
+                if len(buffers[motor_id]) == buffers[motor_id].maxlen and np.allclose(
+                        buffers[motor_id], buffers[motor_id][0], atol=hand.config.calibration_threshold):
+                    moving.discard(motor_id)
+        moved = {}
+        if start is not None:
+            try:
+                end = read_motor_pos_checked(hand)
+                moved = {joint_of[m]: round(math.degrees(abs(
+                    float(end[idx_of[m]]) - float(start[idx_of[m]]))), 1) for m in signs}
+            except Exception:
+                moved = {}
+        return moved, sorted(joint_of[m] for m in moving)
+    finally:
+        if signs:
+            hand.disable_torque(list(signs))
+
+
+def _open_fingers(
+    hand: "OrcaHand",
+    *,
+    progress_callback: Optional[ProgressCallback],
+    should_stop: ShouldStop,
+) -> bool:
+    """Open the hand at motor level: the thumb's tip uncurled, then the fingers' MCPs, then their
+    PIPs (_opening_groups), each group driven in its extend direction until it stops, at
+    OPEN_CURRENT_FRACTION of its calibration current, then let go.
+
+    Nothing is recorded, and nothing here reads the hand's calibration: only each joint's
+    direction (``joint_inversion``) and relative motor moves, so a wrong or stale calibration
+    cannot misplace the opening. It is the walk the extend steps make. A limp joint stays where
+    it was left, so the thumb steps that follow (each starts with the torque off) find the hand
+    open. Returns ``False`` if ``should_stop`` fired.
+    """
+    groups = _opening_groups(hand)
+    if not groups:
+        return True
+    joints = [joint for group in groups for joint in group]
+    _emit(progress_callback, "fingers_opening", joints=list(joints), groups=[list(g) for g in groups])
+    hand.disable_torque()
+    drive = _drive_currents(hand)
+    hand.set_max_current([OPEN_CURRENT_FRACTION * drive[m] for m in hand.config.motor_ids])
+    moved: Dict[str, float] = {}
+    not_settled: list = []
+    for group in groups:
+        walked = _walk_open(hand, group, should_stop)
+        if walked is None:
+            return False
+        moved.update(walked[0])
+        not_settled += walked[1]
+    _report(progress_callback, "fingers_opened", logging.INFO,
+            "hand opened before the thumb steps (%s)", ", ".join(joints),
+            joints=list(joints), moved_deg=moved, not_settled=not_settled)
+    return True
+
+
+class CalibrationNotConfirmed(RuntimeError):
+    """No two calibration attempts agreed on every motor stop.
+
+    ``report``: ``calibrated`` (False), ``attempts`` (how many ran),
+    ``tolerance_deg``, ``disagreeing_motors`` (per motor and stop, the value
+    each attempt found, in motor degrees, and their spread) and ``travel_deg``
+    (each attempt's motor travel of the joints concerned), ``previous_kept``,
+    ``marked_on_file`` (the file says ``calibrated: false`` now).
+    Nothing of the attempts is kept and nothing was written: the calibration in
+    force before the run is back in place, or, on a family whose offsets every
+    attempt re-zeroed (``previous_kept`` False), marked not calibrated (in its
+    calibration file too, the one change on disk)."""
+
+    def __init__(self, message: str, report: dict):
+        super().__init__(message)
+        self.report = report
+
+
+CONFIRM_ATTEMPTS = 3
+_CALIBRATION_STATE = ("_calibration", "_stored_calibration", "_stored_fingerprint", "_derived_for")
+
+
+def _calibration_state(hand: "OrcaHand") -> dict:
+    """What a failed confirmation puts back: the hand's calibration in force, as held."""
+    if all(hasattr(hand, name) for name in _CALIBRATION_STATE):
+        return {name: getattr(hand, name) for name in _CALIBRATION_STATE}
+    return {"calibration": hand.calibration}
+
+
+def _restore_calibration_state(hand: "OrcaHand", state: dict) -> None:
+    for name, value in state.items():
+        setattr(hand, name, value)
+    try:
+        hand._compute_wrap_offsets_dict()
+    except Exception as e:                              # pragma: no cover - a hand without the seam
+        logger.warning("wrap offsets not recomputed after restoring the calibration: %s", e)
+
+
+def _wrapped_deg(a: float, b: float) -> float:
+    """|a - b| in degrees, a whole turn apart read as the same place."""
+    d = (float(a) - float(b) + math.pi) % (2 * math.pi) - math.pi
+    return abs(math.degrees(d))
+
+
+def _attempt_stops(hand: "OrcaHand", result: CalibrationResult, joints: list[str]) -> Dict[int, list]:
+    """Each motor's [lower, upper] stop this attempt calibrated (its joints)."""
+    out = {}
+    for joint in joints:
+        motor_id = hand.config.joint_to_motor_map.get(joint)
+        limits = result.motor_limits_dict.get(motor_id)
+        if motor_id is not None and limits is not None and None not in limits:
+            out[motor_id] = [float(limits[0]), float(limits[1])]
+    return out
+
+
+def _compared_motors(hand: "OrcaHand", a: dict, b: dict) -> tuple[list, list]:
+    """(motors compared stop by stop, motors compared by travel) of two attempts.
+
+    A multi-turn wrist is left out: a later attempt skips it once it is
+    calibrated, and its stops come from a PWM-limited belt drive, not a
+    released tendon. A family whose frame is shifted at each run's first
+    drive (``requires_offset_calibration``) is compared by travel: its stops
+    sit in a new frame every attempt."""
+    motors = sorted((set(a["stops"]) | set(b["stops"])) - {
+        m for m in set(a["stops"]) | set(b["stops"]) if _skips_torque_release(hand, m)})
+    if getattr(hand.motor_client, "requires_offset_calibration", False):
+        return [], motors
+    return motors, []
+
+
+def _disagreements(hand: "OrcaHand", a: dict, b: dict, tolerance_deg: float) -> list[dict]:
+    """Where attempts ``a`` and ``b`` differ by more than ``tolerance_deg``
+    motor degrees (a motor calibrated by one of them only counts too)."""
+    by_stop, by_travel = _compared_motors(hand, a, b)
+    out = []
+    joint_of = hand.config.motor_to_joint_dict
+    for motor_id in by_stop + by_travel:
+        sa, sb = a["stops"].get(motor_id), b["stops"].get(motor_id)
+        joint = joint_of.get(motor_id)
+        if (sa is None or sb is None) and joint == WRIST:
+            continue                                    # a later attempt skips a calibrated wrist
+        if sa is None or sb is None:
+            out.append({"motor": motor_id, "joint": joint, "stop": "missing",
+                        "diff_deg": None})
+            continue
+        if motor_id in by_travel:
+            ta, tb = motor_travel_deg(sa), motor_travel_deg(sb)
+            if abs(ta - tb) > tolerance_deg:
+                out.append({"motor": motor_id, "joint": joint, "stop": "travel",
+                            "diff_deg": round(abs(ta - tb), 2)})
+            continue
+        for k, stop in enumerate(("lower", "upper")):
+            diff = _wrapped_deg(sa[k], sb[k])
+            if diff > tolerance_deg:
+                out.append({"motor": motor_id, "joint": joint, "stop": stop,
+                            "diff_deg": round(diff, 2)})
+        # The stops compare modulo a turn; the travel does not: a whole turn lost inside an
+        # attempt (a reboot between its flex and extend) shows here.
+        ta, tb = motor_travel_deg(sa), motor_travel_deg(sb)
+        if abs(ta - tb) > tolerance_deg:
+            out.append({"motor": motor_id, "joint": joint, "stop": "travel",
+                        "diff_deg": round(abs(ta - tb), 2)})
+    return out
+
+
+def _difference_text(d: dict) -> str:
+    """One disagreement, for the log."""
+    if d["diff_deg"] is None:
+        return f"{d['joint']} calibrated in one attempt only"
+    return f"{d['joint']} {d['stop']} {d['diff_deg']}°"
+
+
+def _failure_report(hand: "OrcaHand", attempts: list[dict], tolerance_deg: float) -> dict:
+    """Per motor stop that differed in any pair: the value each attempt found."""
+    seen = {}
+    for i, a in enumerate(attempts):
+        for b in attempts[i + 1:]:
+            for d in _disagreements(hand, a, b, tolerance_deg):
+                seen.setdefault((d["motor"], d["stop"]), d["joint"])
+    motors = []
+    for (motor_id, stop), joint in sorted(seen.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        values = []
+        for a in attempts:
+            stops = a["stops"].get(motor_id)
+            if stops is None:
+                values.append(None)
+            elif stop == "travel":
+                values.append(round(motor_travel_deg(stops), 2))
+            elif stop == "missing":
+                values.append(round(motor_travel_deg(stops), 2))
+            else:
+                values.append(round(math.degrees(stops[0 if stop == "lower" else 1]), 2))
+        known = [v for v in values if v is not None]
+        motors.append({
+            "motor": motor_id, "joint": joint, "stop": stop, "values_deg": values,
+            "spread_deg": round(max(known) - min(known), 2) if len(known) > 1 else None,
+            "travel_deg": [a["travel"].get(joint) for a in attempts],
+        })
+    motors.sort(key=lambda m: -(m["spread_deg"] or 0.0))
+    return {
+        "calibrated": False,
+        "attempts": len(attempts),
+        "tolerance_deg": tolerance_deg,
+        "disagreeing_motors": motors,
+        "travel_deg": {m["joint"]: m["travel_deg"] for m in motors},
+    }
+
+
+def _mark_file_not_calibrated(hand: "OrcaHand") -> bool:
+    """``calibrated: false`` in the hand's calibration file, nothing else changed and no new
+    calibration started (the board's in force is copied there first, so the file wins at the
+    next connect). A hand with no calibration on file (none, or a file without motor limits) and
+    none from its board is left alone: there is nothing to mark, and no stub is written to be kept
+    as the previous calibration later. Best effort: a file that cannot be written is logged, the
+    hand in memory is marked all the same. Returns whether the file reads not calibrated now."""
+    try:
+        if getattr(hand, "_motor_board_doc", None) is None:
+            path = hand._calibration_file()
+            doc = read_document(path) if path else {}
+            if not doc.get(MOTOR_LIMITS_DICT):
+                return True                 # nothing calibrated on file: it reads not calibrated
+        hand._update_calibration_file({CALIBRATED: False})
+        return True
+    except Exception as e:                  # unwritable, newer, unreadable: never out of put_back
+        logger.warning("could not mark the calibration file as not calibrated (%s): the hand reads "
+                       "as calibrated at its next connect, with offsets that no longer fit", e)
+        return False
+
+
+def _kept_text(offsets_rewritten: bool, on_file: bool | None = None) -> str:
+    """What is in force after a confirmation that did not end in a result (``on_file``: the
+    hand's file reads not calibrated too; False: it could not be marked; None: not asked to)."""
+    if offsets_rewritten:
+        return ("Nothing was saved, but the attempts re-zeroed the motors' position offsets, so the "
+                "calibration from before no longer fits them: the hand is marked not calibrated"
+                + (", in its calibration file too" if on_file else
+                   ", but its calibration file could not be marked: calibrate it before using it"
+                   if on_file is False else ""))
+    return "Nothing was saved; the calibration in force before is kept"
+
+
+def _failure_message(report: dict) -> str:
+    parts = []
+    for m in report["disagreeing_motors"][:3]:
+        where = f"{m['joint']} (motor {m['motor']})"
+        travel = [t for t in m["travel_deg"] if t is not None]
+        if m["stop"] in ("lower", "upper"):
+            vals = ", ".join("-" if v is None else f"{v:.1f}°" for v in m["values_deg"])
+            what = f"{where} {m['stop']} stop at {vals}"
+        else:
+            what = f"{where} not found the same way each time"
+        if travel:
+            what += f" (travel {', '.join(f'{t:.1f}°' for t in travel)})"
+        parts.append(what)
+    return (f"Motor calibration failed: no two of {report['attempts']} attempts agreed within "
+            f"{report['tolerance_deg']:g} motor degrees: {'; '.join(parts)}. "
+            f"{_kept_text(not report.get('previous_kept', True), report.get('marked_on_file'))}. Open the hand fully (nothing "
+            "touching the thumb) and calibrate again.")
+
+
+def _calibrate_confirmed(
+    hand: "OrcaHand",
+    *,
+    force_wrist: bool,
+    joints: list[str] | None,
+    joint_encoder_client,
+    progress_callback: Optional[ProgressCallback],
+    should_stop: ShouldStop,
+    persist: bool,
+) -> CalibrationResult | None:
+    """A calibration that counts only once two attempts agree.
+
+    Every attempt starts by opening the hand (motor level, :func:`_open_fingers`):
+    attempt 1's PIP flex step can drag a limp MCP back into flex, and reopening
+    costs seconds where a wasted attempt costs a minute.
+
+    1. attempt 1;
+    2. attempt 2;
+    3. 1 and 2 agree on every motor stop and travel within
+       ``calibration_confirm_tolerance_deg``: accepted (attempt 2's);
+    4. else attempt 3: accepted (attempt 3's) when it agrees with 2, else 1;
+    5. else :class:`CalibrationNotConfirmed`.
+
+    No attempt re-drives a short joint on its own: a stall repeats the
+    blocked move, the next attempt is the retry. Nothing is written until a
+    result is accepted: a failure or a stop (``should_stop``: the operator's
+    Stop, an E-STOP, a caller's time limit) puts the calibration in force
+    before the run back and writes nothing (``calibration_not_saved``). On a
+    family that re-zeroes its motors' offsets every run
+    (``requires_offset_calibration``) that calibration no longer fits them
+    once a motor's offset was re-zeroed (its first drive in an attempt): the
+    hand is then marked not calibrated instead, and with ``persist`` its file
+    too (``calibrated: false``, nothing else changed), so a reconnect does not
+    load the old limits as calibrated. Any other exit but an accepted result
+    (an exception included) does the same.
+    """
+    tolerance = float(getattr(hand.config, "calibration_confirm_tolerance_deg", 2.5))
+    before = _calibration_state(hand)
+    previous_currents = {joint: dict(v) for joint, v in
+                         hand.calibration.drive_current_measured_dict.items()}
+    include_encoder = bool(getattr(hand.config, "joint_feedback_enabled", False)
+                           and joint_encoder_client is not None)
+    offsets_rewritten = bool(getattr(hand.motor_client, "requires_offset_calibration", False))
+    # Whether a motor's offset was re-zeroed (its first drive in an attempt, before the step ends):
+    # from then on the calibration from before no longer fits it.
+    rezeroed = [False]
+    client = hand.motor_client
+    real_offset = getattr(client, "calibrate_offset", None) if offsets_rewritten else None
+    own_offset = vars(client).get("calibrate_offset") if real_offset is not None else None
+    if real_offset is not None:
+        def calibrate_offset(*args, **kwargs):
+            rezeroed[0] = True                 # a failed command may have shifted the frame too
+            return real_offset(*args, **kwargs)
+        client.calibrate_offset = calibrate_offset
+    put = {"done": False, "on_file": None}
+
+    def put_back() -> bool | None:
+        """The calibration in force before the run, in memory; nothing on disk was touched,
+        except once a motor's offset was re-zeroed: there the hand is marked not calibrated, and
+        with ``persist`` so is its file (the old limits are in another frame now: a reconnect must
+        not load them as calibrated). Once only; returns whether the file reads not calibrated
+        (None: not asked to mark it)."""
+        if not put["done"]:
+            put["done"] = True
+            _restore_calibration_state(hand, before)
+            if rezeroed[0]:
+                hand.calibration = dataclasses.replace(hand.calibration, calibrated=False)
+                if persist:
+                    put["on_file"] = _mark_file_not_calibrated(hand)
+        return put["on_file"]
+
+    def attempt(n: int, open_first: bool) -> dict | None:
+        held: dict = {"joints": []}
+
+        def relay(event: dict) -> None:
+            kind = event.get("event")
+            if kind == "joint_calibrated":
+                held["joints"].append(event["joint"])
+            if kind in ("calibration_done", "drive_currents_measured"):
+                held[kind] = event                     # said once, for the accepted attempt
+                return
+            if progress_callback is not None:
+                try:
+                    progress_callback({**event, "attempt": event.get("attempt", n)}
+                                      if kind == "step_started" else event)
+                except Exception:
+                    logger.exception("calibration progress callback failed")
+
+        _report(progress_callback, "calibration_attempt_started", logging.INFO,
+                "calibration attempt %d of at most %d%s", n, CONFIRM_ATTEMPTS,
+                " (fingers opened first)" if open_first else "",
+                attempt=n, attempts=CONFIRM_ATTEMPTS, opens_hand=open_first)
+        result = _drive_calibration(
+            hand, force_wrist=force_wrist, joints=joints,
+            joint_encoder_client=joint_encoder_client, progress_callback=relay,
+            should_stop=should_stop, persist=False, open_fingers=open_first, redrive=False,
+        )
+        if result is None:
+            return None
+        rec = {"attempt": n, "joints": list(dict.fromkeys(held["joints"])),
+               "stops": _attempt_stops(hand, result, held["joints"]),
+               "travel": {j: result.motor_travel_measured_dict.get(j) for j in held["joints"]},
+               "result": result, "held": held}
+        _emit(progress_callback, "calibration_attempt_done", attempt=n,
+              joints=rec["joints"],
+              stops_deg={m: [round(math.degrees(v), 2) for v in s] for m, s in rec["stops"].items()},
+              travel_deg=dict(rec["travel"]))
+        return rec
+
+    def stopped() -> None:
+        # An unconfirmed attempt is never written, a stopped one least of all.
+        on_file = put_back()
+        text = _kept_text(rezeroed[0], on_file)
+        _report(progress_callback, "calibration_not_saved", logging.WARNING,
+                "calibration stopped: %s", text, message=f"Calibration stopped: {text}.",
+                previous_kept=not rezeroed[0], marked_on_file=on_file)
+
+    accepted = [False]
+
+    def accept(rec: dict, pair: tuple[int, int]) -> CalibrationResult:
+        result = hand.calibration
+        path = None
+        if persist:
+            path = hand._save_calibration(result, include_encoder=include_encoder,
+                                          start_run=True, stamp=True, in_progress=False)
+            _report(progress_callback, "calibration_file", logging.INFO,
+                    "calibration is being written to %s", path, path=path)
+        accepted[0] = True                             # in force (and on file): nothing to put back
+        _report(progress_callback, "calibration_confirmed", logging.INFO,
+                "calibration confirmed: attempts %d and %d agree within %.1f motor degrees",
+                pair[0], pair[1], tolerance, attempts=pair[1], pair=list(pair),
+                tolerance_deg=tolerance)
+        done = rec["held"].get("calibration_done")
+        measured_now = set((done or {}).get("drive_current_measured_joints") or [])
+        if measured_now:
+            table = _drive_current_table(
+                hand, {j: v for j, v in result.drive_current_measured_dict.items() if j in measured_now},
+                previous_currents)
+            logger.info(table)
+            _emit(progress_callback, "drive_currents_measured", table=table)
+        if done is not None:
+            _emit(progress_callback, "calibration_done", **{
+                **{k: v for k, v in done.items() if k != "event"},
+                "calibration_path": path, "drive_current_previous_ma": previous_currents,
+                "confirmed_by": list(pair)})
+        return result
+
+    def run() -> CalibrationResult | None:
+        attempts: list[dict] = []
+        for n, open_first in ((1, True), (2, True)):
+            rec = attempt(n, open_first)
+            if rec is None:
+                stopped()
+                return None
+            attempts.append(rec)
+        first = _disagreements(hand, attempts[0], attempts[1], tolerance)
+        if not first:
+            return accept(attempts[1], (1, 2))
+        _report(progress_callback, "calibration_attempts_disagree", logging.WARNING,
+                "calibration attempts 1 and 2 disagree (%s): opening the hand and running attempt 3",
+                ", ".join(_difference_text(d) for d in first[:4]),
+                attempts=[1, 2], motors=first, tolerance_deg=tolerance)
+        rec = attempt(3, True)
+        if rec is None:
+            stopped()
+            return None
+        attempts.append(rec)
+        for earlier in (attempts[1], attempts[0]):           # the later pair first
+            if not _disagreements(hand, earlier, rec, tolerance):
+                return accept(rec, (earlier["attempt"], 3))
+        report = _failure_report(hand, attempts, tolerance)
+        on_file = put_back()
+        report["previous_kept"] = not rezeroed[0]
+        report["marked_on_file"] = on_file             # the file reads not calibrated (None: not asked)
+        message = _failure_message(report)
+        _report(progress_callback, "calibration_failed", logging.ERROR, "%s", message,
+                message=message, **report)
+        raise CalibrationNotConfirmed(message, report)
+
+    try:
+        return run()
+    except BaseException:
+        # Any other exit (a bus error, a raise in a callback): the calibration from before back in
+        # force, and marked not calibrated once an offset was re-zeroed. Not after an accept.
+        if not accepted[0]:
+            put_back()
+        raise
+    finally:
+        if real_offset is not None:                    # the client as it was
+            if own_offset is not None:
+                client.calibrate_offset = own_offset
+            else:
+                vars(client).pop("calibrate_offset", None)
+
+
 def _drive_calibration(
     hand: "OrcaHand",
     *,
@@ -1032,8 +1596,15 @@ def _drive_calibration(
     persist: bool,
     manual: bool = False,
     prompt_callback: Optional[ManualPromptCallback] = None,
+    open_fingers: bool = True,
+    redrive: bool = True,
 ) -> CalibrationResult | None:
     """Execute the calibration routine and return a :class:`~orca_core.CalibrationResult`.
+
+    ``open_fingers``: before the first step that drives a thumb joint, the
+    fingers are driven open at motor level (:func:`_open_fingers`).
+    ``redrive``: a joint short of its travel baseline is re-driven
+    (:func:`_resolve_short_travel`); False only reports it.
 
     Drives each joint through its mechanical limits following ``calibration_sequence``
     from ``config.yaml``, records motor positions at each limit, and persists
@@ -1261,11 +1832,23 @@ def _drive_calibration(
     # An index rather than a for loop: a manual run can step back to re-capture
     # the previous step's hardstops.
     step_index = 0
+    fingers_opened = False
     while step_index < len(calibration_sequence):
         step = calibration_sequence[step_index]
         if should_stop():
             _emit(progress_callback, "calibration_aborted")
             return None
+
+        # A thumb driven while the fingers are still flexed (a photo run leaves
+        # the hand limp in its last pose) runs into them, and the stall reads as
+        # its hardstop: open the fingers first, once per run.
+        if (open_fingers and not manual and not fingers_opened
+                and any(_is_thumb(joint) for joint in step[JOINTS])):
+            fingers_opened = True
+            if not _open_fingers(hand, progress_callback=progress_callback,
+                                 should_stop=should_stop):
+                _emit(progress_callback, "calibration_aborted")
+                return None
 
         _emit(
             progress_callback,
@@ -1352,6 +1935,7 @@ def _drive_calibration(
                 progress_callback=progress_callback,
                 should_stop=should_stop,
                 manual=manual,
+                redrive=redrive,
             ):
                 _emit(progress_callback, "calibration_aborted")
                 return None
@@ -1553,8 +2137,13 @@ def _resolve_short_travel(
     progress_callback: Optional[ProgressCallback],
     should_stop: ShouldStop,
     manual: bool = False,
+    redrive: bool = True,
 ) -> bool:
     """Check the joint's motor travel against its baseline, re-driving if short.
+
+    ``redrive`` False (a confirmed calibration, :func:`_calibrate_confirmed`):
+    a short joint is only reported (``travel_short``); the whole calibration is
+    driven again from the opened hand instead, and attempts that agree decide.
 
     An over-tensioned tendon makes the drive stall before the hardstop, so the
     joint's two limits come out closer together than the spool geometry allows
@@ -1640,6 +2229,26 @@ def _resolve_short_travel(
             100 * travel_deviation(measured, expected),
             expected,
             100 * margin,
+        )
+        return True
+
+    if not redrive:
+        _report(
+            progress_callback,
+            "travel_short",
+            logging.WARNING,
+            "joint %s (motor %d) travelled only %.2f deg of the %.2f deg baseline "
+            "(%.0f%% short); not re-driven: the attempts are compared instead",
+            joint,
+            motor_id,
+            measured,
+            expected,
+            -100 * travel_deviation(measured, expected),
+            joint=joint,
+            motor=motor_id,
+            travel_deg=measured,
+            expected_deg=expected,
+            deviation=travel_deviation(measured, expected),
         )
         return True
 

@@ -24,4 +24,5 @@ def test_only_a_failing_progress_callback_is_logged_by_its_own_routine(module, m
         module._emit(None, "phase", phase="winding")
         module._emit(boom, "phase", phase="winding")
 
-    assert [(r.name, r.getMessage()) for r in caplog.records] == [(module.__name__, message)]
+    # another test's client left behind may log on the root logger meanwhile (under -n): not this routine's
+    assert [(r.name, r.getMessage()) for r in caplog.records if r.name != "root"] == [(module.__name__, message)]
