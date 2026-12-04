@@ -32,7 +32,8 @@ ranges and map; provenance and QA stay in the rig's records):
    - any check of the hand set it aside (a commanded error over 4.9 deg or a motor error over 3.5 deg:
      scoring.SET_ASIDE), or two of its maps failed their checks for the map one after another
      (start_from.FAILED_IN_A_ROW_SET_ASIDE): a re-measure does not lift it (every chain run calibrates the
-     motors again), only Diego does (``--accept-set-aside RUN``, the check or the failed map named);
+     motors again), only Diego does (``--accept-set-aside RUN``: the check, or the newest map of the run
+     of failures, which lifts the whole run);
    - the run was measured from a map whose check failed for its map, directly or through others, or is
      in the lineage of one (hand_study.start_from's rule for a re-measure's start, 4 Dec);
 6. sections it does not know (19 and up) are listed, never failed.
@@ -760,16 +761,19 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
     """A HOLD when maps of the hand failed their checks for the map one after another through re-measures,
     FAILED_IN_A_ROW_SET_ASIDE of them (start_from.failed_row, the console's count, from each failed map
     back over ``maps``); the console then sets the hand aside. Diego lifts it by naming the newest map of
-    that run of failures."""
+    that run of failures, which lifts every map in it."""
     by_name = {r.name: r for r in runs}
 
     def start_of(name: str):
         return _info(by_name[name]).get("start_from") if name in by_name else None
 
-    for top in _failed_maps(runs, maps):
-        if top in lifted:
+    failed = _failed_maps(runs, maps)
+    rows = {top: start_from.failed_row(maps, start_of, top) for top in failed}
+    covered = {name for top in lifted & rows.keys() for name in rows[top]}
+    for top in failed:
+        if top in covered:
             continue
-        row = start_from.failed_row(maps, start_of, top)
+        row = rows[top]
         if len(row) >= start_from.FAILED_IN_A_ROW_SET_ASIDE:
             return Item(HOLD, "Set aside", f"maps {', '.join(reversed(row))} failed their checks for the map one after "
                                            "another through re-measures: the hand was set aside",

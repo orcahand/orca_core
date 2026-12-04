@@ -472,6 +472,25 @@ def test_a_re_measure_record_without_its_failed_map_steps_back_as_the_console_co
     assert s.todo.endswith("--accept-set-aside 20261130-140000.")
 
 
+def test_naming_the_newest_failed_map_lifts_its_whole_run_of_failures(tmp_path):
+    rig = Rig(tmp_path)
+    prev = None
+    for m, c in (("20261130-100000", "20261130-110000"), ("20261130-120000", "20261130-130000"),
+                 ("20261130-140000", "20261130-150000")):
+        rig.measurement(m)
+        if prev:
+            _remeasure(rig, m, failed=prev)
+        rig.check(c, of=m, thumb_dip=4.0)
+        prev = m
+    _passes_from_the_model(rig)
+    s = item(rig.report(), "Set aside")
+    assert s.says.startswith("maps 20261130-100000, 20261130-120000, 20261130-140000 failed")
+    assert s.todo.endswith("--accept-set-aside 20261130-140000.")
+    assert rig.report(accept_set_aside=["20261130-140000"]).ready
+    held = item(rig.report(accept_set_aside=["20261130-120000"]), "Set aside")     # not the newest: still held
+    assert held.state == HOLD and held.todo.endswith("--accept-set-aside 20261130-140000.")
+
+
 def _measured_from(rig, run, parent):
     """`run`'s calibration archive holds `parent`'s ranges as in force (start_from.parent_info: "archive")."""
     rig.write_yaml(rig.runs / run / f"calib_q{run}" / "joint_ranges.yaml", ranges_doc(parent))
