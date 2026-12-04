@@ -73,3 +73,9 @@ You need:
 When the Pi is updated to a new tag: stop the worker, then
 `git fetch --depth 1 origin tag <new tag> && git switch --detach <new tag>`, repeat step 3 (it
 rebuilds the venv), and start it again.
+
+## The shipping check
+
+After a hand's measuring run, from the Mac: `ssh orca@orca-pi.local '~/rig/bin/ship-check'`. It asks
+the Pi's console about the hand on it (it writes nothing) and prints SHIPPING READY, or NOT READY with
+what is missing and what to do.
