@@ -504,6 +504,136 @@ def test_naming_the_newest_failed_map_lifts_its_whole_run_of_failures(tmp_path):
     assert held.state == HOLD and held.todo.endswith("--accept-set-aside 20261130-140000.")
 
 
+def _fails(rig, measured, check, failed=None, remeasure=False):
+    """`measured` measured (a re-measure when `remeasure`, naming `failed` or not) and checked by `check`, which
+    fails for its map."""
+    rig.measurement(measured)
+    if remeasure:
+        _remeasure(rig, measured, failed=failed)
+    rig.check(check, of=measured, thumb_dip=4.0)
+
+
+def test_two_re_measures_of_one_failed_map_each_need_their_own_lift(tmp_path):
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")
+    _fails(rig, "20261130-120000", "20261130-130000", failed="20261130-100000", remeasure=True)
+    _fails(rig, "20261130-140000", "20261130-150000", failed="20261130-100000", remeasure=True)
+    _passes_from_the_model(rig)
+    assert item(rig.report(), "Set aside").todo.endswith("--accept-set-aside 20261130-140000.")
+    s = item(rig.report(accept_set_aside=["20261130-140000"]), "Set aside")
+    assert s.says.startswith("maps 20261130-100000, 20261130-120000 failed")
+    assert s.todo.endswith("--accept-set-aside 20261130-120000.")
+    assert rig.report(accept_set_aside=["20261130-140000", "20261130-120000"]).ready
+
+
+def test_a_new_failure_on_top_of_a_lifted_run_holds_the_hand_again(tmp_path):
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")
+    _fails(rig, "20261130-120000", "20261130-130000", failed="20261130-100000", remeasure=True)
+    _fails(rig, "20261130-140000", "20261130-150000", failed="20261130-120000", remeasure=True)
+    _passes_from_the_model(rig)
+    assert rig.report(accept_set_aside=["20261130-140000"]).ready
+    _fails(rig, "20261130-160000", "20261130-170000", failed="20261130-140000", remeasure=True)
+    s = item(rig.report(accept_set_aside=["20261130-140000"]), "Set aside")
+    assert s.state == HOLD and s.says.startswith("maps 20261130-100000, 20261130-120000, 20261130-140000, "
+                                                 "20261130-160000 failed")
+    assert s.todo.endswith("--accept-set-aside 20261130-160000.")
+
+
+def test_the_console_and_the_shipping_check_count_alike_through_a_map_checked_with_other_ranges(tmp_path, monkeypatch):
+    from hand_study import start_from
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    _fails(rig, "20261130-100000", "20261130-110000")
+    rig.measurement("20261130-120000")
+    rig.check("20261130-130000", of="20261130-120000", differs=("index_abd",))
+    _fails(rig, "20261130-140000", "20261130-150000", remeasure=True)
+    assert start_from.failed_in_a_row(HAND, RIG) == 2
+    s = item(rig.report(), "Set aside")                     # no passing map yet: held all the same
+    assert s.state == HOLD and s.todo.endswith("--accept-set-aside 20261130-140000.")
+
+
+@pytest.mark.parametrize("differs", [(), ("thumb_dip",)])
+def test_a_later_check_of_an_older_failed_map_does_not_undo_a_set_aside_the_console_made(tmp_path, monkeypatch,
+                                                                                          differs):
+    """P7 failed for its map, then P8, a re-measure whose record names no failed map: the console counted two in
+    a row. P7 checked again, with its own ranges in force or P8's (differs), still leaves the hand set aside."""
+    from hand_study import start_from
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    _fails(rig, "20261130-100000", "20261130-110000")
+    _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)
+    assert start_from.failed_in_a_row(HAND, RIG) == 2
+    rig.check("20261130-140000", of="20261130-100000", differs=differs, thumb_dip=4.0)
+    assert start_from.failed_in_a_row(HAND, RIG) == (2 if differs else 1)        # by newest check, P7 is first now
+    _passes_from_the_model(rig)
+    report = rig.report()
+    s = item(report, "Set aside")
+    assert not report.ready and s.state == HOLD
+    assert s.says.startswith("maps 20261130-100000, 20261130-120000 failed")
+    assert s.todo.endswith("--accept-set-aside 20261130-120000.")
+    assert rig.report(accept_set_aside=["20261130-120000"]).ready
+
+
+def test_a_set_aside_the_console_made_holds_after_its_newest_map_passes_a_check_again(tmp_path):
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")
+    _fails(rig, "20261130-120000", "20261130-130000", failed="20261130-100000", remeasure=True)
+    rig.check("20261130-140000", of="20261130-120000")                  # passes: the maps now count one in a row
+    _passes_from_the_model(rig)
+    s = item(rig.report(), "Set aside")
+    assert s.state == HOLD and s.says == ("maps 20261130-100000, 20261130-120000 failed their checks for the map one "
+                                          "after another through re-measures: the hand was set aside when check "
+                                          "20261130-130000 ended")
+    assert rig.report(accept_set_aside=["20261130-120000"]).ready
+
+
+def test_lifting_a_run_of_failures_leaves_an_earlier_set_aside_with_a_map_outside_it(tmp_path):
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")                         # X
+    _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)          # B after X: set aside
+    rig.check("20261130-140000", of="20261130-100000")                         # X passes when checked again
+    _fails(rig, "20261130-150000", "20261130-160000", failed="20261130-120000", remeasure=True)   # C after B
+    _passes_from_the_model(rig)
+    assert item(rig.report(), "Set aside").todo.endswith("--accept-set-aside 20261130-150000.")
+    s = item(rig.report(accept_set_aside=["20261130-150000"]), "Set aside")
+    assert s.says.startswith("maps 20261130-100000, 20261130-120000 failed") and s.says.endswith("20261130-130000 ended")
+    assert rig.report(accept_set_aside=["20261130-150000", "20261130-120000"]).ready
+
+
+def test_stepping_back_by_measurement_name_still_holds_where_the_newest_check_order_counts_one(tmp_path, monkeypatch):
+    """P8, a re-measure whose record names no failed map, fails after P7 did; P5 was checked again between them,
+    so by newest check the map before P8 is P5, which passes. By name it is P7: the hand is held."""
+    from hand_study import start_from
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    rig.measurement("20261130-080000")
+    rig.check("20261130-090000", of="20261130-080000")
+    _fails(rig, "20261130-100000", "20261130-110000")
+    rig.check("20261130-115000", of="20261130-080000")
+    _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)
+    assert start_from.failed_in_a_row(HAND, RIG) == 1
+    _passes_from_the_model(rig)
+    s = item(rig.report(), "Set aside")
+    assert s.state == HOLD and s.says.startswith("maps 20261130-100000, 20261130-120000 failed")
+    assert s.says.endswith("the hand was set aside")
+
+
+def test_the_consoles_count_is_taken_over_its_own_rigs_runs(tmp_path):
+    """Another rig's map checked between P7 and P8 comes between them over every rig's runs; the console of
+    P7's and P8's rig counted only its own and set the hand aside."""
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")
+    here, rig.runs = rig.runs, rig.home / "rigs" / "rig-1" / "runs" / HAND
+    rig.measurement("20261130-112000")
+    rig.check("20261130-114000", of="20261130-112000")
+    rig.runs = here
+    _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)
+    _passes_from_the_model(rig)
+    s = item(rig.report(), "Set aside")
+    assert s.state == HOLD and s.says.endswith("set aside when check 20261130-130000 ended")
+
+
 def _measured_from(rig, run, parent):
     """`run`'s calibration archive holds `parent`'s ranges as in force (start_from.parent_info: "archive")."""
     rig.write_yaml(rig.runs / run / f"calib_q{run}" / "joint_ranges.yaml", ranges_doc(parent))
