@@ -1043,9 +1043,10 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     orca_home = Path(args.orca_home).expanduser() if args.orca_home else hand_store.orca_home()
+    hand_dir, runs = args.hand_dir and str(Path(args.hand_dir).expanduser()), [Path(r).expanduser() for r in args.runs]
     try:
         if args.dump:
-            reading = read_dump(args.dump, args.expect_bid)
+            reading = read_dump(str(Path(args.dump).expanduser()), args.expect_bid)
         elif args.port:
             reading = read_port(args.port, args.expect_bid)
         else:
@@ -1053,7 +1054,7 @@ def main(argv=None) -> int:
     except Refused as exc:
         print(json.dumps({"ready": False, "refused": str(exc)}) if args.json else f"REFUSED: {exc}")
         return 2
-    report = evaluate(reading, orca_home, args.hand_dir, args.runs, args.accept_warning, args.accept_set_aside)
+    report = evaluate(reading, orca_home, hand_dir, runs, args.accept_warning, args.accept_set_aside)
     print(json.dumps(report.as_dict(), indent=1) if args.json else report.text())
     return 0 if report.ready else 1
 

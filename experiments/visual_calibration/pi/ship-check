@@ -5,7 +5,7 @@
 # Asks the running console (GET only) and reads the hand's files and runs here. Writes nothing,
 # opens no port: --port is refused here, as the console never opens a hand board but its own
 # (rig.env ORCA_RIG_HAND_BOARD) and another person's hand may be on this Pi. Settings (ORCA_HOME,
-# PORT) from ~/rig/rig.env. Relative paths are taken from where it is started.
+# PORT) from ~/rig/rig.env. Relative paths are taken from where it is started, ~user/... from that home.
 set -euo pipefail
 RIG=${RIG_DIR:-$HOME/rig}
 set -a
@@ -19,12 +19,18 @@ unset VIRTUAL_ENV
 CONSOLE="http://127.0.0.1:${PORT:-5001}"
 HERE=$PWD
 
-abs() {
+abs() {                              # P: the path $1, absolute
     case $1 in
-        ''|/*) printf '%s' "$1" ;;
-        '~') printf '%s' "$HOME" ;;
-        '~/'*) printf '%s/%s' "$HOME" "${1:2}" ;;
-        *) printf '%s/%s' "$HERE" "$1" ;;
+        ''|/*) P=$1 ;;
+        '~'|'~/'*) P=$HOME${1#\~} ;;
+        '~'*)
+            local user=${1#\~} home=
+            user=${user%%/*}
+            case $user in -*|*[!A-Za-z0-9._-]*) echo "ship-check: $1 does not start with a user's home" >&2; exit 2 ;; esac
+            eval "home=~$user"
+            [ "$home" != "~$user" ] || { echo "ship-check: $1: there is no user $user here" >&2; exit 2; }
+            P=$home${1#\~"$user"} ;;
+        *) P=$HERE/$1 ;;
     esac
 }
 
@@ -35,12 +41,13 @@ while [ $# -gt 0 ]; do
         --port|--port=*)
             echo "ship-check: --port is refused on the Pi (it would open a hand board): use the console (the default) or --dump" >&2
             exit 2 ;;
-        --dump|--hand-dir|--orca-home|--runs)
+        --dump|--hand-dir|--orca-home|--runs)    # no value (the end, or another option next): Python says so
             case $1 in --dump) board=dump ;; esac
-            if [ $# -gt 1 ]; then args+=("$1" "$(abs "$2")"); shift; else args+=("$1"); fi ;;
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then abs "$2"; args+=("$1" "$P"); shift; else args+=("$1"); fi ;;
         --dump=*|--hand-dir=*|--orca-home=*|--runs=*)
             case $1 in --dump=*) board=dump ;; esac
-            args+=("${1%%=*}=$(abs "${1#*=}")") ;;
+            abs "${1#*=}"
+            args+=("${1%%=*}=$P") ;;
         --console=*)
             board=console
             args+=("$1") ;;

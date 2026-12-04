@@ -1,6 +1,8 @@
 """setup_rig.sh and rig-console.sh on a fake layout of checkouts, under macOS's bash 3.2: the
 checkouts and branches it finds, where it stops, and the paths the console starts with."""
 import os
+import pwd
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -287,9 +289,36 @@ def test_the_pis_ship_check_takes_both_option_forms_the_rigs_port_and_paths_from
                 "--orca-home", "o") == ["--dump", "/abs/X.bin", "--hand-dir", f"{work}/hands/ser-0000",
                                         f"--runs={work}/runs", "--runs", f"{home}/more", "--orca-home", f"{work}/o"]
     assert args("--expect-bid", "0123456789ABCDEF") == [*console, "--expect-bid", "0123456789ABCDEF"]
+    # an option without its value is passed on as it is, for Python to refuse; the next option stays one
+    assert args("--dump", "--json") == ["--dump", "--json"]
+    assert args("--hand-dir", "--json") == [*console, "--hand-dir", "--json"] and args("--runs") == [*console, "--runs"]
     for refused in (["--port", "/dev/cu.usbmodemXXXX"], ["--port=/dev/cu.usbmodemXXXX"]):
         r = call(*refused)
         assert r.returncode == 2 and "--port is refused" in r.stderr and r.stdout == ""
+
+
+def test_the_pis_ship_check_takes_a_path_from_another_users_home_and_refuses_one_it_cannot_find(tmp_path):
+    rig, home = tmp_path / "rig", tmp_path / "home"
+    (rig / "code" / "orca_core" / "experiments" / "visual_calibration").mkdir(parents=True)
+    (rig / "rig.env").write_text(f"ORCA_HOME={tmp_path / 'orca_home'}\nPORT=5002\n")
+    fake_tool(rig / "venv" / "bin", "python", 'for a in "$@"; do echo "$a"; done')
+
+    def call(*given):
+        return subprocess.run([BASH, str(HERE / "pi" / "ship-check"), *given], capture_output=True, text=True,
+                              cwd=tmp_path, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(home),
+                                                             "RIG_DIR": str(rig)})
+    try:
+        me = pwd.getpwuid(os.getuid())
+    except KeyError:
+        me = None
+    if me is not None and re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", me.pw_name):
+        r = call(f"--dump=~{me.pw_name}/X.bin", "--runs", f"~{me.pw_name}")
+        assert r.returncode == 0 and r.stdout.splitlines()[2:] == [f"--dump={me.pw_dir}/X.bin", "--runs", me.pw_dir]
+    for given, says in ((["--dump", "~no-such-user-0000/X.bin"], "there is no user no-such-user-0000 here"),
+                        (["--dump=~a;b/X.bin"], "does not start with a user's home"),
+                        (["--runs", "~-/x"], "does not start with a user's home")):
+        r = call(*given)
+        assert r.returncode == 2 and says in r.stderr and r.stdout == "", r
 
 
 def test_the_worker_runs_with_the_checkout_s_venv_and_the_shipped_hand_model(tmp_path):

@@ -776,6 +776,16 @@ def test_the_command_line_exits_0_when_ready_and_1_when_not(rig, capsys):
     assert ship_check.main(args) == 1
 
 
+def test_the_command_lines_paths_may_start_with_the_home_and_an_option_is_never_taken_as_a_value(rig, monkeypatch):
+    monkeypatch.setenv("HOME", str(rig.root))
+    dump = rig.dump(rig.board())
+    assert ship_check.main(["--dump", f"~/dumps/{dump.name}", "--orca-home", "~/orca", "--hand-dir",
+                            f"~/orca/hands/{HAND}", "--runs", f"~/orca/rigs/{RIG}/runs"]) == 0
+    with pytest.raises(SystemExit) as exc:
+        ship_check.main(["--dump", "--json"])
+    assert exc.value.code == 2
+
+
 def test_a_hand_folders_board_copy_is_that_hands(rig):
     (rig.hand / "board.bin").write_bytes(rig.board())
     reading = ship_check.read_dump(str(rig.hand / "board.bin"))
