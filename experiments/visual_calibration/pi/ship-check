@@ -1,11 +1,11 @@
 #!/bin/bash
 # Is the hand on the console ready to ship? (hand_study.ship_check), from a Mac over SSH:
-#   ssh orca@orca-pi.local ~/rig/bin/ship-check                      # the console's hand
+#   ssh orca@orca-pi.local '~/rig/bin/ship-check'                    # the console's hand
 #   ~/rig/bin/ship-check --expect-bid <BID>                           # refuse any other board
 # Asks the running console (GET only) and reads the hand's files and runs here. Writes nothing,
 # opens no port: --port is refused here, as the console never opens a hand board but its own
 # (rig.env ORCA_RIG_HAND_BOARD) and another person's hand may be on this Pi. Settings (ORCA_HOME,
-# PORT) from ~/rig/rig.env.
+# PORT) from ~/rig/rig.env. Relative paths are taken from where it is started.
 set -euo pipefail
 RIG=${RIG_DIR:-$HOME/rig}
 set -a
@@ -16,11 +16,41 @@ C=$RIG/code/orca_core
 X=$C/experiments/visual_calibration
 export ORCA_HOME PYTHONPATH=$X:$C PYTHONDONTWRITEBYTECODE=1
 unset VIRTUAL_ENV
+CONSOLE="http://127.0.0.1:${PORT:-5001}"
+HERE=$PWD
+
+abs() {
+    case $1 in
+        ''|/*) printf '%s' "$1" ;;
+        '~') printf '%s' "$HOME" ;;
+        '~/'*) printf '%s/%s' "$HOME" "${1:2}" ;;
+        *) printf '%s/%s' "$HERE" "$1" ;;
+    esac
+}
+
+args=()
+board=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --port|--port=*)
+            echo "ship-check: --port is refused on the Pi (it would open a hand board): use the console (the default) or --dump" >&2
+            exit 2 ;;
+        --dump|--hand-dir|--orca-home|--runs)
+            case $1 in --dump) board=dump ;; esac
+            if [ $# -gt 1 ]; then args+=("$1" "$(abs "$2")"); shift; else args+=("$1"); fi ;;
+        --dump=*|--hand-dir=*|--orca-home=*|--runs=*)
+            case $1 in --dump=*) board=dump ;; esac
+            args+=("${1%%=*}=$(abs "${1#*=}")") ;;
+        --console=*)
+            board=console
+            args+=("$1") ;;
+        --console)                       # without a URL: this Pi's console (rig.env PORT)
+            board=console
+            if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then args+=("$1" "$2"); shift; else args+=("$1" "$CONSOLE"); fi ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+[ -n "$board" ] || args=(--console "$CONSOLE" ${args[@]+"${args[@]}"})
 cd "$X"
-case " $* " in
-    *" --port "*|*" --port="*)
-        echo "ship-check: --port is refused on the Pi (it would open a hand board): use the console (the default) or --dump" >&2
-        exit 2 ;;
-    *" --dump "*|*" --console"*) exec "$RIG/venv/bin/python" -m hand_study.ship_check "$@" ;;
-esac
-exec "$RIG/venv/bin/python" -m hand_study.ship_check --console "http://127.0.0.1:${PORT:-5001}" "$@"
+exec "$RIG/venv/bin/python" -m hand_study.ship_check "${args[@]}"

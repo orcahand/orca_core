@@ -254,6 +254,44 @@ def test_deploy_ships_the_tracked_files_only(tmp_path):
     assert (shipped / "kept.py").read_text() == "two\n" and not (shipped / "stray.py").exists()
 
 
+def test_the_pis_ship_check_takes_both_option_forms_the_rigs_port_and_paths_from_where_it_started(tmp_path):
+    """pi/ship-check on a fake rig: the console's URL from rig.env's PORT, --dump in either form reads a dump,
+    relative paths are taken from where it was started, and --port never reaches Python."""
+    rig, work, home = tmp_path / "rig", tmp_path / "work", tmp_path / "home"
+    exp = rig / "code" / "orca_core" / "experiments" / "visual_calibration"
+    exp.mkdir(parents=True)
+    work.mkdir()
+    (rig / "rig.env").write_text(f"ORCA_HOME={tmp_path / 'orca_home'}\nPORT=5002\n")
+    fake_tool(rig / "venv" / "bin", "python", 'echo "pwd=$(pwd)"; for a in "$@"; do echo "$a"; done')
+    script = HERE / "pi" / "ship-check"
+    assert subprocess.run([BASH, "-n", str(script)]).returncode == 0 and os.access(script, os.X_OK)
+    console = ["--console", "http://127.0.0.1:5002"]
+
+    def call(*given):
+        return subprocess.run([BASH, str(script), *given], capture_output=True, text=True, cwd=work, timeout=60,
+                              env={"PATH": os.environ["PATH"], "HOME": str(home), "RIG_DIR": str(rig)})
+
+    def args(*given):
+        r = call(*given)
+        assert r.returncode == 0, r.stderr
+        lines = r.stdout.splitlines()
+        assert lines[:3] == [f"pwd={exp}", "-m", "hand_study.ship_check"], lines
+        return lines[3:]
+
+    assert args() == console
+    assert args("--console") == console and args("--console", "--json") == [*console, "--json"]
+    assert args("--console", "http://10.0.0.2:5001") == ["--console", "http://10.0.0.2:5001"]
+    assert args("--console=http://10.0.0.2:5001") == ["--console=http://10.0.0.2:5001"]
+    assert args("--dump=dumps/X.bin") == [f"--dump={work}/dumps/X.bin"]
+    assert args("--dump", "/abs/X.bin", "--hand-dir", "hands/ser-0000", "--runs=runs", "--runs", "~/more",
+                "--orca-home", "o") == ["--dump", "/abs/X.bin", "--hand-dir", f"{work}/hands/ser-0000",
+                                        f"--runs={work}/runs", "--runs", f"{home}/more", "--orca-home", f"{work}/o"]
+    assert args("--expect-bid", "0123456789ABCDEF") == [*console, "--expect-bid", "0123456789ABCDEF"]
+    for refused in (["--port", "/dev/cu.usbmodemXXXX"], ["--port=/dev/cu.usbmodemXXXX"]):
+        r = call(*refused)
+        assert r.returncode == 2 and "--port is refused" in r.stderr and r.stdout == ""
+
+
 def test_the_worker_runs_with_the_checkout_s_venv_and_the_shipped_hand_model(tmp_path):
     """Review 4 Dec: started as its header says (no ORCA_PYTHON), the worker looked only for orca_ui's venv, and
     an exported ORCAHAND_DESCRIPTION made the Pi refuse every result. Now the checkout's .venv (the README's)
