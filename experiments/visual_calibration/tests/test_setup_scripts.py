@@ -280,8 +280,8 @@ def test_the_pis_ship_check_takes_both_option_forms_the_rigs_port_and_paths_from
 
     assert args() == console
     assert args("--console") == console and args("--console", "--json") == [*console, "--json"]
-    assert args("--console", "http://10.0.0.2:5001") == ["--console", "http://10.0.0.2:5001"]
-    assert args("--console=http://10.0.0.2:5001") == ["--console=http://10.0.0.2:5001"]
+    assert args("--console", "http://192.0.2.10:5001") == ["--console", "http://192.0.2.10:5001"]
+    assert args("--console=http://192.0.2.10:5001") == ["--console=http://192.0.2.10:5001"]
     assert args("--dump=dumps/X.bin") == [f"--dump={work}/dumps/X.bin"]
     assert args("--dump", "/abs/X.bin", "--hand-dir", "hands/ser-0000", "--runs=runs", "--runs", "~/more",
                 "--orca-home", "o") == ["--dump", "/abs/X.bin", "--hand-dir", f"{work}/hands/ser-0000",
