@@ -439,6 +439,39 @@ def test_two_maps_failed_one_after_another_hold_the_hand_as_the_console_sets_it_
     assert not any(i.title == "Set aside" for i in rig.report().items)      # not a re-measure: no run of failures
 
 
+def _remeasure(rig, run, failed=None):
+    """`run` re-measured from the defaults, its run.yaml naming the map whose failed check it re-measured (or not)."""
+    start = {"kind": "defaults", **({"failed": str(rig.runs / failed)} if failed else {})}
+    rig.write_yaml(rig.runs / run / "run.yaml", {**yaml.safe_load((rig.runs / run / "run.yaml").read_text()),
+                                                 "start_from": start})
+
+
+def _passes_from_the_model(rig):
+    rig.measurement()
+    rig.write_yaml(rig.runs / M1 / f"calib_q{M1}" / "hand_map.yaml", {"joint_ranges": "model"})
+    rig.check()
+
+
+def test_a_re_measure_record_without_its_failed_map_steps_back_as_the_console_counts(tmp_path, monkeypatch):
+    """Without `failed`, a re-measure follows the map checked before it, as start_from.failed_in_a_row takes it:
+    by newest check, and never a map whose checks all ran with other ranges in force (differs)."""
+    from hand_study import start_from
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    rig.measurement("20261130-100000")
+    rig.check("20261130-110000", of="20261130-100000", thumb_dip=4.0)
+    rig.measurement("20261130-120000")
+    rig.check("20261130-130000", of="20261130-120000", differs=("index_abd",))
+    rig.measurement("20261130-140000")
+    _remeasure(rig, "20261130-140000")
+    rig.check("20261130-150000", of="20261130-140000", thumb_dip=4.0)
+    assert start_from.failed_in_a_row(HAND, RIG) == 2                     # the console sets the hand aside here
+    _passes_from_the_model(rig)
+    s = item(rig.report(), "Set aside")
+    assert s.state == HOLD and s.says.startswith("maps 20261130-100000, 20261130-140000 failed their checks")
+    assert s.todo.endswith("--accept-set-aside 20261130-140000.")
+
+
 def _measured_from(rig, run, parent):
     """`run`'s calibration archive holds `parent`'s ranges as in force (start_from.parent_info: "archive")."""
     rig.write_yaml(rig.runs / run / f"calib_q{run}" / "joint_ranges.yaml", ranges_doc(parent))

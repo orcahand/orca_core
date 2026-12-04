@@ -78,12 +78,17 @@ def judged(check_run: Path) -> dict | None:
 def checks_of(hand_id: str, rig_id: str | None = None) -> list[tuple[Path, Path, dict]]:
     """Every camera check of the hand on this rig that ended with numbers and had the measured ranges in
     force (no `differs`), newest first: (check run, measurement checked, judged result)."""
+    return checks_in(_rh().hand_runs(hand_id, rig_id))
+
+
+def checks_in(runs, judge=judged) -> list[tuple[Path, Path, dict]]:
+    """checks_of over `runs`, run folders newest first (any rig's); `judge` stands in for `judged`."""
     rh = _rh()
     out = []
-    for run in rh.hand_runs(hand_id, rig_id):
+    for run in runs:
         if not rh.is_check(run):
             continue
-        res = judged(run)
+        res = judge(run)
         of = paths.run_info(run).get("check_of") or (res or {}).get("of")
         if res is None or res.get("differs") or not of:
             continue
@@ -94,8 +99,13 @@ def checks_of(hand_id: str, rig_id: str | None = None) -> list[tuple[Path, Path,
 def maps_of(hand_id: str, rig_id: str | None = None) -> dict[str, tuple[Path, dict]]:
     """Every checked measurement of the hand on this rig by its run name, with its newest check (as
     checks_of), the map of the newest check first."""
+    return maps_in(checks_of(hand_id, rig_id))
+
+
+def maps_in(checks) -> dict[str, tuple[Path, dict]]:
+    """maps_of over `checks` (checks_of's or checks_in's)."""
     out: dict[str, tuple[Path, dict]] = {}
-    for check, of, res in checks_of(hand_id, rig_id):
+    for check, of, res in checks:
         out.setdefault(of.name, (check, res))
     return out
 
@@ -332,15 +342,20 @@ def failed_in_a_row(hand_id: str, rig_id: str | None = None) -> int:
     motor error too high, too few poses), or a map that was not a re-measure ends the count. A map
     checked twice counts once, by its newest check."""
     maps = maps_of(hand_id, rig_id)
-    names = list(maps)
     runs = _rh().runs_dir(hand_id, rig_id)
-    n, name, seen = 0, names[0] if names else None, set()
-    while name in maps and name not in seen:
-        seen.add(name)
+    return len(failed_row(maps, lambda name: paths.run_info(runs / name).get("start_from"), next(iter(maps), None)))
+
+
+def failed_row(maps: dict[str, tuple[Path, dict]], start_of, name: str | None) -> list[str]:
+    """failed_in_a_row's maps from `name` back, newest first, over `maps` (maps_of's or maps_in's);
+    `start_of(name)` is that map's run.yaml start_from."""
+    names = list(maps)
+    row: list[str] = []
+    while name in maps and name not in row:
         if not map_failed(maps[name][1]):
             break
-        n += 1
-        start = paths.run_info(runs / name).get("start_from")
+        row.append(name)
+        start = start_of(name)
         if not isinstance(start, dict):
             break                              # not a re-measure: the failures before it are another story
         if start.get("failed"):
@@ -348,7 +363,7 @@ def failed_in_a_row(hand_id: str, rig_id: str | None = None) -> int:
         else:                                  # a record without it: the map checked before this one
             later = names[names.index(name) + 1:]
             name = later[0] if later else None
-    return n
+    return row
 
 
 def defaults_doc(model: str, hardware_version: int | None, why: str) -> dict:

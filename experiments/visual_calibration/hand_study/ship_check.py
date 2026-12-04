@@ -756,30 +756,20 @@ def _set_aside(check_run: Path) -> Optional[str]:
     return _aside_why(v) if v.get("action") == scoring.SET_ASIDE else None
 
 
-def check_failed_in_a_row(runs: list[Path], lifted: frozenset = frozenset()) -> Optional[Item]:
+def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = frozenset()) -> Optional[Item]:
     """A HOLD when maps of the hand failed their checks for the map one after another through re-measures,
-    FAILED_IN_A_ROW_SET_ASIDE of them (start_from.failed_in_a_row's count, from each failed map back:
-    its run.yaml's start_from names the map it re-measured, else the map checked before it); the
-    console then sets the hand aside. Diego lifts it by naming the newest map of that run of failures."""
-    failed = _failed_maps(runs)
-    if not failed:
-        return None
-    checked = [m.name for m in runs if not run_hand.is_check(m)
-               and any(_judged(c) is not None for c in _checks_of(m, runs))]
-    for top in failed:
+    FAILED_IN_A_ROW_SET_ASIDE of them (start_from.failed_row, the console's count, from each failed map
+    back over ``maps``); the console then sets the hand aside. Diego lifts it by naming the newest map of
+    that run of failures."""
+    by_name = {r.name: r for r in runs}
+
+    def start_of(name: str):
+        return _info(by_name[name]).get("start_from") if name in by_name else None
+
+    for top in _failed_maps(runs, maps):
         if top in lifted:
             continue
-        row, name = [], top
-        while name in failed and name not in row:
-            row.append(name)
-            start = _info(next(r for r in runs if r.name == name)).get("start_from")
-            if not isinstance(start, Mapping):
-                break                                  # not a re-measure: the failures before it are another story
-            if start.get("failed"):
-                name = Path(str(start["failed"])).name
-            else:
-                later = checked[checked.index(name) + 1:] if name in checked else []
-                name = later[0] if later else None
+        row = start_from.failed_row(maps, start_of, top)
         if len(row) >= start_from.FAILED_IN_A_ROW_SET_ASIDE:
             return Item(HOLD, "Set aside", f"maps {', '.join(reversed(row))} failed their checks for the map one after "
                                            "another through re-measures: the hand was set aside",
@@ -800,17 +790,18 @@ def _judged(check_run: Path) -> Optional[dict]:
         return None
 
 
-def _failed_maps(runs: list[Path]) -> list[str]:
-    """The measurements whose newest check that ended with numbers and their ranges in force failed for its
-    map by today's rules (start_from.maps_of and map_failed), newest first."""
-    out = []
-    for m in runs:
-        if run_hand.is_check(m):
-            continue
-        res = next((r for c in _checks_of(m, runs) if (r := _judged(c)) is not None and not r.get("differs")), None)
-        if res is not None and start_from.map_failed(res):
-            out.append(m.name)
-    return out
+def _maps(runs: list[Path]) -> dict[str, tuple[Path, dict]]:
+    """start_from.maps_of over ``runs``: each checked measurement's newest check that ended with numbers and its
+    ranges in force, judged by today's rules, the map of the newest check first."""
+    return start_from.maps_in(start_from.checks_in(runs, judge=_judged))
+
+
+def _failed_maps(runs: list[Path], maps: Mapping) -> list[str]:
+    """The measurements in ``runs`` whose newest check (``maps``) failed for its map by today's rules
+    (start_from.map_failed), newest first."""
+    measured = {r.name for r in runs if not run_hand.is_check(r)}
+    return sorted((name for name, (_, res) in maps.items() if name in measured and start_from.map_failed(res)),
+                  reverse=True)
 
 
 def _traced(name: str, runs: list[Path]) -> list[tuple[str, Optional[str]]]:
@@ -848,13 +839,13 @@ def _traced(name: str, runs: list[Path]) -> list[tuple[str, Optional[str]]]:
         cur = guess
 
 
-def check_lineage(measured: Optional[Path], runs: list[Path]) -> Optional[Item]:
+def check_lineage(measured: Optional[Path], runs: list[Path], maps: Mapping) -> Optional[Item]:
     """A HOLD when ``measured`` was measured from a map whose check failed for its map, directly or through
     others, or is in the lineage of one: start_from never starts a re-measure from such a map (Diego,
     4 Dec: it inherited the failed map's knots, or passed on its faults). None when it is neither."""
     if measured is None:
         return None
-    failed = [f for f in _failed_maps(runs) if f != measured.name]      # its own check: see Check
+    failed = [f for f in _failed_maps(runs, maps) if f != measured.name]      # its own check: see Check
     if not failed:
         return None
     todo = f"{TELL_DIEGO} He decides before the hand ships (a re-measure would start from a map outside these lineages)."
@@ -922,7 +913,9 @@ def evaluate(reading: Reading, orca_home: Optional[Path] = None, hand_dir: Optio
     items = [identity_item, store_item, check_motor(store, folder), check_ranges_map(store, found)]
     measured_items, measured = check_measurement(store, found, looked, accept_warning)
     lifted = frozenset(Path(str(r)).name for r in accept_set_aside or ())
-    extra = [i for i in (check_lineage(measured, found), check_failed_in_a_row(found, lifted)) if i is not None]
+    maps = _maps(found)
+    extra = [i for i in (check_lineage(measured, found, maps), check_failed_in_a_row(found, maps, lifted))
+             if i is not None]
     items += measured_items[:1] + [check_camera_check(measured, found, accept_warning, lifted)] + extra + \
         measured_items[1:]
     items += info_items(store, folder)
