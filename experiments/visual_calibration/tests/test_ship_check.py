@@ -229,17 +229,68 @@ def test_travel_and_drive_currents_are_required_even_when_the_file_lacks_them_to
     assert item(report, "Motor calibration").says == f"the board lacks: {label}" and not report.ready
 
 
-def test_what_a_board_write_leaves_out_of_the_hands_file_is_no_difference(rig):
-    """The store holds no motor without both limits and no drive current of one direction (board_store.pack):
-    the file is compared as a write would put it on the board, so Write to board settles it."""
-    cal = {**CAL, "motor_limits": {**CAL["motor_limits"], 3: [None, None]},
-           "drive_current_measured": {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0}}}
+CANNOT_HOLD = "the board cannot hold all of the hand's calibration.yaml: "
+
+
+@pytest.mark.parametrize("key, value, lost", [
+    ("motor_limits", {**CAL["motor_limits"], 3: [None, None]}, "motor limits of motor 3 ([null, null])"),
+    ("drive_current_measured", {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0}},
+     'drive currents of thumb_cmc ({"flex": 150.0})'),
+    ("joint_encoder_calibration", {"index_abd": {"enc_at_anchor_count": 812}, "wrist": {"enc_at_anchor_count": None}},
+     'encoder anchors of wrist ({"enc_at_anchor_count": null})'),
+    ("motor_travel_measured", {**CAL["motor_travel_measured"], "thumb_cmc": None}, "travel of thumb_cmc (null)"),
+])
+def test_a_calibration_the_board_cannot_hold_whole_is_not_ready_and_goes_to_diego(rig, key, value, lost):
+    """What board_store.pack leaves out (a motor without both limits, a drive current of one direction, an
+    anchor without its count, a travel without a value) is named; a board write cannot fix it."""
+    cal = {**CAL, key: value}                            # calibrated is set, as in CAL
     rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
-    motor = item(rig.report(rig.board(cal=cal)), "Motor calibration")
-    assert motor.state == OK, motor.says
-    stale = {**cal, "motor_limits": {**cal["motor_limits"], 3: [0.5, 2.5]}}
+    report = rig.report(rig.board(cal=cal))
+    motor = item(report, "Motor calibration")
+    assert motor.state == FAIL and not report.ready
+    assert motor.says == f"{CANNOT_HOLD}a board write leaves out or changes {lost}"
+    assert motor.todo == "Tell Diego. Write to board cannot fix this: the board has no place for it as it is."
+
+
+def test_a_one_direction_current_in_the_file_is_not_ready_even_with_both_on_the_board(rig):
+    cal = {**CAL, "drive_current_measured": {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0}}}
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
+    board = {**cal, "drive_current_measured": {**cal["drive_current_measured"], "thumb_cmc": {"flex": 150.0, "extend": 90.0}}}
+    motor = item(rig.report(rig.board(cal=board)), "Motor calibration")
+    assert motor.state == FAIL and motor.says.startswith(CANNOT_HOLD) and "drive currents of thumb_cmc" in motor.says
+
+
+def test_a_calibration_a_board_write_refuses_or_that_is_not_a_mapping_goes_to_diego(rig):
+    for cal, says in (({**CAL, "motor_limits": {300: [0.1, 2.0]}}, "a board write refuses it (motor ID 300 is outside 0-255)"),
+                      ({**CAL, "fingerprint": ["-7 extend,flex"]}, "its fingerprints are a list, not a mapping")):
+        rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
+        motor = item(rig.report(), "Motor calibration")
+        assert motor.state == FAIL and motor.says == CANNOT_HOLD + says and motor.todo.startswith("Tell Diego.")
+
+
+def test_a_null_limit_motor_with_the_flag_set_is_not_ready_and_the_routines_own_flag_fails_the_store(rig):
+    """calibration_routine sets calibrated only when every motor has both limits; a file that says calibrated
+    with a motor without them would otherwise ship a motor the board knows nothing about."""
+    cal = {**CAL, "motor_limits": {**CAL["motor_limits"], 3: [None, None]}}
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
+    report = rig.report(rig.board(cal=cal))
+    assert not report.ready and item(report, "Motor calibration").says.startswith(CANNOT_HOLD)
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal, "calibrated": False})
+    report = rig.report(rig.board(cal=cal, calibrated=False))
+    assert not report.ready and item(report, "Store").state == FAIL
+
+
+def test_a_board_that_lacks_what_the_file_holds_still_differs_and_a_write_settles_it(rig):
+    good = {**CAL, "motor_limits": {**CAL["motor_limits"], 3: [0.5, 2.5]},
+            "drive_current_measured": {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0, "extend": 90.0}}}
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **good})
+    stale = {**good, "motor_limits": {**good["motor_limits"], 3: [None, None]}}
     motor = item(rig.report(rig.board(cal=stale)), "Motor calibration")
-    assert motor.state == FAIL and motor.says.endswith("they differ in motor limits")
+    assert motor.state == FAIL and motor.says.endswith("they differ in motor limits") and "Run Write to board" in motor.todo
+    one_way = {**good, "drive_current_measured": {**good["drive_current_measured"], "thumb_cmc": {"flex": 150.0}}}
+    motor = item(rig.report(rig.board(cal=one_way)), "Motor calibration")
+    assert motor.state == FAIL and motor.says.endswith("they differ in drive currents")
+    assert item(rig.report(rig.board(cal=good)), "Motor calibration").state == OK
 
 
 def test_without_the_hands_calibration_file_the_motor_calibration_cannot_pass(rig):

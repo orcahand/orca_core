@@ -23,7 +23,8 @@ What it checks (Diego, 4 Dec: the board carries runtime data only, identity, mot
 ranges and map; provenance and QA stay in the rig's records):
 1. identity: serial, side, hardware version, firmware 4 or later (the store);
 2. the store reads, its CRC is valid, its calibrated flag is set;
-3. the motor calibration (sections 4, 5, 8, 14, 15) is there and is the hand's calibration.yaml;
+3. the motor calibration (sections 4, 5, 8, 14, 15) is there and is the hand's calibration.yaml, all of
+   which the board can hold;
 4. sections 16 and 18 hold ranges and a map, both what one rig run staged;
 5. that run is the hand's newest successful measurement (none newer still running), measured with the
    board's motor calibration, and its newest check ran with that run's map in force and passes
@@ -78,6 +79,8 @@ MOTOR_LABELS = {"motor_limits": "motor limits", "motor_travel_measured": "travel
                 "encoder anchors", "joint_roms_measured": "measured ROMs", "drive_current_measured": "drive currents",
                 "rom_frame": "ROM frame", "sequence": "stamp", "calibrated_at": "date", "fingerprint": "fingerprints",
                 "calibrated": "calibrated flag", "wrist_calibrated": "wrist flag"}
+BY_ENTRY = ("motor_limits", "motor_travel_measured", "joint_encoder_calibration", "joint_roms_measured",
+            "drive_current_measured", "fingerprint")      # mappings by motor or joint; the others are single values
 REQUIRED_MOTOR = {"motor_limits": "motor limits (section 4)", "motor_travel_measured": "travel (section 5)",
                   "drive_current_measured": "drive currents (section 8)", "sequence": "calibration stamp (section 14)",
                   "fingerprint": "joint fingerprints (section 15)"}
@@ -444,15 +447,34 @@ def _motor_value(doc: Mapping, key: str):
     return None if v in (None, {}, [], "") else v
 
 
-def _as_stored(doc: Mapping) -> Mapping:
-    """The motor calibration a write of ``doc`` leaves on a board (board_store.pack, then unpack): what the
-    store cannot hold, a motor without both limits or a drive current of one direction, is not there.
-    ``doc`` itself when it cannot be packed."""
+def _as_stored(doc: Mapping) -> tuple[Optional[Mapping], list[str]]:
+    """The motor calibration a board write of ``doc`` leaves (board_store.pack, then unpack), and what of
+    ``doc`` that write leaves out or changes; (None, why) when it cannot be written at all."""
+    mine = {k: doc[k] for k in MOTOR_KEYS if k in doc}
+    lost = [f"its {MOTOR_LABELS[k]} are a {type(mine[k]).__name__}, not a mapping" for k in BY_ENTRY
+            if _motor_value(mine, k) is not None and not isinstance(mine[k], Mapping)]
+    if lost:
+        return None, lost
     try:
-        return board_store.unpack(board_store.pack({k: doc[k] for k in MOTOR_KEYS if k in doc},
-                                                   slot_bytes=1 << 20)).calibration
-    except Exception:                                  # malformed: compared as it is, so it differs
-        return doc
+        stored = board_store.unpack(board_store.pack(mine, slot_bytes=1 << 20)).calibration
+    except (board_store.BoardStoreError, OverflowError) as exc:
+        return None, [f"a board write refuses it ({exc})"]
+    for k in MOTOR_KEYS:
+        theirs, kept = _motor_value(mine, k), _motor_value(stored, k)
+        if same(theirs, kept):
+            continue
+        entries = []
+        if isinstance(theirs, Mapping):
+            back = {str(e): v for e, v in kept.items()} if isinstance(kept, Mapping) else {}
+            of = "motor " if k == "motor_limits" else ""
+            entries = [f"{MOTOR_LABELS[k]} of {of}{e} ({_shown(v)})" for e, v in theirs.items()
+                       if str(e) not in back or not same(v, back[str(e)])]
+        lost += entries or [f"{MOTOR_LABELS[k]} ({_shown(theirs)})"]
+    return stored, lost
+
+
+def _shown(value) -> str:
+    return json.dumps(value, default=str)
 
 
 def _joints(names) -> str:
@@ -556,7 +578,11 @@ def check_motor(store, hand_dir: Optional[Path]) -> Item:
         return Item(FAIL, title, f"the hand's calibration.yaml is not on this computer (looked in {hand_dir or '-'})",
                     "Run this check where the hand's files are (on the Pi: --console), or pass --hand-dir.")
     doc = _yaml(path) or {}
-    stored = _as_stored(doc)
+    stored, lost = _as_stored(doc)
+    if lost:
+        what = f"a board write leaves out or changes {'; '.join(lost)}" if stored is not None else "; ".join(lost)
+        return Item(FAIL, title, f"the board cannot hold all of the hand's calibration.yaml: {what}",
+                    f"{TELL_DIEGO} Write to board cannot fix this: the board has no place for it as it is.")
     differ = [k for k in MOTOR_KEYS if not same(_motor_value(stored, k), _motor_value(cal, k))]
     stamp = f"calibration {cal.get('sequence')} of {cal.get('calibrated_at')}"
     if differ:
