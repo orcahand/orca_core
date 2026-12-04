@@ -23,7 +23,7 @@ def _with(rig, monkeypatch, cal=None, mount=None):
 
 
 def _before(rig, m: dict = RIGHT) -> np.ndarray:
-    """hand_in_plate as it was before sides (its code at 641841a): Rz(connector yaw) @ the flat hand_mount."""
+    """hand_in_plate without sides: Rz(connector yaw) @ the flat hand_mount."""
     from visual_calibration.overlay import connector_yaw, seats
     from visual_calibration.rig_calibration import _rz
     yaw = connector_yaw(rig.load_calibration(), seats(rig))

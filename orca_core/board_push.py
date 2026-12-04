@@ -85,9 +85,8 @@ class PushResult:
     # When the board's ranges were measured, if after the file's: why a push was
     # refused (``written`` False), or what an overriding push replaced.
     newer_on_board: Optional[str] = None
-    # The folder that records this write (orca_core.board_dumps), None when none was
-    # made (refused before the board was read, or the folder could not be made), and
-    # what could not be recorded in it.
+    # This write's record folder (orca_core.board_dumps; None: refused before the board
+    # was read, or not made) and what could not be recorded in it.
     dump: Optional[str] = None
     dump_errors: tuple = ()
 
@@ -137,7 +136,7 @@ class BoardContents:
     board_id: Optional[str] = None       # the BID it answers ORCA_INFO? with (upper case)
     # The sections of types this orca_core does not know, to carry over as they are.
     unknown_sections: tuple = ()
-    raw: Optional[bytes] = None          # the store as read, byte for byte (None: none, or unreadable)
+    raw: Optional[bytes] = None          # the store as read, byte for byte (None: none, or the transfer failed)
     metadata: Optional[Any] = None       # what the board reported about it (board_store_link.StoreMetadata)
     read_error: Optional[str] = None     # why a store it holds could not be read
 

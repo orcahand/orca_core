@@ -1156,8 +1156,8 @@ class TestWritingTheBoard:
 
     def test_an_unreadable_store_refuses_a_rig_write_too(self, connect, config, firmware,
                                                          board, monkeypatch):
-        """Review 4 Dec: nothing of it can be carried, so a rig write would drop a newer writer's
-        sections; it went ahead before. Read again once the store reads, it goes on with them."""
+        """Nothing of it can be carried, so a rig write would drop a newer writer's sections: it is
+        refused. Once the store reads again, the write goes on and carries them."""
         hand = self.calibrated(connect, config)
         board.store = held = self._with_newer(
             pack({}, identity=BoardIdentity(side="right", serial="ser-0000"), sequence=6),

@@ -630,8 +630,8 @@ def test_the_time_left_is_not_stretched_by_a_cooling_pause():
 
 
 def test_the_motor_family_is_the_hands_not_a_dynamixel_default(tmp_path, monkeypatch):
-    """Review 4 Dec: the console starts a run with no --motors, so every hand ran as Dynamixel (a fault: a reboot),
-    Feetech ones too. Now its config's motor_type, else the family orca-ui found when this hand connected."""
+    """The console starts a run with no --motors: the family is the run config's motor_type, else the one orca-ui
+    found when this hand connected, else Dynamixel (a Feetech hand run as Dynamixel faults: a reboot)."""
     from hand_study import hw
     cfg = tmp_path / "config.yaml"
     cfg.write_text("type: right\n")

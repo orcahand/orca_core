@@ -1096,8 +1096,8 @@ def test_a_read_spanning_a_ceiling_write_is_not_kept_as_fresh(jmap, tmp_path):
 
 
 def test_a_read_started_before_the_ceiling_write_takes_the_lock_is_not_kept_as_fresh(jmap, tmp_path):
-    """Review 4 Dec: a read started after set_max_current's abort but before its write (the record stale)
-    read a goal current from before the write, finished after the write's own read and was kept as fresh."""
+    """A read started after set_max_current's abort but before its write (the record stale) reads a goal
+    current from before the write and ends after the write's own read: it is not kept as fresh."""
     import threading
     hand = _hand_with_map(jmap, tmp_path)
     try:
@@ -1139,9 +1139,9 @@ def test_a_read_started_before_the_ceiling_write_takes_the_lock_is_not_kept_as_f
 
 @pytest.mark.parametrize("kind", ["hold_off", "release"])
 def test_a_read_started_during_a_fault_action_is_not_kept_as_fresh(jmap, tmp_path, kind):
-    """Review 4 Dec: a hold's or a release's abort came before its write, so a read the joint loop started in
-    between could finish with the goal current from before the write and be kept as fresh (a released finger
-    still capped). The write now stops such a read too, and the record is stale until read again."""
+    """A read the joint loop starts between a hold's or a release's abort and its write can end with the goal
+    current from before the write (a released finger still capped): the write stops such a read too, and the
+    record is stale until read again."""
     from orca_core.hardware.motor_faults import HOLD_OFF, RELEASE, FaultAction
     hand = _hand_with_map(jmap, tmp_path)
     try:

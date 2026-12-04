@@ -847,8 +847,8 @@ def test_a_checkout_that_changes_under_the_worker_is_checked_again(pi, tmp_path)
 
 
 def test_remote_s_json_helpers_are_paths_with_none_for_missing_and_a_temp_file_per_thread(tmp_path, monkeypatch):
-    """Review 4 Dec: remote re-implemented paths' JSON helpers, and both named the temp file by pid only, so two
-    threads of one process writing one path shared it. One pair now; remote keeps None for a missing file."""
+    """remote's JSON helpers are paths' own, with None for a missing file, and the temp file is each thread's,
+    so two threads of one process writing one path never share it."""
     import threading
     from hand_study import paths
     target = tmp_path / "a" / "b.json"

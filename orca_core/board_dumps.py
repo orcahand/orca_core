@@ -327,8 +327,9 @@ class BoardWriteDump:
     def before(self, held=None, error: Optional[str] = None, keep: bool = True,
                why_not_kept: Optional[str] = None, save: bool = True) -> None:
         """What the board held before the write (``held``: board_push.BoardContents), or why it
-        is not known. ``save`` False: the record is saved by the next step (the write's own, just
-        before the tool runs), so the moment between the board's check and the tool stays short."""
+        is not known. ``save`` False: ``record.json`` is saved by the next step (the write's own, just
+        before the tool runs), one file write fewer between the board's check and the tool; the store
+        it held is kept now, so a write that dies in the tool still leaves it."""
         out: dict = {}
         if error is not None:
             out["error"] = error

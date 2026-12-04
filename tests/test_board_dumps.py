@@ -148,8 +148,8 @@ class TestEachBoardWriteIsRecorded:
 
     def test_a_store_that_cannot_be_read_refuses_the_rig_write_and_is_kept_as_served(
             self, connect, config, firmware, board):
-        """No write goes over a store that cannot be read, the rig console's neither (review 4 Dec):
-        the record keeps the bytes the board served, and why they could not be read."""
+        """No write goes over a store that cannot be read, the rig console's neither: the record
+        keeps the bytes the board served, and why they could not be read."""
         hand = self.ranged(connect, config, board)
         board.store = held = b"OHC1" + b"\x00" * 40
         result = board_push.push_for_hand(hand, with_file_ranges=True, source=CONSOLE)

@@ -212,8 +212,8 @@ def fake_pi_shell(tmp_path) -> tuple[Path, Path]:
 
 
 def test_deploy_ships_the_tracked_files_only(tmp_path):
-    """Review 4 Dec: the whole working tree went to the Pi, so an untracked or ignored module ran there under a
-    clean ORCA_RIG_CODE. Now only tracked files go (an uncommitted change to one: shipped, and said -dirty)."""
+    """Only tracked files go to the Pi, so no untracked or ignored module runs there under a clean
+    ORCA_RIG_CODE (an uncommitted change to a tracked file: shipped, and said -dirty)."""
     core = tmp_path / "orca_core"
     pi_dir = core / "experiments" / "visual_calibration" / "pi"
     pi_dir.mkdir(parents=True)
@@ -293,9 +293,9 @@ def test_the_pis_ship_check_takes_both_option_forms_the_rigs_port_and_paths_from
 
 
 def test_the_worker_runs_with_the_checkout_s_venv_and_the_shipped_hand_model(tmp_path):
-    """Review 4 Dec: started as its header says (no ORCA_PYTHON), the worker looked only for orca_ui's venv, and
-    an exported ORCAHAND_DESCRIPTION made the Pi refuse every result. Now the checkout's .venv (the README's)
-    comes first, and the hand model is always the shipped copy, as on the Pi."""
+    """Started as its header says (no ORCA_PYTHON), the worker runs with the checkout's .venv (the README's),
+    else orca_ui's, and always with the shipped hand model, as on the Pi: an exported ORCAHAND_DESCRIPTION
+    would make the Pi refuse every result."""
     exp = tmp_path / "orca_core" / "experiments" / "visual_calibration"
     exp.mkdir(parents=True)
     shutil.copy2(HERE / "orca-rig-worker", exp / "orca-rig-worker")

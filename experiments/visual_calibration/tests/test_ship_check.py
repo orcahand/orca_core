@@ -398,7 +398,7 @@ def test_a_hand_an_earlier_check_set_aside_is_held_even_after_a_passing_check(ri
 
 
 def test_a_commanded_error_over_4_9_sets_the_hand_aside_as_todays_rules_say(rig):
-    """8084246's rules (Diego, 4 Dec): a commanded error over 4.9 deg is no map failure, the hand is set
+    """Today's rules (Diego, 4 Dec): a commanded error over 4.9 deg is no map failure, the hand is set
     aside; the to-do names the commanded error, not the motor error."""
     rig.check("20261201-110000", steer=5.0)
     c = item(rig.report(), "Check")
@@ -510,7 +510,7 @@ def _measured_from(rig, run, parent):
 
 
 def test_a_measurement_from_a_map_whose_check_failed_for_its_map_is_held_for_diego(tmp_path):
-    """start_from's rule (a81e264): a map measured from a failed map, directly or through others, has its
+    """start_from's rule: a map measured from a failed map, directly or through others, has its
     knots; the shipping check holds it for Diego even when its own check passes."""
     rig = Rig(tmp_path)
     rig.measurement("20261130-100000")

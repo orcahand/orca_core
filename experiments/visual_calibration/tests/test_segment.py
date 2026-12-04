@@ -46,8 +46,8 @@ def test_birefnet_runs_float16_weights_on_a_cpu(fake_transformers, monkeypatch):
 
 
 def test_hqsam_s_segtest_is_absolute_and_never_made_in_the_working_folder(tmp_path, monkeypatch):
-    """Review 4 Dec: the default "segtest" resolved against the working folder, so HQ-SAM looked for its venv,
-    or downloaded its weights, inside the checkout. Now ~/orca_dev/segtest, and a missing one is said."""
+    """The default "segtest" is ~/orca_dev/segtest, never one in the working folder, so HQ-SAM never looks for
+    its venv or downloads its weights inside the checkout; a missing one is said."""
     import os
     import subprocess
     work = tmp_path / "work"

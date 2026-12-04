@@ -793,10 +793,8 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
     return None
 
 
-# ---- lineage: hand_study.start_from's rule, over the runs this check found --------------------------------
-# start_from looks at the console's rig only; these look at every run find_runs found (every rig's, and
-# --runs). On a rig computer with one rig (the Pi) that is the same; elsewhere a stand-in parent or a
-# failed map may come from another rig, which only holds more.
+# ---- lineage: hand_study.start_from's rule over every run find_runs found (every rig's, and --runs) ---------
+# On the Pi (one rig) that is start_from's own; elsewhere a parent or failed map may come from another rig.
 
 
 def _judged(check_run: Path) -> Optional[dict]:
