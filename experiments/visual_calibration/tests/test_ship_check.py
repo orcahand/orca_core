@@ -280,6 +280,23 @@ def test_a_null_limit_motor_with_the_flag_set_is_not_ready_and_the_routines_own_
     assert not report.ready and item(report, "Store").state == FAIL
 
 
+@pytest.mark.parametrize("board_calibrated", [False, True])
+def test_an_interrupted_calibration_is_not_ready_and_says_to_run_the_chain_again(rig, board_calibrated):
+    """A calibration run that stopped leaves its file marked in_progress, often with a motor without its
+    limits: the assembler runs the chain again (it calibrates the motors and writes the board), and asks
+    for help only when it stops again."""
+    cal = {**CAL, "calibrated": False, "in_progress": True, "motor_limits": {**CAL["motor_limits"], 2: [None, None]}}
+    rig.write_yaml(rig.hand / "calibration.yaml", {"schema": 1, **cal})
+    report = rig.report(rig.board(cal=CAL if board_calibrated else cal, calibrated=board_calibrated))
+    motor = item(report, "Motor calibration")
+    assert motor.state == FAIL and not report.ready
+    assert motor.says == "the hand's calibration.yaml holds calibration 5 of 2026-12-01T09:01:34Z, which stopped before it finished"
+    assert motor.todo == ("Run the whole chain again (Start measuring): it calibrates the motors and writes the board. "
+                          f"If the calibration stops again, {ship_check.TELL_DIEGO[0].lower()}{ship_check.TELL_DIEGO[1:]}")
+    assert not motor.says.startswith(CANNOT_HOLD) and "Write to board cannot fix this" not in motor.todo
+    assert (item(report, "Store").state == OK) == board_calibrated
+
+
 def test_a_board_that_lacks_what_the_file_holds_still_differs_and_a_write_settles_it(rig):
     good = {**CAL, "motor_limits": {**CAL["motor_limits"], 3: [0.5, 2.5]},
             "drive_current_measured": {**CAL["drive_current_measured"], "thumb_cmc": {"flex": 150.0, "extend": 90.0}}}

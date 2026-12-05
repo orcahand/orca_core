@@ -23,8 +23,8 @@ What it checks (Diego, 4 Dec: the board carries runtime data only, identity, mot
 ranges and map; provenance and QA stay in the rig's records):
 1. identity: serial, side, hardware version, firmware 4 or later (the store);
 2. the store reads, its CRC is valid, its calibrated flag is set;
-3. the motor calibration (sections 4, 5, 8, 14, 15) is there and is the hand's calibration.yaml, all of
-   which the board can hold;
+3. the motor calibration (sections 4, 5, 8, 14, 15) is there and is the hand's calibration.yaml, from a
+   calibration that finished, all of which the board can hold;
 4. sections 16 and 18 hold ranges and a map, both what one rig run staged;
 5. that run is the hand's newest successful measurement (none newer still running), measured with the
    board's motor calibration, and its newest check ran with that run's map in force and passes
@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from orca_core import board_store, hand_store
+from orca_core.calibration_store import IN_PROGRESS
 from orca_core.constants import normalize_hardware_version
 from orca_core.utils.utils import read_yaml
 
@@ -578,6 +579,11 @@ def check_motor(store, hand_dir: Optional[Path]) -> Item:
         return Item(FAIL, title, f"the hand's calibration.yaml is not on this computer (looked in {hand_dir or '-'})",
                     "Run this check where the hand's files are (on the Pi: --console), or pass --hand-dir.")
     doc = _yaml(path) or {}
+    if doc.get(IN_PROGRESS):                       # a calibration run that stopped before it finished
+        return Item(FAIL, title, f"the hand's calibration.yaml holds calibration {doc.get('sequence')} of "
+                                 f"{doc.get('calibrated_at')}, which stopped before it finished",
+                    "Run the whole chain again (Start measuring): it calibrates the motors and writes the board. "
+                    f"If the calibration stops again, {TELL_DIEGO[0].lower()}{TELL_DIEGO[1:]}")
     stored, lost = _as_stored(doc)
     if lost:
         what = f"a board write leaves out or changes {'; '.join(lost)}" if stored is not None else "; ".join(lost)
