@@ -814,8 +814,10 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
       the checks up to that one of the console's rig, _console_rigs): a later check of an older map
       changes the order of the maps, but not what the console said then.
     Diego lifts a run of failures by naming its newest map, which lifts every map in it; a run with a
-    map outside every lifted run still holds."""
-    rows = _failed_rows(runs, maps, functools.cache(judge or _judged))
+    map outside every lifted run still holds. When too many runs name no rig to try every console they
+    may have belonged to, and enough maps failed for a set-aside, the hand is held too."""
+    judge = functools.cache(judge or _judged)
+    rows = _failed_rows(runs, maps, judge)
     covered = {name for (top, row) in rows if top in lifted for name in row}
     for (top, row), check in rows.items():
         if len(row) >= start_from.FAILED_IN_A_ROW_SET_ASIDE and not set(row) <= covered:
@@ -823,6 +825,16 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
             return Item(HOLD, "Set aside", f"maps {', '.join(reversed(row))} failed their checks for the map one after "
                                            f"another through re-measures: the hand was set aside{when}",
                         f"{TELL_DIEGO} {LIFT.format(run=top)}")
+    unsure = _console_rigs(runs)[1]
+    failed = sorted({of.name for _, of, res in start_from.checks_in(runs, judge=judge) if start_from.map_failed(res)},
+                    reverse=True)
+    if unsure and len(failed) >= start_from.FAILED_IN_A_ROW_SET_ASIDE and failed[0] not in lifted:
+        shown = ", ".join(unsure[:4]) + (", ..." if len(unsure) > 4 else "")
+        return Item(HOLD, "Set aside", f"{len(failed)} maps failed their checks for the map, and {len(unsure)} runs "
+                                       f"({shown}) name no rig and are not in a rig's folder: which console counted "
+                                       "them cannot be told, so a set-aside cannot be ruled out",
+                    "Run this check where the rig's runs are (on the Pi, without --runs). If it says the same, "
+                    f"{TELL_DIEGO[0].lower()}{TELL_DIEGO[1:]} {LIFT.format(run=failed[0])}")
     return None
 
 
@@ -854,7 +866,7 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
         for row in (start_from.failed_row(maps, start_of, top), _row_by_name(top, set(failed), checked, start_of)):
             found[(top, tuple(row))] = None
     checks = start_from.checks_in(runs, judge=judge)
-    groups = _console_rigs(runs)
+    groups = _console_rigs(runs)[0]
     for check, of, res in checks:
         if not start_from.map_failed(res):
             continue
@@ -866,17 +878,53 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
     return dict(sorted(found.items(), key=lambda kv: (kv[0][0], len(kv[0][1]), kv[1] is None), reverse=True))
 
 
-def _console_rigs(runs: list[Path]) -> list[frozenset]:
-    """The groups of run names one console may have counted together, its rig's runs. A run's rig is
-    the one its run.yaml names, not the folder it was found in: find_runs takes one rig's runs from
-    several folders when a --runs copy holds some of them. A run whose run.yaml names no rig could be
-    any rig's, so the stricter reading is taken: the groups are each named rig's runs together with
-    every run without a rig, the runs without a rig on their own, and each folder's runs; a check is
-    replayed in every group it is in, and the hold of any one counts."""
-    rig_of = {r.name: str(_info(r).get("rig") or "") or None for r in runs}
-    groups = {frozenset(n for n, rig in rig_of.items() if rig in (key, None)) for key in set(rig_of.values())}
+MAX_UNKNOWN_RIG_UNITS = 6     # runs without a rig, by measurement, tried in every combination up to this many
+
+
+def _rigs_of(run: Path) -> frozenset:
+    """The rigs whose console counted ``run``: the one its run.yaml names (where it was taken), and the rig
+    whose folder it is in (``rigs/<rig>/runs/<hand>/<run>``: that rig's console counts its folder); none
+    when neither tells (an old run.yaml in a --runs copy)."""
+    rigs = set()
+    named = _info(run).get("rig")
+    if named not in (None, ""):
+        rigs.add(str(named))
+    if run.parent.parent.name == "runs" and run.parent.parent.parent.parent.name == "rigs":
+        rigs.add(run.parent.parent.parent.name)
+    return frozenset(rigs)
+
+
+def _console_rigs(runs: list[Path]) -> tuple[list[frozenset], list[str]]:
+    """The groups of run names one console may have counted together, its rig's runs, and the runs
+    without a rig that could not all be tried (``[]`` when they could).
+
+    A run's rigs are _rigs_of's, not the folder it was found in: find_runs takes one rig's runs from
+    several folders when a --runs copy holds some of them. A run with no rig could be any rig's, and
+    start_from.failed_row is not monotone in the runs it sees (a passing map between two failures ends
+    the row), so no one group is the stricter reading. The runs without a rig are taken by measurement
+    (a measurement with its checks), and each rig's runs are tried with every combination of them, up to
+    MAX_UNKNOWN_RIG_UNITS of them; the runs without a rig alone the same way, and each folder's runs. A
+    check is replayed in every group it is in, and the hold of any one counts. With more of them, each
+    rig alone, with all of them, and the folders are tried, and the runs are returned as not tried."""
+    rigs = {r.name: _rigs_of(r) for r in runs}
+    unknown = [r for r in runs if not rigs[r.name]]
+    units: dict[str, set] = {}
+    measured = {r.name for r in unknown if not run_hand.is_check(r)}
+    for r in unknown:
+        of = None if r.name in measured else Path(str(_info(r).get("check_of") or "")).name
+        units.setdefault(of if of in measured else r.name, set()).add(r.name)
+    parts = list(units.values())
+    if len(parts) <= MAX_UNKNOWN_RIG_UNITS:
+        extras = [frozenset().union(*(p for i, p in enumerate(parts) if mask >> i & 1)) for mask in range(1 << len(parts))]
+        unsure: list[str] = []
+    else:
+        extras = [frozenset(), frozenset(r.name for r in unknown)]
+        unsure = sorted(r.name for r in unknown)
+    named = {rig for rs in rigs.values() for rig in rs}
+    bases = [frozenset(n for n, rs in rigs.items() if rig in rs) for rig in named] + [frozenset()]
+    groups = {base | extra for base in bases for extra in extras} - {frozenset()}
     groups |= {frozenset(r.name for r in runs if r.parent == folder) for folder in {r.parent for r in runs}}
-    return sorted(groups, key=sorted)
+    return sorted(groups, key=sorted), unsure
 
 
 def _row_by_name(top: str, failed: set, checked: list[str], start_of) -> list[str]:

@@ -12,7 +12,7 @@ import yaml
 from orca_core import board_store, board_store_link
 from orca_core.board_store import BoardIdentity, RawSection
 
-from hand_study import ship_check
+from hand_study import ship_check, start_from
 from hand_study.ship_check import FAIL, HOLD, INFO, OK, Refused
 from test_check_verdict import check
 
@@ -751,6 +751,71 @@ def test_a_split_rigs_count_is_not_broken_by_another_rigs_map_in_the_same_runs_c
     rig.runs = here
     s = item(rig.report(runs=[copy.parent]), "Set aside")
     assert s.state == HOLD and s.says.endswith("set aside when check 20261130-130000 ended")
+
+
+P7, P7C, Q, QC, P8, P8C = ("20261130-100000", "20261130-110000", "20261130-112000", "20261130-114000",
+                           "20261130-120000", "20261130-130000")
+
+
+def _name_rig(rig, run, rig_id):
+    """`run`'s run.yaml (in rig.runs) names `rig_id`, or no rig (None)."""
+    f = rig.runs / run / "run.yaml"
+    doc = yaml.safe_load(f.read_text())
+    doc.pop("rig", None)
+    rig.write_yaml(f, {**doc, **({"rig": rig_id} if rig_id else {})})
+
+
+def _set_aside_with_another_map_between(tmp_path, monkeypatch, where):
+    """The console of RIG set the hand aside (P7 failed for its map, then P8, a re-measure naming no failed
+    map). Q, a map that passed between them, names no rig in its run.yaml: in rig-1's folder ("rig-1"), or
+    with P7 and its check, which name no rig either, in a --runs copy ("copy"). Returns the rig and the
+    --runs list."""
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    _fails(rig, P7, P7C)
+    _fails(rig, P8, P8C, remeasure=True)
+    for r in (P8, P8C) if where == "copy" else (P7, P7C, P8, P8C):
+        _name_rig(rig, r, RIG)
+    assert start_from.failed_in_a_row(HAND, RIG) == 2
+    copy = tmp_path / "copy" / HAND
+    here, rig.runs = rig.runs, rig.home / "rigs" / "rig-1" / "runs" / HAND if where == "rig-1" else copy
+    rig.measurement(Q)
+    rig.check(QC, of=Q)
+    rig.runs = here
+    _passes_from_the_model(rig)
+    for r in (M1, C1):
+        _name_rig(rig, r, RIG)
+    for r in (P7, P7C):
+        shutil.copytree(rig.runs / r, copy / r)
+    return rig, [copy.parent]
+
+
+@pytest.mark.parametrize("where", ["rig-1", "copy"])
+def test_a_map_naming_no_rig_between_two_failures_does_not_undo_the_consoles_set_aside(tmp_path, monkeypatch, where):
+    """A passing map between two failures ends start_from.failed_row's walk, so a run naming no rig is tried
+    both in and out of each rig's runs. In rig-1's folder it is rig-1's (the folder tells); in a --runs
+    copy with P7, which names no rig either, only P7 with RIG's runs, without Q, finds the console's count."""
+    rig, runs = _set_aside_with_another_map_between(tmp_path, monkeypatch, where)
+    for kw in ({}, {"runs": runs}):                          # without the copy, Q is not found in the "copy" case
+        report = rig.report(**kw)
+        s = item(report, "Set aside")
+        assert s.state == HOLD and not report.ready and s.says.startswith(f"maps {P7}, {P8} failed their checks")
+    assert s.says.endswith(f"set aside when check {P8C} ended")         # with the copy: the console's count only
+
+
+def test_too_many_runs_naming_no_rig_hold_the_hand_when_maps_failed(tmp_path, monkeypatch):
+    """When the runs without a rig are too many to try in every combination, a hand with enough failed maps
+    is held: which console counted them cannot be told. Diego lifts it by naming the newest failed map."""
+    rig, runs = _set_aside_with_another_map_between(tmp_path, monkeypatch, "copy")
+    monkeypatch.setattr(ship_check, "MAX_UNKNOWN_RIG_UNITS", 1)
+    report = rig.report(runs=runs)
+    s = item(report, "Set aside")
+    assert s.state == HOLD and not report.ready
+    assert s.says == (f"2 maps failed their checks for the map, and 4 runs ({P7}, {P7C}, {Q}, {QC}) name no rig and "
+                      "are not in a rig's folder: which console counted them cannot be told, so a set-aside cannot be "
+                      "ruled out")
+    assert s.todo.endswith(f"--accept-set-aside {P8}.")
+    assert rig.report(runs=runs, accept_set_aside=[P8]).ready
 
 
 def _measured_from(rig, run, parent):
