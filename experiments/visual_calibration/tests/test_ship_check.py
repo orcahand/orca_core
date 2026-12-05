@@ -818,6 +818,34 @@ def test_too_many_runs_naming_no_rig_hold_the_hand_when_maps_failed(tmp_path, mo
     assert rig.report(runs=runs, accept_set_aside=[P8]).ready
 
 
+@pytest.mark.parametrize("shaped", [True, False])
+def test_a_runs_copy_shaped_like_another_rigs_folder_does_not_give_its_runs_that_rig(tmp_path, monkeypatch, shaped):
+    """Only a real rig folder, <orca home>/rigs/<rig>/runs/<hand>, tells the rig of a run that names none. P7
+    and its check, naming no rig, moved from RIG's folder to a --runs copy under backup/rigs/rig-1/runs/<hand>
+    (or plain backup/<hand>), are still tried with RIG's runs, and the console's set-aside holds."""
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    _fails(rig, P7, P7C)
+    _fails(rig, P8, P8C, remeasure=True)
+    assert start_from.failed_in_a_row(HAND, RIG) == 2
+    here, rig.runs = rig.runs, rig.home / "rigs" / "rig-1" / "runs" / HAND
+    rig.measurement(Q)
+    rig.check(QC, of=Q)                                       # Q names no rig: rig-1's by its real folder
+    rig.runs = here
+    _passes_from_the_model(rig)
+    for r in (P8, P8C, M1, C1):
+        _name_rig(rig, r, RIG)
+    copy = tmp_path / "backup" / ("rigs/rig-1/runs" if shaped else "") / HAND
+    for r in (P7, P7C):
+        shutil.copytree(rig.runs / r, copy / r)
+        shutil.rmtree(rig.runs / r)
+    report = rig.report(runs=[copy.parent])
+    s = item(report, "Set aside")
+    assert s.state == HOLD and not report.ready and s.says.startswith(f"maps {P7}, {P8} failed their checks")
+    assert ship_check._rigs_of(copy / P7, rig.home / "rigs") == frozenset()
+    assert ship_check._rigs_of(rig.home / "rigs" / "rig-1" / "runs" / HAND / Q, rig.home / "rigs") == {"rig-1"}
+
+
 def _stale_copy(tmp_path, monkeypatch):
     """The console set the hand aside at P8's check; a --runs copy of that check was taken while it ran."""
     rig = Rig(tmp_path)

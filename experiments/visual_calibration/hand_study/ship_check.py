@@ -854,7 +854,8 @@ def _set_aside(check_run: Path) -> Optional[str]:
 
 
 def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = frozenset(),
-                          judge: Optional[Callable[[Path], Optional[dict]]] = None) -> Optional[Item]:
+                          judge: Optional[Callable[[Path], Optional[dict]]] = None,
+                          orca_home: Optional[Path] = None) -> Optional[Item]:
     """A HOLD when maps of the hand failed their checks for the map one after another through re-measures,
     FAILED_IN_A_ROW_SET_ASIDE of them: the console then sets the hand aside. Such runs of failures are
     read three ways, and any one of them holds the hand:
@@ -868,7 +869,8 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
     map outside every lifted run still holds. When too many runs name no rig to try every console they
     may have belonged to, and enough maps failed for a set-aside, the hand is held too."""
     judge = functools.cache(judge or _judged)
-    rows = _failed_rows(runs, maps, judge)
+    rigs_home = Path(orca_home) / "rigs" if orca_home is not None else None
+    rows = _failed_rows(runs, maps, judge, rigs_home)
     covered = {name for (top, row) in rows if top in lifted for name in row}
     for (top, row), check in rows.items():
         if len(row) >= start_from.FAILED_IN_A_ROW_SET_ASIDE and not set(row) <= covered:
@@ -876,7 +878,7 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
             return Item(HOLD, "Set aside", f"maps {', '.join(reversed(row))} failed their checks for the map one after "
                                            f"another through re-measures: the hand was set aside{when}",
                         f"{TELL_DIEGO} {LIFT.format(run=top)}")
-    unsure = _console_rigs(runs)[1]
+    unsure = _console_rigs(runs, rigs_home)[1]
     failed = sorted({of.name for _, of, res in start_from.checks_in(runs, judge=judge) if start_from.map_failed(res)},
                     reverse=True)
     if unsure and len(failed) >= start_from.FAILED_IN_A_ROW_SET_ASIDE and failed[0] not in lifted:
@@ -889,7 +891,8 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
     return None
 
 
-def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tuple], Optional[str]]:
+def _failed_rows(runs: list[Path], maps: Mapping, judge,
+                 rigs_home: Optional[Path] = None) -> dict[tuple[str, tuple], Optional[str]]:
     """Every run of failed maps check_failed_in_a_row reads, {(newest map, row newest first): the check whose
     end the console counted it at, None when the maps as they are now say so}, newest map first."""
     by_name = {r.name: r for r in runs}
@@ -917,7 +920,7 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
         for row in (start_from.failed_row(maps, start_of, top), _row_by_name(top, set(failed), checked, start_of)):
             found[(top, tuple(row))] = None
     checks = start_from.checks_in(runs, judge=judge)
-    groups = _console_rigs(runs)[0]
+    groups = _console_rigs(runs, rigs_home)[0]
     for check, of, res in checks:
         if not start_from.map_failed(res):
             continue
@@ -932,20 +935,29 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
 MAX_UNKNOWN_RIG_UNITS = 6     # runs without a rig, by measurement, tried in every combination up to this many
 
 
-def _rigs_of(run: Path) -> frozenset:
+def _resolved(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
+def _rigs_of(run: Path, rigs_home: Optional[Path] = None) -> frozenset:
     """The rigs whose console counted ``run``: the one its run.yaml names (where it was taken), and the rig
-    whose folder it is in (``rigs/<rig>/runs/<hand>/<run>``: that rig's console counts its folder); none
-    when neither tells (an old run.yaml in a --runs copy)."""
+    whose folder it is in when that is a real rig folder, ``<rigs_home>/<rig>/runs/<hand>/<run>``
+    (``rigs_home``: ``<orca_home>/rigs``; that rig's console counts its folder). A --runs copy's path tells
+    nothing, whatever it looks like. None when neither tells (an old run.yaml in a --runs copy)."""
     rigs = set()
     named = _info(run).get("rig")
     if named not in (None, ""):
         rigs.add(str(named))
-    if run.parent.parent.name == "runs" and run.parent.parent.parent.parent.name == "rigs":
+    if rigs_home is not None and run.parent.parent.name == "runs" and \
+            _resolved(run.parent.parent.parent.parent) == _resolved(Path(rigs_home)):
         rigs.add(run.parent.parent.parent.name)
     return frozenset(rigs)
 
 
-def _console_rigs(runs: list[Path]) -> tuple[list[frozenset], list[str]]:
+def _console_rigs(runs: list[Path], rigs_home: Optional[Path] = None) -> tuple[list[frozenset], list[str]]:
     """The groups of run names one console may have counted together, its rig's runs, and the runs
     without a rig that could not all be tried (``[]`` when they could).
 
@@ -957,7 +969,7 @@ def _console_rigs(runs: list[Path]) -> tuple[list[frozenset], list[str]]:
     MAX_UNKNOWN_RIG_UNITS of them; the runs without a rig alone the same way, and each folder's runs. A
     check is replayed in every group it is in, and the hold of any one counts. With more of them, each
     rig alone, with all of them, and the folders are tried, and the runs are returned as not tried."""
-    rigs = {r.name: _rigs_of(r) for r in runs}
+    rigs = {r.name: _rigs_of(r, rigs_home) for r in runs}
     unknown = [r for r in runs if not rigs[r.name]]
     units: dict[str, set] = {}
     measured = {r.name for r in unknown if not run_hand.is_check(r)}
@@ -1132,7 +1144,8 @@ def evaluate(reading: Reading, orca_home: Optional[Path] = None, hand_dir: Optio
     lifted = frozenset(Path(str(r)).name for r in accept_set_aside or ())
     judge = functools.cache(_judged)
     maps = _maps(found, judge)
-    extra = [i for i in (check_lineage(measured, found, maps), check_failed_in_a_row(found, maps, lifted, judge),
+    extra = [i for i in (check_lineage(measured, found, maps),
+                         check_failed_in_a_row(found, maps, lifted, judge, orca_home),
                          check_run_copies(copies)) if i is not None]
     items += measured_items[:1] + [check_camera_check(measured, found, accept_warning, lifted)] + extra + \
         measured_items[1:]
