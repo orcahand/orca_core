@@ -155,6 +155,21 @@ def test_the_optional_checkouts_on_another_branch_are_warnings(tmp_path):
     assert r.returncode == 1 and "uv sync in" in r.stderr                    # went on to the environment
 
 
+def test_setup_needs_no_orcahand_description_checkout(tmp_path):
+    """orca_core ships a pinned copy of the hand model: without the checkout, setup goes on with it; an
+    ORCAHAND_DESCRIPTION that names no checkout stops it before anything changes."""
+    exp = layout(tmp_path, skip=("orcahand_description",))
+    fake_tool(tmp_path / "bin", "uv", f'echo "$*" >> {tmp_path / "uv.calls"}; case "$1" in --version) echo "uv 0.0.0";; *) exit 1;; esac')
+    r = run(exp / "setup_rig.sh", tmp_path, "--no-firmware")
+    assert f"ok    hand model: the copy orca_core ships ({exp / 'visual_calibration' / 'hand_description'}; " in r.stdout
+    assert "orcahand_description is needed" not in r.stderr and "orcahand_description: no git checkout" not in r.stdout
+    assert r.returncode == 1 and "uv sync in" in r.stderr                    # went on to the environment
+    (tmp_path / "uv.calls").unlink()
+    r = run(exp / "setup_rig.sh", tmp_path, "--no-firmware", env={"ORCAHAND_DESCRIPTION": str(tmp_path / "nowhere")})
+    assert r.returncode == 1 and f"ORCAHAND_DESCRIPTION={tmp_path / 'nowhere'} is no orcahand_description checkout" in r.stderr
+    assert (tmp_path / "uv.calls").read_text().split() == ["--version"]        # no uv sync, no install
+
+
 @pytest.mark.parametrize("branch, line", [("wip/fw4-assembler", "ok    orca_firmware at"), ("main", "ok    orca_firmware at"),
                                           ("old-store-branch", "WARN  orca_firmware at")])
 def test_the_firmware_is_the_assemblers_branch_or_main(tmp_path, branch, line):
@@ -200,6 +215,11 @@ def test_the_console_starts_from_orca_uis_environment_with_the_rigs_paths(tmp_pa
     (tmp_path / "orca_firmware" / "tools" / "bench" / "cal_store.py").write_text("")
     r = run(exp / "rig-console.sh", tmp_path)
     assert f"ORCA_FIRMWARE_REPO={tmp_path / 'orca_firmware'}" in r.stdout
+    shutil.rmtree(tmp_path / "orcahand_description")                    # no checkout: the hand model orca_core ships
+    r = run(exp / "rig-console.sh", tmp_path)
+    assert r.returncode == 0 and "ORCAHAND_DESCRIPTION" not in r.stdout
+    r = run(exp / "rig-console.sh", tmp_path, env={"ORCAHAND_DESCRIPTION": "/elsewhere"})
+    assert "ORCAHAND_DESCRIPTION=/elsewhere" in r.stdout                  # named: taken as it is
 
 
 def fake_pi_shell(tmp_path) -> tuple[Path, Path]:

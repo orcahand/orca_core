@@ -1,9 +1,10 @@
 #!/bin/bash
 # Start orca-ui for the camera rig, from orca_ui's environment as setup_rig.sh made it, with
-# the rig's paths set: ORCA_VISUAL_CALIBRATION (this folder), ORCAHAND_DESCRIPTION and, when
-# the checkout is there, ORCA_FIRMWARE_REPO ("Write to board"). Same layout and overrides as
-# setup_rig.sh (ORCA_UI, ORCA_FIRMWARE_REPO, ORCAHAND_DESCRIPTION). It refuses to start when
-# that Python does not import this orca_core (re-run setup_rig.sh).
+# the rig's paths set: ORCA_VISUAL_CALIBRATION (this folder) and, when the checkouts are there,
+# ORCAHAND_DESCRIPTION (else the hand model orca_core ships) and ORCA_FIRMWARE_REPO ("Write to
+# board"). Same layout and overrides as setup_rig.sh (ORCA_UI, ORCA_FIRMWARE_REPO,
+# ORCAHAND_DESCRIPTION). It refuses to start when that Python does not import this orca_core
+# (re-run setup_rig.sh).
 #
 #   experiments/visual_calibration/rig-console.sh [orca-ui options, e.g. --research-ui]
 #
@@ -28,7 +29,13 @@ if [ "$where" != "$(cd "$CORE/orca_core" && pwd -P)" ]; then
     exit 1
 fi
 export ORCA_VISUAL_CALIBRATION="$HERE"
-export ORCAHAND_DESCRIPTION="${ORCAHAND_DESCRIPTION:-$ROOT/orcahand_description}"
+if [ -z "${ORCAHAND_DESCRIPTION:-}" ]; then
+    if [ -d "$ROOT/orcahand_description/.git" ] || [ -f "$ROOT/orcahand_description/.git" ]; then
+        export ORCAHAND_DESCRIPTION="$ROOT/orcahand_description"
+    else
+        unset ORCAHAND_DESCRIPTION     # the hand model orca_core ships
+    fi
+fi
 if [ -f "$FIRMWARE/tools/bench/cal_store.py" ]; then
     export ORCA_FIRMWARE_REPO="$FIRMWARE"
 else

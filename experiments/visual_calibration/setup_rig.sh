@@ -1,11 +1,12 @@
 #!/bin/bash
-# Set up a rig Mac for the camera rig, from four checkouts side by side:
+# Set up a rig Mac for the camera rig, from checkouts side by side:
 #
 #   <dir>/orca_core              the rig's code, any branch (this script's checkout; with --pi, the
 #                                commit the Pi deployed)
 #   <dir>/orca_ui                any branch with ./dev (the environment is made in it)
 #   <dir>/orca_firmware          wip/fw4-assembler (or a main with FW 4)   (optional: board writes)
-#   <dir>/orcahand_description   main
+#   <dir>/orcahand_description   main   (optional: without it, the hand model orca_core ships, as on
+#                                the Pi; it ships a pinned copy, visual_calibration/hand_description)
 #
 #   experiments/visual_calibration/setup_rig.sh [--pi USER@HOST [--ssh "ssh -o ..."]]
 #                                               [--no-firmware] [--no-weights] [--update]
@@ -17,7 +18,8 @@
 #    commit was deployed, whatever its branch is called). --pi (a Mac solving for a Pi rig): orca_core
 #    must also be clean and at the commit the Pi deployed (ORCA_RIG_CODE in the Pi's ~/rig/DEPLOYED,
 #    read over SSH, --ssh for the command), as the solve worker will require; else it stops before
-#    anything changes. orca_firmware or orcahand_description on another branch is a warning;
+#    anything changes. orca_firmware or orcahand_description on another branch is a warning, and
+#    ORCAHAND_DESCRIPTION set to a folder that is no checkout stops it;
 # 2. orca_ui's environment on Python 3.12 (uv sync), orca_core's `rig` extra installed into it,
 #    and orca_ui pointed at this orca_core (./dev local);
 # 3. the BiRefNet weights (pinned revision) downloaded once (~450 MB) and run on a blank photo
@@ -40,6 +42,7 @@ CORE=$(cd "$HERE/../.." && pwd)
 ROOT=$(dirname "$CORE")
 UI=${ORCA_UI:-$ROOT/orca_ui}
 FIRMWARE=${ORCA_FIRMWARE_REPO:-$ROOT/orca_firmware}
+DESCRIPTION_SET=${ORCAHAND_DESCRIPTION:+1}
 DESCRIPTION=${ORCAHAND_DESCRIPTION:-$ROOT/orcahand_description}
 PYTHON_VERSION=3.12
 UVCC=${ORCA_UVCC:-npx --yes --prefer-offline uvcc@8.0.0}
@@ -124,8 +127,14 @@ elif [ -n "$core_dirty" ]; then
     warn "orca_core at $(q "$CORE") has local changes: a solve worker refuses them (--pi checks against the Pi)"
 fi
 HAVE_DESCRIPTION=1
-check_checkout orcahand_description "$DESCRIPTION" main optional || HAVE_DESCRIPTION=0
-[ "$HAVE_DESCRIPTION" = 1 ] || die "orcahand_description is needed for the hand fit: git clone git@github.com:orcahand/orcahand_description.git $(q "$DESCRIPTION")"
+if [ -d "$DESCRIPTION/.git" ] || [ -f "$DESCRIPTION/.git" ]; then
+    check_checkout orcahand_description "$DESCRIPTION" main optional
+elif [ -n "$DESCRIPTION_SET" ]; then
+    die "ORCAHAND_DESCRIPTION=$(q "$DESCRIPTION") is no orcahand_description checkout: fix the path, or unset it to use the hand model orca_core ships"
+else
+    HAVE_DESCRIPTION=0
+    ok "hand model: the copy orca_core ships ($(q "$HERE/visual_calibration/hand_description"); no orcahand_description checkout needed)"
+fi
 HAVE_FIRMWARE=1
 check_checkout orca_firmware "$FIRMWARE" wip/fw4-assembler optional main || HAVE_FIRMWARE=0   # main once FW 4 is on it
 if [ "$HAVE_FIRMWARE" = 1 ] && [ ! -f "$FIRMWARE/tools/bench/cal_store.py" ]; then   # e.g. a main before FW 4
@@ -209,7 +218,8 @@ if [ "$(uname -m)" = arm64 ]; then
 fi
 
 step "Doctor"
-export ORCA_VISUAL_CALIBRATION="$HERE" ORCAHAND_DESCRIPTION="$DESCRIPTION" ORCA_UI="$UI"
+export ORCA_VISUAL_CALIBRATION="$HERE" ORCA_UI="$UI"
+if [ "$HAVE_DESCRIPTION" = 1 ]; then export ORCAHAND_DESCRIPTION="$DESCRIPTION"; else unset ORCAHAND_DESCRIPTION; fi
 if [ "$HAVE_FIRMWARE" = 1 ]; then export ORCA_FIRMWARE_REPO="$FIRMWARE"; else unset ORCA_FIRMWARE_REPO; fi
 if [ "$WEIGHTS" = 1 ]; then
     doctor software || die "the software checks above failed: fix them and run this again"
