@@ -4,6 +4,7 @@ newest successful measurement, whose newest check passes today's rules. Each che
 case; the board is read from a dump, a port (a fake link here) or the console (a fake GET)."""
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -699,6 +700,56 @@ def test_the_consoles_count_is_taken_over_its_own_rigs_runs(tmp_path):
     _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)
     _passes_from_the_model(rig)
     s = item(rig.report(), "Set aside")
+    assert s.state == HOLD and s.says.endswith("set aside when check 20261130-130000 ended")
+
+
+def _split_set_aside(tmp_path, rigs=None):
+    """The console set the hand aside when check 130000 ended (P7 failed, then P8, a re-measure whose record
+    names no failed map); P7 later passes a check and a new map passes. `rigs`: the rig each run's run.yaml
+    names (run name -> rig id; others name none). The --runs copy holds only P7 and its two checks."""
+    rig = Rig(tmp_path)
+    _fails(rig, "20261130-100000", "20261130-110000")
+    _fails(rig, "20261130-120000", "20261130-130000", remeasure=True)
+    rig.check("20261130-140000", of="20261130-100000")
+    _passes_from_the_model(rig)
+    for run, rig_id in (rigs or {}).items():
+        f = rig.runs / run / "run.yaml"
+        rig.write_yaml(f, {**yaml.safe_load(f.read_text()), "rig": rig_id})
+    copy = tmp_path / "copy" / HAND
+    for run in ("20261130-100000", "20261130-110000", "20261130-140000"):
+        shutil.copytree(rig.runs / run, copy / run)
+    return rig, copy
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_one_rigs_runs_split_between_a_runs_copy_and_the_rig_still_hold_the_set_aside(tmp_path, named):
+    """find_runs takes P7 and its checks from the --runs copy and the rest from the rig's folder: the console
+    counted them all as one rig's, so the copy must not split its count in two."""
+    runs = ("20261130-100000", "20261130-110000", "20261130-120000", "20261130-130000", "20261130-140000", M1, C1)
+    rig, copy = _split_set_aside(tmp_path, {r: RIG for r in runs} if named else None)
+    whole = item(rig.report(), "Set aside")
+    assert whole.state == HOLD and whole.says.endswith("set aside when check 20261130-130000 ended")
+    split = rig.report(runs=[copy.parent])
+    assert all(r.parent == copy for r in ship_check.find_runs(HAND, rig.home, [copy.parent])[0]
+               if r.name in ("20261130-100000", "20261130-110000", "20261130-140000"))
+    s = item(split, "Set aside")
+    assert s.state == HOLD and s.says == whole.says and not split.ready
+    assert rig.report(runs=[copy.parent], accept_set_aside=["20261130-120000"]).ready
+
+
+def test_a_split_rigs_count_is_not_broken_by_another_rigs_map_in_the_same_runs_copy(tmp_path):
+    """Runs that name their rig are counted by it: another rig's map that passed between P7 and P8, in the same
+    --runs copy as P7, is not the console's, and the set-aside still holds."""
+    names = ("20261130-100000", "20261130-110000", "20261130-120000", "20261130-130000", "20261130-140000", M1, C1)
+    rig, copy = _split_set_aside(tmp_path, {r: RIG for r in names})
+    here, rig.runs = rig.runs, tmp_path / "copy" / HAND
+    rig.measurement("20261130-112000")
+    rig.check("20261130-114000", of="20261130-112000")
+    for run in ("20261130-112000", "20261130-114000"):
+        f = rig.runs / run / "run.yaml"
+        rig.write_yaml(f, {**yaml.safe_load(f.read_text()), "rig": "rig-1"})
+    rig.runs = here
+    s = item(rig.report(runs=[copy.parent]), "Set aside")
     assert s.state == HOLD and s.says.endswith("set aside when check 20261130-130000 ended")
 
 

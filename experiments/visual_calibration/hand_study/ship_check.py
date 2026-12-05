@@ -811,7 +811,7 @@ def check_failed_in_a_row(runs: list[Path], maps: Mapping, lifted: frozenset = f
     - the same walk, where a re-measure's record names no failed map, stepping to the measurement checked
       before it by name;
     - the console's own count when each check that failed for its map ended (start_from.failed_row over
-      the checks up to that one in its runs folder, the console's rig): a later check of an older map
+      the checks up to that one of the console's rig, _console_rigs): a later check of an older map
       changes the order of the maps, but not what the console said then.
     Diego lifts a run of failures by naming its newest map, which lifts every map in it; a run with a
     map outside every lifted run still holds."""
@@ -837,8 +837,8 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
             starts[name] = _info(by_name[name]).get("start_from") if name in by_name else None
         return starts[name]
 
-    def start_in(folder: Path):                    # as the console reads it: its own runs folder only
-        return lambda name: start_of(name) if name in by_name and by_name[name].parent == folder else None
+    def start_in(group: frozenset):                # as the console reads it: its own rig's runs only
+        return lambda name: start_of(name) if name in group else None
 
     measured = {r.name for r in runs if not run_hand.is_check(r)}
     failed = _failed_maps(runs, maps)
@@ -854,12 +854,29 @@ def _failed_rows(runs: list[Path], maps: Mapping, judge) -> dict[tuple[str, tupl
         for row in (start_from.failed_row(maps, start_of, top), _row_by_name(top, set(failed), checked, start_of)):
             found[(top, tuple(row))] = None
     checks = start_from.checks_in(runs, judge=judge)
+    groups = _console_rigs(runs)
     for check, of, res in checks:
-        if start_from.map_failed(res):
-            then = start_from.maps_in(c for c in checks if c[0].parent == check.parent and c[0].name <= check.name)
-            row = start_from.failed_row(then, start_in(check.parent), of.name)
-            found.setdefault((of.name, tuple(row)), check.name)
+        if not start_from.map_failed(res):
+            continue
+        for group in groups:
+            if check.name in group:
+                then = start_from.maps_in(c for c in checks if c[0].name in group and c[0].name <= check.name)
+                row = start_from.failed_row(then, start_in(group), of.name)
+                found.setdefault((of.name, tuple(row)), check.name)
     return dict(sorted(found.items(), key=lambda kv: (kv[0][0], len(kv[0][1]), kv[1] is None), reverse=True))
+
+
+def _console_rigs(runs: list[Path]) -> list[frozenset]:
+    """The groups of run names one console may have counted together, its rig's runs. A run's rig is
+    the one its run.yaml names, not the folder it was found in: find_runs takes one rig's runs from
+    several folders when a --runs copy holds some of them. A run whose run.yaml names no rig could be
+    any rig's, so the stricter reading is taken: the groups are each named rig's runs together with
+    every run without a rig, the runs without a rig on their own, and each folder's runs; a check is
+    replayed in every group it is in, and the hold of any one counts."""
+    rig_of = {r.name: str(_info(r).get("rig") or "") or None for r in runs}
+    groups = {frozenset(n for n, rig in rig_of.items() if rig in (key, None)) for key in set(rig_of.values())}
+    groups |= {frozenset(r.name for r in runs if r.parent == folder) for folder in {r.parent for r in runs}}
+    return sorted(groups, key=sorted)
 
 
 def _row_by_name(top: str, failed: set, checked: list[str], start_of) -> list[str]:
