@@ -389,7 +389,10 @@ def _ended(run: Path) -> bool:
 
 def _taken(copies: list[Path]) -> Path:
     """The copy of a run that is read: the first that has ended (its run.yaml says how), else the first. A
-    run ends once, so a copy taken before its end only lacks what the ended one says."""
+    copy that has not ended has no verdict, so nothing in it counts. A run can end more than once (run_hand
+    --resume clears its verdict, and finish may write it twice), so an ended copy may be older than another
+    copy; it still says what the console counted at that end, and ended copies that differ hold the hand
+    (check_run_copies)."""
     return next((c for c in copies if _ended(c)), copies[0])
 
 
