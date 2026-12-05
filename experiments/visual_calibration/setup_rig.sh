@@ -19,7 +19,7 @@
 #    must also be clean and at the commit the Pi deployed (ORCA_RIG_CODE in the Pi's ~/rig/DEPLOYED,
 #    read over SSH, --ssh for the command), as the solve worker will require; else it stops before
 #    anything changes. orca_firmware or orcahand_description on another branch is a warning, and
-#    ORCAHAND_DESCRIPTION set to a folder that is no checkout stops it;
+#    ORCAHAND_DESCRIPTION set to a folder without the hand model (v2/models/urdf) stops it;
 # 2. orca_ui's environment on Python 3.12 (uv sync), orca_core's `rig` extra installed into it,
 #    and orca_ui pointed at this orca_core (./dev local);
 # 3. the BiRefNet weights (pinned revision) downloaded once (~450 MB) and run on a blank photo
@@ -127,10 +127,12 @@ elif [ -n "$core_dirty" ]; then
     warn "orca_core at $(q "$CORE") has local changes: a solve worker refuses them (--pi checks against the Pi)"
 fi
 HAVE_DESCRIPTION=1
-if [ -d "$DESCRIPTION/.git" ] || [ -f "$DESCRIPTION/.git" ]; then
+if [ -n "$DESCRIPTION_SET" ] && [ ! -d "$DESCRIPTION/v2/models/urdf" ]; then   # as rig-console.sh
+    die "ORCAHAND_DESCRIPTION=$(q "$DESCRIPTION") is no orcahand_description checkout (no v2/models/urdf): fix the path, or unset it to use the hand model orca_core ships"
+elif [ -d "$DESCRIPTION/.git" ] || [ -f "$DESCRIPTION/.git" ]; then
     check_checkout orcahand_description "$DESCRIPTION" main optional
 elif [ -n "$DESCRIPTION_SET" ]; then
-    die "ORCAHAND_DESCRIPTION=$(q "$DESCRIPTION") is no orcahand_description checkout: fix the path, or unset it to use the hand model orca_core ships"
+    ok "orcahand_description at $(q "$DESCRIPTION") (ORCAHAND_DESCRIPTION; not a git checkout)"
 else
     HAVE_DESCRIPTION=0
     ok "hand model: the copy orca_core ships ($(q "$HERE/visual_calibration/hand_description"); no orcahand_description checkout needed)"

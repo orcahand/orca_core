@@ -4,7 +4,7 @@
 # ORCAHAND_DESCRIPTION (else the hand model orca_core ships) and ORCA_FIRMWARE_REPO ("Write to
 # board"). Same layout and overrides as setup_rig.sh (ORCA_UI, ORCA_FIRMWARE_REPO,
 # ORCAHAND_DESCRIPTION). It refuses to start when that Python does not import this orca_core
-# (re-run setup_rig.sh).
+# (re-run setup_rig.sh), or when ORCAHAND_DESCRIPTION names a folder without the hand model.
 #
 #   experiments/visual_calibration/rig-console.sh [orca-ui options, e.g. --research-ui]
 #
@@ -29,12 +29,16 @@ if [ "$where" != "$(cd "$CORE/orca_core" && pwd -P)" ]; then
     exit 1
 fi
 export ORCA_VISUAL_CALIBRATION="$HERE"
-if [ -z "${ORCAHAND_DESCRIPTION:-}" ]; then
-    if [ -d "$ROOT/orcahand_description/.git" ] || [ -f "$ROOT/orcahand_description/.git" ]; then
-        export ORCAHAND_DESCRIPTION="$ROOT/orcahand_description"
-    else
-        unset ORCAHAND_DESCRIPTION     # the hand model orca_core ships
+if [ -n "${ORCAHAND_DESCRIPTION:-}" ]; then                  # as setup_rig.sh
+    if [ ! -d "$ORCAHAND_DESCRIPTION/v2/models/urdf" ]; then
+        echo "rig-console: ORCAHAND_DESCRIPTION=$ORCAHAND_DESCRIPTION is no orcahand_description checkout (no v2/models/urdf): fix the path, or unset it to use the hand model orca_core ships" >&2
+        exit 1
     fi
+    export ORCAHAND_DESCRIPTION
+elif [ -d "$ROOT/orcahand_description/.git" ] || [ -f "$ROOT/orcahand_description/.git" ]; then
+    export ORCAHAND_DESCRIPTION="$ROOT/orcahand_description"
+else
+    unset ORCAHAND_DESCRIPTION         # the hand model orca_core ships
 fi
 if [ -f "$FIRMWARE/tools/bench/cal_store.py" ]; then
     export ORCA_FIRMWARE_REPO="$FIRMWARE"
