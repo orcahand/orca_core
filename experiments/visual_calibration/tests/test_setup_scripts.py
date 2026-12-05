@@ -171,6 +171,29 @@ def test_setup_needs_no_orcahand_description_checkout(tmp_path):
     assert (tmp_path / "uv.calls").read_text().split() == ["--version"]        # no uv sync, no install
 
 
+
+def test_a_relative_named_hand_model_is_taken_from_the_callers_folder_by_both(tmp_path, monkeypatch):
+    """rig-console.sh changes to orca_ui's folder before it starts the console: a relative ORCAHAND_DESCRIPTION
+    is made absolute from the caller's folder first, as setup_rig.sh does, so both take or refuse the same."""
+    exp = layout(tmp_path, skip=("orcahand_description",))
+    fake_tool(tmp_path / "bin", "uv", 'case "$1" in --version) echo "uv 0.0.0";; *) exit 1;; esac')
+    venv = tmp_path / "orca_ui" / ".venv" / "bin"
+    core = tmp_path / "orca_core" / "orca_core"
+    core.mkdir()
+    fake_tool(venv, "python", f'[ "$1" = -c ] && {{ echo "{core.resolve()}"; exit 0; }}\n'
+                              'env | grep -E "^ORCAHAND" | sort')
+    (tmp_path / "model" / "v2" / "models" / "urdf").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    here = Path(os.getcwd())
+    setup = run(exp / "setup_rig.sh", tmp_path, "--no-firmware", env={"ORCAHAND_DESCRIPTION": "model"})
+    console = run(exp / "rig-console.sh", tmp_path, env={"ORCAHAND_DESCRIPTION": "model"})
+    assert f"ok    orcahand_description at {here / 'model'} (ORCAHAND_DESCRIPTION; not a git checkout)" in setup.stdout
+    assert console.returncode == 0 and f"ORCAHAND_DESCRIPTION={here / 'model'}\n" in console.stdout
+    setup = run(exp / "setup_rig.sh", tmp_path, "--no-firmware", env={"ORCAHAND_DESCRIPTION": "nope"})
+    console = run(exp / "rig-console.sh", tmp_path, env={"ORCAHAND_DESCRIPTION": "nope"})
+    said = f"ORCAHAND_DESCRIPTION={here / 'nope'} is no orcahand_description checkout (no v2/models/urdf)"
+    assert setup.returncode == console.returncode == 1 and said in setup.stderr and said in console.stderr
+
 @pytest.mark.parametrize("branch, line", [("wip/fw4-assembler", "ok    orca_firmware at"), ("main", "ok    orca_firmware at"),
                                           ("old-store-branch", "WARN  orca_firmware at")])
 def test_the_firmware_is_the_assemblers_branch_or_main(tmp_path, branch, line):

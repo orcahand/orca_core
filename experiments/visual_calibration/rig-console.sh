@@ -17,6 +17,7 @@ ROOT=$(dirname "$CORE")
 UI=${ORCA_UI:-$ROOT/orca_ui}
 FIRMWARE=${ORCA_FIRMWARE_REPO:-$ROOT/orca_firmware}
 PY=$UI/.venv/bin/python
+case "${ORCAHAND_DESCRIPTION:-/}" in /*) ;; *) ORCAHAND_DESCRIPTION=$(pwd)/$ORCAHAND_DESCRIPTION ;; esac   # relative: from the caller's folder, as setup_rig.sh
 
 if [ ! -x "$PY" ]; then
     echo "rig-console: no environment at $UI/.venv: run $HERE/setup_rig.sh first" >&2

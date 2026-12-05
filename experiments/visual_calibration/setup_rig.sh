@@ -44,6 +44,7 @@ UI=${ORCA_UI:-$ROOT/orca_ui}
 FIRMWARE=${ORCA_FIRMWARE_REPO:-$ROOT/orca_firmware}
 DESCRIPTION_SET=${ORCAHAND_DESCRIPTION:+1}
 DESCRIPTION=${ORCAHAND_DESCRIPTION:-$ROOT/orcahand_description}
+case "$DESCRIPTION" in /*) ;; *) DESCRIPTION=$(pwd)/$DESCRIPTION ;; esac   # relative: from the caller's folder, as rig-console.sh
 PYTHON_VERSION=3.12
 UVCC=${ORCA_UVCC:-npx --yes --prefer-offline uvcc@8.0.0}
 
