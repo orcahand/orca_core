@@ -818,6 +818,48 @@ def test_too_many_runs_naming_no_rig_hold_the_hand_when_maps_failed(tmp_path, mo
     assert rig.report(runs=runs, accept_set_aside=[P8]).ready
 
 
+def _stale_copy(tmp_path, monkeypatch):
+    """The console set the hand aside at P8's check; a --runs copy of that check was taken while it ran."""
+    rig = Rig(tmp_path)
+    monkeypatch.setenv("ORCA_HOME", str(rig.home))
+    _fails(rig, P7, P7C)
+    _fails(rig, P8, P8C, remeasure=True)
+    _passes_from_the_model(rig)
+    for r in (P7, P7C, P8, P8C, M1, C1):
+        _name_rig(rig, r, RIG)
+    assert item(rig.report(), "Set aside").state == HOLD
+    copy = tmp_path / "copy" / HAND
+    shutil.copytree(rig.runs / P8C, copy / P8C)
+    f = copy / P8C / "run.yaml"
+    f.write_text(yaml.safe_dump({k: v for k, v in yaml.safe_load(f.read_text()).items() if k not in ("successful", "why")}))
+    return rig, copy
+
+
+def test_a_runs_copy_taken_before_a_check_ended_does_not_hide_its_failure(tmp_path, monkeypatch):
+    """A run found in several places is read from the first that has ended: the copy taken while P8's check
+    ran says nothing the ended one does not."""
+    rig, copy = _stale_copy(tmp_path, monkeypatch)
+    assert [r for r in ship_check.find_runs(HAND, rig.home, [copy.parent])[0] if r.name == P8C] == [rig.runs / P8C]
+    report = rig.report(runs=[copy.parent])
+    assert item(report, "Set aside").state == HOLD and not report.ready
+    assert not any(i.title == "Run copies" for i in report.items)
+
+
+def test_ended_copies_of_a_run_that_differ_hold_the_hand(tmp_path, monkeypatch):
+    """Two ended copies that differ: either may hold a failed check the other does not, so the hand is held,
+    whichever copy is read first. Equal copies say nothing."""
+    rig, copy = _stale_copy(tmp_path, monkeypatch)
+    shutil.rmtree(copy / P8C)
+    shutil.copytree(rig.runs / P8C, copy / P8C)
+    assert not any(i.title == "Run copies" for i in rig.report(runs=[copy.parent]).items)
+    rig.write_json(copy / P8C / "proposed" / "check.json", {**check(), "differs": [], "of": str(rig.runs / P8), "ok": True})
+    report = rig.report(runs=[copy.parent])                  # the copy says P8 passed; the rig's says it failed
+    c = item(report, "Run copies")
+    assert c.state == HOLD and not report.ready
+    assert c.says == f"1 run(s) differ between the places they were found in: {P8C} ({copy} and {rig.runs})"
+    assert c.todo.startswith("Run this check where the rig's runs are (on the Pi, without --runs)")
+
+
 def _measured_from(rig, run, parent):
     """`run`'s calibration archive holds `parent`'s ranges as in force (start_from.parent_info: "archive")."""
     rig.write_yaml(rig.runs / run / f"calib_q{run}" / "joint_ranges.yaml", ranges_doc(parent))

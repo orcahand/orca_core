@@ -365,22 +365,73 @@ def _compare_console(reading: Reading, units: Mapping, write_state: Optional[Map
 # ---- the hand's records -----------------------------------------------------------------------------
 
 
-def find_runs(hand_id: str, orca_home: Path, roots=()) -> tuple[list[Path], list[str]]:
-    """The hand's run folders, newest first (by name), and where they were looked for: each of
-    ``roots`` (a rig's ``runs`` folder, or one hand's), then ``<orca_home>/rigs/*/runs/<hand>``. A run
-    found twice is taken from the first place."""
+def run_copies(hand_id: str, orca_home: Path, roots=()) -> tuple[dict[str, list[Path]], list[str]]:
+    """Every copy of each of the hand's runs, {run name: its folders in the order looked}, and where they
+    were looked for: each of ``roots`` (a rig's ``runs`` folder, or one hand's), then
+    ``<orca_home>/rigs/*/runs/<hand>``."""
     places = [Path(r) for r in roots] + sorted((Path(orca_home) / "rigs").glob("*/runs"))
-    found: dict[str, Path] = {}
+    copies: dict[str, list[Path]] = {}
     looked = []
     for place in places:
         folder = place / hand_id if (place / hand_id).is_dir() else place
         looked.append(str(folder))
         if not folder.is_dir():
             continue
-        for run in folder.iterdir():
-            if (run / "run.yaml").is_file() and run.name not in found and _info(run).get("hand") == hand_id:
-                found[run.name] = run
-    return [found[k] for k in sorted(found, reverse=True)], looked
+        for run in sorted(folder.iterdir()):
+            if (run / "run.yaml").is_file() and _info(run).get("hand") == hand_id and run not in copies.get(run.name, []):
+                copies.setdefault(run.name, []).append(run)
+    return copies, looked
+
+
+def _ended(run: Path) -> bool:
+    return "successful" in _info(run)
+
+
+def _taken(copies: list[Path]) -> Path:
+    """The copy of a run that is read: the first that has ended (its run.yaml says how), else the first. A
+    run ends once, so a copy taken before its end only lacks what the ended one says."""
+    return next((c for c in copies if _ended(c)), copies[0])
+
+
+def find_runs(hand_id: str, orca_home: Path, roots=()) -> tuple[list[Path], list[str]]:
+    """The hand's run folders, newest first (by name), and where they were looked for (run_copies). A run
+    found more than once is taken from the first place that holds it ended, else the first (_taken);
+    check_run_copies holds the hand when ended copies differ."""
+    copies, looked = run_copies(hand_id, orca_home, roots)
+    return [_taken(copies[k]) for k in sorted(copies, reverse=True)], looked
+
+
+def _record(run: Path) -> dict[str, bytes]:
+    """What the shipping check reads of a run: its run.yaml, and the .json and .yaml files of its proposed/
+    and calib_*/ folders, by path in the run."""
+    files = [run / "run.yaml"] + [f for d in [run / "proposed", *sorted(run.glob("calib_*"))] if d.is_dir()
+                                  for f in sorted(d.rglob("*")) if f.suffix in (".json", ".yaml") and f.is_file()]
+    out = {}
+    for f in files:
+        try:
+            out[str(f.relative_to(run))] = f.read_bytes()
+        except OSError:
+            out[str(f.relative_to(run))] = b"(unreadable)"
+    return out
+
+
+def check_run_copies(copies: Mapping[str, list[Path]]) -> Optional[Item]:
+    """A HOLD when a run found in several places has ended in more than one of them with records that
+    differ: one copy may hold a failed check, or a verdict, the copy read does not."""
+    differ = []
+    for name in sorted(copies, reverse=True):
+        ended = [c for c in copies[name] if _ended(c)]
+        if len(ended) > 1:
+            first = _record(ended[0])
+            other = next((c for c in ended[1:] if _record(c) != first), None)
+            if other is not None:
+                differ.append(f"{name} ({ended[0].parent} and {other.parent})")
+    if not differ:
+        return None
+    return Item(HOLD, "Run copies", f"{len(differ)} run(s) differ between the places they were found in: "
+                                    f"{'; '.join(differ[:3])}{'; ...' if len(differ) > 3 else ''}",
+                "Run this check where the rig's runs are (on the Pi, without --runs), or copy the runs again. If it "
+                f"says the same, {TELL_DIEGO[0].lower()}{TELL_DIEGO[1:]}")
 
 
 def _info(run: Path) -> dict:
@@ -1074,14 +1125,15 @@ def evaluate(reading: Reading, orca_home: Optional[Path] = None, hand_dir: Optio
     folder = Path(hand_dir) if hand_dir else Path(reading.hand_dir) if reading.hand_dir else \
         (orca_home / hand_store.HANDS_DIR / hand_id if hand_id else None)
     identity_item = check_board_known(identity_item, reading, folder)
-    found, looked = find_runs(hand_id, orca_home, runs) if hand_id else ([], [])
+    copies, looked = run_copies(hand_id, orca_home, runs) if hand_id else ({}, [])
+    found = [_taken(copies[k]) for k in sorted(copies, reverse=True)]
     items = [identity_item, store_item, check_motor(store, folder), check_ranges_map(store, found)]
     measured_items, measured = check_measurement(store, found, looked, accept_warning)
     lifted = frozenset(Path(str(r)).name for r in accept_set_aside or ())
     judge = functools.cache(_judged)
     maps = _maps(found, judge)
-    extra = [i for i in (check_lineage(measured, found, maps), check_failed_in_a_row(found, maps, lifted, judge))
-             if i is not None]
+    extra = [i for i in (check_lineage(measured, found, maps), check_failed_in_a_row(found, maps, lifted, judge),
+                         check_run_copies(copies)) if i is not None]
     items += measured_items[:1] + [check_camera_check(measured, found, accept_warning, lifted)] + extra + \
         measured_items[1:]
     items += info_items(store, folder)
