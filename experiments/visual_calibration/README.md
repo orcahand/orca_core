@@ -33,7 +33,7 @@ You need:
 2. The code, at the tag the Pi runs:
 
    ```bash
-   git clone --branch rig-assembler-1.0 --depth 1 https://github.com/orcahand/orca_core.git ~/orca-rig/orca_core
+   git clone --branch rig-assembler-1.1 --depth 1 https://github.com/orcahand/orca_core.git ~/orca-rig/orca_core
    cd ~/orca-rig/orca_core
    ```
 
