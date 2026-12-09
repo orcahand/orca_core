@@ -132,7 +132,7 @@ def test_a_hybrid_run_takes_the_hybrid_block_before_n07_and_compares_both_fits(t
     assert steps["compare"]["val"] == session["N08-V"] == steps["accuracy"]["from"]
     hyb = json.loads((paths.Path(session["N06-hybrid"]) / "plan.json").read_text())
     assert len(hyb["configs"]) == 13 and not hyb["skipped"] and hyb["mount"] == "pending"
-    assert steps["N06-hybrid"]["poses"] == 13 and steps["N06-hybrid"]["minutes"] == 5
+    assert steps["N06-hybrid"]["poses"] == 13 and steps["N06-hybrid"]["minutes"] == 4
     in_force = protocols.roms_of(spec["rom_config"])
     c3 = next(c for c in hyb["configs"] if c["id"] == "hyb-stops-3")
     assert c3["q"]["index_mcp"] == pytest.approx(in_force["index_mcp"][1], abs=1e-3), "a stop is the end in force"

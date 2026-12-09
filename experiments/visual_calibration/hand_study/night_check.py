@@ -10,7 +10,7 @@ proposed/check.json); fewer than CHECK_MIN_SOLVED of them collision-free there, 
 is checked once more on new photos of the check poses; it fails the check only when it is over its
 limit again. At its end REPEATS of the poses once more, along the first take's own approach (every
 joint from the same side both times): how far apart the hand lands given the same command twice, its
-repeatability (never in the verdict). About 9 minutes. hand_study.run_hand --check makes the run folder and that config and
+repeatability (never in the verdict). About 10 minutes, about 20 when a joint is checked again. hand_study.run_hand --check makes the run folder and that config and
 runs it all.
 
     STUDY_RUN=<run> STUDY_ROM_CONFIG=<bench>/reference.yaml \\

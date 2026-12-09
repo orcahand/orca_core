@@ -293,9 +293,10 @@ def is_repeat(pose_id: str) -> bool:
 # ---- how long a block takes
 
 def pose_seconds(n_stops: int) -> float:
-    """A pose of a hand run at the plate's 30°/s and the hand's 45°/s: measured on hand-A (27 Nov)
-    17.3-17.8 s with 4 stops and 21.1-23.3 s with 5 (N07 / N08-V)."""
-    return 2.0 + 4.0 * n_stops
+    """A pose of a hand run at the plate's 30°/s and the hand's 45°/s: on the Pi rig 16.3-16.7 s with
+    5 stops (ser-5962, 9 Dec: N06-hybrid 13 in 212 s, N07-random 6 in 100 s, N08-V 26 in 424 s); the
+    laptop rig took 21.1-23.3 s (hand-A, 27 Nov)."""
+    return 1.5 + 3.0 * n_stops
 
 
 def minutes(poses: int, n_stops: int) -> int:

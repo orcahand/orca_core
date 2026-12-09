@@ -55,8 +55,8 @@ def test_the_short_design_takes_each_joint_at_its_low_end_two_thirds_and_high_en
 
 
 def test_the_time_a_block_takes_follows_its_stops():
-    assert protocols.pose_seconds(4) == pytest.approx(18.0) and protocols.pose_seconds(5) == pytest.approx(22.0)
-    assert protocols.minutes(58, 5) == 21 and protocols.minutes(0, 5) == 1
+    assert protocols.pose_seconds(4) == pytest.approx(13.5) and protocols.pose_seconds(5) == pytest.approx(16.5)
+    assert protocols.minutes(58, 5) == 16 and protocols.minutes(0, 5) == 1
 
 
 def test_a_measurement_plans_the_short_block_and_the_held_out_set_on_the_model_s_ranges():

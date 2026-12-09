@@ -692,8 +692,8 @@ def resume(run: Path, pause_id: str | None = None) -> dict:
     return now
 
 
-SOLVE_S = 115.0            # one worker's seconds per pose before the run has solved any (run 4 of hand-C:
-                           # hybrid-short, BiRefNet on the hand's crop, 5 workers on the Mac: median 115 s)
+SOLVE_S = 80.0             # one worker's seconds per pose before the run has solved any (the Pi rig, the
+                           # Mac's worker: median 84 s on ser-5962 9 Dec, 76 s on ser-2794 8 Dec; was 115)
 SOLVE_LAST = 10            # the solved poses whose median solve time paces the rest
 _SOLVE_S: dict[tuple[str, int], float | None] = {}     # (est.json, its mtime): its seconds, read once
 
