@@ -15,6 +15,9 @@ Where the board is read:
   console runs (refused elsewhere): the hand's files and runs are there. While the console holds the
   port, this is the way; it is refused while the console runs an operation, the chain or a hand run.
 
+The console also runs it itself at the end of its measuring chain, in its own process
+(``read_connected`` then ``evaluate``), and shows the result on the end page: the same rules.
+
 It never writes a board, never connects or disconnects the console's hand, and never scans ports.
 With ``--expect-bid`` it refuses any other board (exit 2); the board id must also be one the hand's
 hand.yaml has seen. It reads files plainly, never through readers that repair or move them.
@@ -147,9 +150,16 @@ class Report:
                 lines.append(f"     To do: {i.todo}")
         return "\n".join(lines)
 
+    @property
+    def verdict(self) -> str:
+        """"ready"; "hold" when nothing is missing but Diego must look first (HOLD lines only); else "not_ready"."""
+        if self.ready:
+            return "ready"
+        return "hold" if all(i.state in (OK, INFO, HOLD) for i in self.items) else "not_ready"
+
     def as_dict(self) -> dict:
         r = self.reading
-        return {"ready": self.ready, "hand": self.hand_id, "board_id": r.board_id,
+        return {"ready": self.ready, "verdict": self.verdict, "hand": self.hand_id, "board_id": r.board_id,
                 "board_id_from": r.board_id_from, "source": r.source,
                 "where": r.where, "items": [asdict(i) for i in self.items]}
 
@@ -300,10 +310,26 @@ def read_console(url: str, expect_bid: Optional[str] = None,
         hand = (get("/api/hand/info") or {}).get("hand") or {}
     except OSError as exc:
         raise Refused(f"the console did not say which hand is connected ({exc})") from exc
-    hand_id = hand.get("id")
+    if not hand.get("id"):
+        raise Refused("the console did not say which hand is connected")
+    return read_connected(hand.get("id"), hand.get("folder"), side=status.get("board_side"),
+                          hw=status.get("board_hardware_version"), units=hand.get("units") or {},
+                          write_state=_optional(get, "/api/visual-calibration/board-write"),
+                          expect_bid=expect_bid, where=f"the console at {url}")
+
+
+def read_connected(hand_id: Optional[str], folder, side: Optional[str] = None, hw=None, firmware: Optional[int] = None,
+                   units: Optional[Mapping] = None, write_state: Optional[Mapping] = None,
+                   expect_bid: Optional[str] = None, where: str = "the console") -> Reading:
+    """The console's connected hand as the console itself knows it, without asking it over HTTP: the
+    console's end of the measuring chain calls this in its own process (read_console refuses while the
+    chain runs). ``folder``: the hand's folder; ``side``, ``hw``: the board's as the console read them;
+    ``firmware``: the board's firmware as the console read it (None: not known); ``units``: the hand's
+    units as ``/api/hand/info`` gives them; ``write_state``: ``/api/visual-calibration/board-write``'s."""
+    _valid_expect(expect_bid)
     if not hand_id:
         raise Refused("the console did not say which hand is connected")
-    folder = Path(hand["folder"]) if hand.get("folder") else None
+    folder = Path(folder) if folder else None
     if folder is None or not folder.is_dir():
         raise Refused(f"the console's folder for hand {hand_id} ({folder or 'none'}) is not on this computer: run "
                       "the check on the computer the console runs on (on the Pi: ~/rig/bin/ship-check)")
@@ -314,10 +340,10 @@ def read_console(url: str, expect_bid: Optional[str] = None,
     if expect_bid is not None and len(seen) > 1:
         raise Refused(f"hand {hand_id} was seen with boards {', '.join(seen)}; the console does not say which "
                       "one is connected: nothing was checked")
-    reading = Reading("console", f"the console at {url} (its copy of the store, {folder / 'board.bin'})",
+    reading = Reading("console", f"{where} (its copy of the store, {folder / 'board.bin'})",
                       board_id=board_id, board_id_from="the hand's hand.yaml", hand_id=hand_id, hand_dir=str(folder),
-                      answer={"side": status.get("board_side"), "hw": status.get("board_hardware_version")})
-    units = hand.get("units") or {}
+                      firmware=firmware, answer={"side": side, "hw": hw})
+    units = units or {}
     sources = {(u or {}).get("board_source") for u in units.values() if u} - {None}
     try:
         reading.blob = (folder / hand_store.BOARD_STORE_FILE).read_bytes()
@@ -327,7 +353,7 @@ def read_console(url: str, expect_bid: Optional[str] = None,
         reading.problems.append(
             f"the console did not read this hand's board this session (where its store is known from: "
             f"{', '.join(sorted(sources)) or 'nowhere'})")
-    _compare_console(reading, units, _optional(get, "/api/visual-calibration/board-write"))
+    _compare_console(reading, units, write_state)
     return reading
 
 

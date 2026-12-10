@@ -1189,6 +1189,35 @@ def test_console_dates_or_identity_other_than_the_store_copys_are_not_ready(rig)
     assert "the console's board motor calibration was measured 2026-11-30T00:00:00Z" in says
 
 
+def test_the_console_itself_reads_its_hand_as_its_get_endpoints_say_and_the_same_rules_decide(rig):
+    """The console's end of the chain (read_connected, in its own process) sees what read_console sees."""
+    get, _ = console(rig)
+    hand = get("/api/hand/info")["hand"]
+    reading = ship_check.read_connected(HAND, rig.hand, side="left", hw=211, firmware=4, units=hand["units"],
+                                        write_state=get("/api/visual-calibration/board-write"), where="the console")
+    report = ship_check.evaluate(reading, rig.home)
+    assert report.ready and report.verdict == "ready", report.text()
+    assert report.as_dict()["verdict"] == "ready" and "firmware 4" in item(report, "Identity").says
+    over = ship_check.evaluate(ship_check.read_connected(HAND, rig.hand, firmware=3, units=hand["units"]), rig.home)
+    assert over.verdict == "not_ready" and "firmware 3 keeps no calibration" in item(over, "Identity").says
+    for u in hand["units"].values():
+        u["board_source"] = "copy"
+    stale = ship_check.evaluate(ship_check.read_connected(HAND, rig.hand, units=hand["units"]), rig.home)
+    assert item(stale, "Store").state == FAIL and "did not read this hand's board this session" in item(stale, "Store").says
+    with pytest.raises(Refused, match="which hand is connected"):
+        ship_check.read_connected(None, rig.hand)
+    with pytest.raises(Refused, match="is not on this computer"):
+        ship_check.read_connected(HAND, rig.root / "elsewhere")
+
+
+def test_a_hand_held_only_for_diego_is_a_hold_not_a_missing_piece(tmp_path):
+    r = Rig(tmp_path)
+    r.measurement(accuracy="warn")
+    r.check()
+    report = r.report()
+    assert not report.ready and report.verdict == "hold", report.text()
+
+
 def test_the_console_get_sends_no_body_and_no_proxy_is_used(monkeypatch):
     import urllib.request
     sent = []
