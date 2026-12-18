@@ -22,8 +22,19 @@ DEFAULT_TOWER = "v1"            # the `calibration_object:` block as written
 ANGLE_TOLERANCE_DEG = 1e-6
 
 
+LOCAL_FILE = "local.yaml"        # this rig's own values over config.yaml (serials, focus, exposure); not committed
+
+
 class RigConfigError(ValueError):
     pass
+
+
+def deep_merge(base: dict, over: dict) -> dict:
+    """`over` laid on `base`: mappings merge key by key, anything else replaces."""
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
 
 
 def rigs_dir() -> str:
@@ -160,7 +171,10 @@ class RigConfig:
         raw = read_yaml(os.path.join(path, "config.yaml"))
         if not raw:
             raise RigConfigError(f"{path}/config.yaml is missing or empty")
+        raw = deep_merge(raw, read_yaml(os.path.join(path, LOCAL_FILE)) or {})
         if raw.get("cameras") and "camera" not in raw:
+            if DEFAULT_CAMERA not in raw["cameras"]:
+                raise RigConfigError(f"{path}/config.yaml: cameras: camera {DEFAULT_CAMERA!r} is missing (it holds the gauge)")
             raw["camera"] = raw["cameras"][DEFAULT_CAMERA]       # what single-camera readers use
         tower = raw.get("tower", DEFAULT_TOWER)
         if tower != DEFAULT_TOWER:
@@ -207,6 +221,18 @@ class RigConfig:
                 k = (v - o["min"]) / o["step"]
                 if not o["min"] <= v <= o["max"] or abs(k - round(k)) > 1e-6:
                     raise RigConfigError(f"{where}.mount.{key} {v:g} is not a hole: {o['min']:g}..{o['max']:g} in steps of {o['step']:g}")
+
+    @property
+    def local_path(self) -> str:
+        return os.path.join(self.path, LOCAL_FILE)
+
+    def load_local(self) -> dict:
+        return read_yaml(self.local_path) or {}
+
+    def save_local(self, updates: dict) -> None:
+        """Merge `updates` into this rig's local.yaml (what the setup found: camera serials,
+        focus, exposure, mounts); config.yaml stays as committed. Reload to see them."""
+        write_yaml_atomic(self.local_path, deep_merge(self.load_local(), updates))
 
     @property
     def calibration_path(self) -> str:

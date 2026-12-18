@@ -12,7 +12,7 @@ from visual_calibration.rig_config import RigConfig, RigConfigError, get_rig_pat
 @pytest.fixture
 def rig_copy(tmp_path):
     path = tmp_path / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path)
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     (path / "calibration.yaml").write_text("calibrated_at: null\nhistory: []\n")
     return path
 
@@ -79,10 +79,12 @@ def test_save_calibration_keeps_history(rig_copy):
 
 def test_camera_pose_follows_the_mount_holes(rig_copy):
     rig = RigConfig.load()
-    assert rig.camera_nominal["position"] == [246.5, 0.0, 269.25]      # the 270 hole
-    assert abs(rig.camera_nominal["look_at"][2] - (269.25 - 246.5 * np.tan(np.radians(rig.raw["camera"]["mount"]["tilt"])))) < 0.01
-    _edit(rig_copy, lambda c: c["camera"]["mount"].update(distance=230.0))
-    assert RigConfig.load(path=str(rig_copy)).camera_nominal["position"] == [236.5, 0.0, 269.25]
-    _edit(rig_copy, lambda c: c["camera"]["mount"].update(distance=235.0))
+    m = rig.raw["camera"]["mount"]
+    x, z = m["distance"] + m["lens_offset"][0], m["height"] + m["lens_offset"][1]
+    assert rig.camera_nominal["position"] == [x, 0.0, z]                 # the lens at the holes used
+    assert abs(rig.camera_nominal["look_at"][2] - (z - x * np.tan(np.radians(m["tilt"])))) < 0.01
+    _edit(rig_copy, lambda c: c["cameras"]["a"]["mount"].update(distance=230.0))
+    assert RigConfig.load(path=str(rig_copy)).camera_nominal["position"] == [230.0 + m["lens_offset"][0], 0.0, z]
+    _edit(rig_copy, lambda c: c["cameras"]["a"]["mount"].update(distance=235.0))
     with pytest.raises(RigConfigError, match="not a hole"):
         RigConfig.load(path=str(rig_copy))

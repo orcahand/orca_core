@@ -30,7 +30,8 @@ import numpy as np
 from orca_core.utils.utils import read_yaml, write_yaml_atomic
 
 from visual_calibration.rig_config import DEFAULT_CAMERA
-from visual_calibration.uvc import CameraSettingsError, Uvcc, compare, differences, ensure, frame_stats, wanted
+from visual_calibration.uvc import (CameraSettingsError, Uvcc, camera_index, compare, differences, ensure, frame_stats,
+                                    tune_focus, wanted)
 
 REFERENCE_FILE = "camera_reference.yaml"
 REFERENCE_STOP = 90.0
@@ -113,7 +114,7 @@ def save_reference(rig, check: dict, cam: str = DEFAULT_CAMERA) -> Path:
 
 def _photo(t, grab, detector, angle: float, settle_s: float) -> tuple[np.ndarray, float, float | None]:
     """Move, then frames until two in a row agree (the plate has stopped)."""
-    s = t.move(angle, settle_s=settle_s, hold=True)
+    s = t.move(angle, settle_s=settle_s, hold=False)
     prev = grab()
     for _ in range(STILL_TRIES):
         img = grab()
@@ -133,7 +134,8 @@ def run(rig, t, grab: Callable | dict[str, Callable], detector, out: Path, stops
     """The camera check, the zero check, the stops and the first again, park at the reference stop.
     grab / uvcc: camera "a"'s, or one per camera {name: ...} (every camera at every stop).
     hand: the hand is on the plate, not the object: the controls are checked, the tile frame is not.
-    The torque holds between the stops and is off at the end, however it ends."""
+    Photos are taken with the torque off (holding, the drive hunts: 1-3 px of motion at 4K);
+    the torque is off at the end, however it ends."""
     try:
         return _run(rig, t, grab, detector, out, stops, uvcc, settle_s, write, zero_check, reference_stop,
                     save_ref, imwrite, hand)
@@ -160,7 +162,7 @@ def _run(rig, t, grab, detector, out, stops, uvcc, settle_s, write, zero_check, 
         cams_log.setdefault(c, {})["uvc"] = ensure(u, rig.cameras[c]["uvc"], write)       # nothing has moved
     if not hand:
         if abs(at - reference_stop) > 0.5:
-            t.move(reference_stop, settle_s=settle_s, hold=True)
+            t.move(reference_stop, settle_s=settle_s, hold=False)
         for c, g in grabs.items():
             cams_log[c] = {**check_camera(rig, None, g, detector, t.angle(), cam=c), **cams_log[c]}
     if cams_log.get(DEFAULT_CAMERA):
@@ -212,7 +214,7 @@ def quick(rig, t, grabs: dict[str, Callable], detector, reference_stop: float = 
     (checks.quick_check: the tiles where it puts them). Moves only to the park stop."""
     from visual_calibration.checks import quick_check
     if abs(t.angle() - reference_stop) > 0.5:
-        t.move(reference_stop, settle_s=settle_s, hold=True)
+        t.move(reference_stop, settle_s=settle_s, hold=False)
     at, frames, problems = t.angle(), {}, {}
     for c, g in grabs.items():
         frames[c] = []
@@ -226,12 +228,12 @@ def quick(rig, t, grabs: dict[str, Callable], detector, reference_stop: float = 
 
 
 def list_cameras(run=None) -> dict:
-    """The USB cameras (serial, location, address: for config.yaml cameras.<c>.uvc.device) and
-    AVFoundation's video devices (unique id = location + vendor + product; their order is
-    usually OpenCV's index). Opens nothing."""
+    """The USB cameras (serial, location, address: for config.yaml cameras.<c>.uvc.device), with
+    the OpenCV index each gets (AVFoundation unique ids sorted), and AVFoundation's video devices.
+    Opens nothing."""
     import subprocess
 
-    from visual_calibration.uvc import usb_devices
+    from visual_calibration.uvc import unique_id, usb_devices
     run = run or subprocess.run
     usb = [d for d in usb_devices(run) if d.get("vendor") == 1133]
     p = run(["system_profiler", "SPCameraDataType", "-json"], capture_output=True, text=True, timeout=30)
@@ -240,9 +242,10 @@ def list_cameras(run=None) -> dict:
               for c in json.loads(p.stdout or "{}").get("SPCameraDataType", [])]
     except ValueError:
         av = []
+    opencv = sorted(str(c["unique_id"]).lower() for c in av)
     for d in usb:
-        uid = f"0x{d.get('location', 0):x}{d.get('vendor', 0):04x}{d.get('product', 0):04x}"
-        d["avfoundation_index"] = next((i for i, c in enumerate(av) if str(c["unique_id"]).lower() == uid), None)
+        uid = unique_id(d).lower() if "vendor" in d and "product" in d else ""
+        d["opencv_index"] = opencv.index(uid) if uid in opencv else None
     return {"usb": usb, "avfoundation": av}
 
 
@@ -263,11 +266,16 @@ def main() -> None:
     ap.add_argument("--no-zero-check", action="store_true")
     ap.add_argument("--save-reference", action="store_true", help="this sweep's check frame becomes the reference")
     ap.add_argument("--hand", action="store_true", help="the hand is on the plate: no tile frame check")
+    ap.add_argument("--tune-focus", action="store_true",
+                    help="lock the controls, park the plate, find each camera's best focus (prints it for config.yaml)")
+    ap.add_argument("--focus-range", type=int, nargs=3, default=(0, 120, 5), metavar=("LO", "HI", "STEP"))
+    ap.add_argument("--camera", action="append", help="only this camera (repeatable; default: every enabled one)")
+    ap.add_argument("--size", type=int, nargs=2, metavar=("W", "H"), help="capture size (default: the config's resolution)")
     args = ap.parse_args()
     if args.list_cameras:
         print(json.dumps(list_cameras(), indent=1))
         return
-    if not args.quick and args.out is None:
+    if not (args.quick or args.tune_focus) and args.out is None:
         ap.error("OUT is needed for a sweep")
     rig = RigConfig.load()
     tt = rig.raw["turntable"]
@@ -275,11 +283,28 @@ def main() -> None:
     step = args.step or float(st.get("step", 15.0))
     stops = [float(st.get("start", 0.0)) + step * k for k in range(int((float(tt["travel"]) - 5.0) // step) + 1)]
     detector = TileDetector(CalibrationObject.from_config(rig.raw["calibration_object"]))
-    cfg = {c: rig.cameras[c] for c in rig.active_cameras}
+    cfg = {c: rig.cameras[c] for c in rig.active_cameras if not args.camera or c in args.camera}
     uvcc = {c: Uvcc.from_config(v["uvc"]) for c, v in cfg.items()}
-    cams = {c: Webcam(int(v.get("index", 0)), tuple(v["resolution"])) for c, v in cfg.items()}
+    cams = {c: Webcam(camera_index(v), tuple(args.size or v["resolution"])) for c, v in cfg.items()}
     t = Turntable.open(tt, calibration_path=rig.turntable_calibration_path)
     try:
+        if args.tune_focus:
+            for c, u in uvcc.items():
+                ensure(u, cfg[c]["uvc"], True)
+            t.move(REFERENCE_STOP)
+            lo, hi, step = args.focus_range
+            out = {}
+            for c, u in uvcc.items():
+                r = tune_focus(u, cams[c].grab, detector, range(lo, hi + 1, step),
+                               letters=rig.raw["calibration_object"].get("letters"))
+                print(f"camera {c}: absolute_focus {r['focus']} (worst tile {r['worst']:.0%} of its best, "
+                      f"mean {r['mean']:.0%}; tiles {', '.join(r['tiles'])}): set cameras.{c}.uvc.absolute_focus",
+                      flush=True)
+                out[c] = r
+            if args.out:
+                args.out.mkdir(parents=True, exist_ok=True)
+                (args.out / "focus.json").write_text(json.dumps(_plain(out), indent=1))
+            return
         if args.quick:
             for c, u in uvcc.items():
                 ensure(u, cfg[c]["uvc"], not args.verify_only)

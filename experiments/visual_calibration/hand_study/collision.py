@@ -59,13 +59,13 @@ class Geometry:
     def __init__(self, spacing: float = 2.0, per_link: int = 300):
         from visual_calibration import live_fit as lf
         from visual_calibration.hand_model import HandModel
-        self.model = HandModel.load("right")
+        self.model = HandModel.load()
         rng = np.random.default_rng(0)
         self.cloud = {}
         for l, v in self.model.visuals.items():
             if l in ("forearm", "tower"):
                 continue
-            c = lf.surface(v.path, v.origin, v.scale, spacing)
+            c = lf.surface_of(v, spacing)
             self.cloud[l] = c[rng.permutation(len(c))[:per_link * (3 if l == "carpals" else 1)]]
         self.parent = {j.child: j.parent for j in self.model.joints.values()}
         self.joint_of = {j.child: n for n, j in self.model.joints.items()}

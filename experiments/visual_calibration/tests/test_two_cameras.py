@@ -20,8 +20,11 @@ from visual_calibration.rig_config import RigConfig, get_rig_path
 SIZE = (3840, 2160)
 LENSES = {"a": Lens(2284.0, 2283.9, 1910.0, 1033.0, SIZE, (0.03, -0.05, 0.0002, 0.0004, 0.01)),
           "b": Lens(2290.0, 2291.0, 1925.0, 1041.0, SIZE, (0.04, -0.07, -0.0003, 0.0002, 0.02))}
-EYES = {"a": ([268.0, 0.0, 249.0], [0.0, 0.0, 249.0], (0.0, 1.0, 0.0)),        # level, on its side
-        "b": ([0.0, 220.0, 470.0], [0.0, 0.0, 250.0], (1.0, 0.0, 0.0))}        # side rail, 45° down, portrait
+UP = {"a": (0.0, 1.0, 0.0), "b": (1.0, 0.0, 0.0)}                        # a level on its side; b 45° down, portrait
+def eyes() -> dict:
+    """Each camera where its committed mount puts it (read at test time: no machine local.yaml)."""
+    rig = RigConfig.load()
+    return {c: (rig.nominal_of(c)["position"], rig.nominal_of(c)["look_at"], UP[c]) for c in UP}
 TILT, OFFSET = np.array([0.3, -0.2]), np.array([0.4, -0.3])
 
 
@@ -31,7 +34,7 @@ def tower_v2() -> CalibrationObject:
 
 
 def cameras() -> dict[str, Transform]:
-    return {c: look_at(e, t, up=u) for c, (e, t, u) in EYES.items()}
+    return {c: look_at(e, t, up=u) for c, (e, t, u) in eyes().items()}
 
 
 def synthetic(rng, noise_px=0.2, stops=tuple(22.5 * k for k in range(15)), cams=("a", "b")):
@@ -67,7 +70,7 @@ OFF = {"a": [3.0, 0.0, 4.0], "b": [2.0, -3.0, 4.0]}           # a's on its azimu
 
 
 def priors():
-    return {c: {"position": (np.array(e) + OFF[c]).tolist(), "look_at": t, "sigma_mm": 10.0} for c, (e, t, _) in EYES.items()}
+    return {c: {"position": (np.array(e) + OFF[c]).tolist(), "look_at": t, "sigma_mm": 10.0} for c, (e, t, _) in eyes().items()}
 
 
 def deg(Ra, Rb) -> float:
@@ -125,7 +128,7 @@ def test_one_camera_alone_is_the_old_solve():
 def make_rig(tmp_path, seed: int = 24):
     """The rig with tower v2, cam A at the 260 hole, cam B enabled and both cameras solved on synthetic photos."""
     path = tmp_path / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml"))
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     cfg = yaml.safe_load((path / "config.yaml").read_text())
     cfg["tower"] = "v2"
     cfg["cameras"]["a"]["mount"]["distance"] = 260.0
@@ -229,8 +232,10 @@ def test_overlay_and_quick_check_per_camera(two_camera_rig):
 
 def test_old_single_camera_config_loads_as_camera_a(tmp_path):
     path = tmp_path / "v1" / "camera-rig"
-    shutil.copytree(get_rig_path(), path)
+    shutil.copytree(get_rig_path(), path, ignore=shutil.ignore_patterns("camera_reference*.yaml", "local.yaml", "calibration.yaml"))
     cfg = yaml.safe_load((path / "config.yaml").read_text())
+    cfg["tower"] = "v1"                                            # an old config has no towers: the v1 seats
+    (path / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     new = RigConfig.load(path=str(path))
     cfg["camera"] = cfg.pop("cameras")["a"]
     cfg.pop("tower"), cfg.pop("towers")

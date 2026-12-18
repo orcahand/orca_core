@@ -18,7 +18,7 @@ import shutil
 import numpy as np
 
 from hand_study import hw
-from hand_study.hw import Camera, Hand, MotorFault, Stream, Turntable, beat, call, recover
+from hand_study.hw import Hand, MotorFault, Stream, Turntable, beat, call, cameras, recover, view_file
 from hand_study.mapping import LinearMap
 
 STUDY = Path.home() / ".orca_ui/visual_calibration/hand_study"
@@ -35,7 +35,7 @@ def write_json(path: Path, data) -> None:
 
 
 def lock_camera(log=print) -> None:
-    """The camera's controls (exposure, white balance, focus) back to the rig config's locked values."""
+    """The cameras' controls (exposure, white balance, focus) back to the rig config's locked values."""
     try:
         r = call("/visual-calibration/camera/uvc", {})
         log(f"camera controls locked: {r.get('set') or 'unchanged'}")
@@ -55,9 +55,10 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
     write_json(session / "progress.json", progress)
     stream = Stream()
     hand, plate = Hand(stream), Turntable()
-    cam = Camera()
+    cams = cameras()
     lock_camera(log)
-    cam.grab()
+    for cam in cams.values():
+        cam.grab()
     try:
         call("/visual-calibration/camera/uvc")
     except Exception as e:
@@ -94,12 +95,13 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
                 st = plate.move(a, log)
                 time.sleep(PLATE_SETTLE_S)
                 st = plate.state()
-                img = cam.grab()
-                name = f"v{int(round(a)):03d}.jpg"
-                cv2.imwrite(str(out / name), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
-                views.append({"stop": a, "angle": st["angle"], "file": name, "t": time.time()})
-                if plan.get("current_each_view"):
-                    views[-1]["current_ma"] = [x["current_ma"] for x in hand.motors()["motors"]]
+                current = [x["current_ma"] for x in hand.motors()["motors"]] if plan.get("current_each_view") else None
+                for cn, cam in cams.items():
+                    name = view_file(a, cn)
+                    cv2.imwrite(str(out / name), cam.grab(), [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    views.append({"stop": a, "angle": st["angle"], "file": name, "t": time.time(),
+                                  **({"camera": cn} if cn != "a" else {}),
+                                  **({"current_ma": current} if current is not None else {})})
             forward = not forward
             after = hand.sample()
             hand.guard()
@@ -170,7 +172,8 @@ def run(session: Path, limit: int | None = None, log=print) -> None:
             hand.torque(False)
         finally:
             plate.off()
-            cam.close()
+            for cam in cams.values():
+                cam.close()
             stream.close()
             progress["ended"] = time.time()
             write_json(session / "progress.json", progress)

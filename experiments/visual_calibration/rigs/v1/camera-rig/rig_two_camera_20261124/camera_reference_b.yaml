@@ -1,0 +1,49 @@
+stop: 90.0
+date: '2026-11-24T22:50:41'
+uvc:
+  auto_focus: 0
+  auto_exposure_mode: 1
+  auto_exposure_priority: 0
+  auto_white_balance_temperature: 0
+  absolute_focus: 22
+  absolute_exposure_time: 300
+  gain: 0
+  white_balance_temperature: 5000
+  power_line_frequency: 1
+  backlight_compensation: 1
+  brightness: 128
+  contrast: 122
+  saturation: 128
+  sharpness: 64
+  absolute_zoom: 100
+  absolute_pan_tilt:
+  - 0
+  - 0
+tiles:
+  I:
+    sharpness: 1747.1233399930125
+    scale: 52.68695907156149
+    corners: 11
+    clipped: 0.0014865425022512542
+  D:
+    sharpness: 523.0889736612162
+    scale: 97.82119812439501
+    corners: 16
+    clipped: 0.0005536591457830322
+  J:
+    sharpness: 581.5358658229894
+    scale: 50.55486509334076
+    corners: 11
+    clipped: 0.0
+  E:
+    sharpness: 433.0933224249335
+    scale: 87.42953499722843
+    corners: 16
+    clipped: 0.00022927652833649458
+  F:
+    sharpness: 137.71489661996077
+    scale: 90.4673821049865
+    corners: 16
+    clipped: 1.945373900863746e-05
+brightness: 62.03307452973651
+clipped: 0.00036916428976676587

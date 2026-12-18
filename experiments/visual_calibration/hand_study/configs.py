@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from visual_calibration.hand_model import HandModel
-from visual_calibration.live_fit import surface
+from visual_calibration.live_fit import surface_of
 
 JOINTS = ["wrist", "thumb_cmc", "thumb_abd", "thumb_mcp", "thumb_dip", "index_abd", "index_mcp", "index_pip",
           "middle_abd", "middle_mcp", "middle_pip", "ring_abd", "ring_mcp", "ring_pip", "pinky_abd",
@@ -37,8 +37,8 @@ def finger_of(link: str) -> str:
 
 class Collider:
     def __init__(self, spacing: float = 2.5):
-        self.model = HandModel.load("right")
-        self.cloud = {l: surface(v.path, v.origin, v.scale, spacing) for l, v in self.model.visuals.items()}
+        self.model = HandModel.load()
+        self.cloud = {l: surface_of(v, spacing) for l, v in self.model.visuals.items()}
         links = list(self.cloud)
         tips = [l for l in links if l.endswith("_dp") or l == "thumb_pp"]
         self.pairs = [(a, b) for i, a in enumerate(links) for b in links[i + 1:]

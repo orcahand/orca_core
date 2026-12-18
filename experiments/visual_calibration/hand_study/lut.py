@@ -174,7 +174,7 @@ def heldout_mask(R: list[dict]) -> np.ndarray:
 
 def fingertip_errors(Q_true: np.ndarray, Q_pred: np.ndarray) -> dict[str, float]:
     from visual_calibration.hand_model import HandModel
-    model = HandModel.load("right")
+    model = HandModel.load()
     out = {f: [] for f in ("thumb", "index", "middle", "ring", "pinky")}
     tips = {f: model.fingertip(f) for f in out}
     for a, b in zip(Q_true, Q_pred):

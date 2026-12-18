@@ -603,14 +603,20 @@ class Turntable:
 
 
 class Camera:
-    def __init__(self, size=(3840, 2160)):
+    """One rig camera (config.yaml cameras.<name>), opened by its USB serial, never by device order."""
+
+    def __init__(self, name: str = "a", size=None):
+        self.name = name
         self.fake = os.environ.get("STUDY_FAKE_CAMERA")          # a dry run: this photo, no camera
         if self.fake:
             import cv2
             self.img = cv2.imread(self.fake)
             return
+        from visual_calibration.rig_config import RigConfig
         from visual_calibration.sweep import Webcam
-        self.cam = Webcam(0, size)
+        from visual_calibration.uvc import camera_index
+        cfg = RigConfig.load().cameras[name]
+        self.cam = Webcam(camera_index(cfg), tuple(size or cfg.get("resolution", (3840, 2160))))
 
     def grab(self) -> np.ndarray:
         return self.img.copy() if self.fake else self.cam.grab()
@@ -618,3 +624,16 @@ class Camera:
     def close(self):
         """Kept open: one capture for the runner's whole life (a reopen per block is what the
         decoder must not see); released at exit (capture.SharedCamera)."""
+
+
+def cameras() -> dict[str, Camera]:
+    """Every enabled rig camera; a fake run (STUDY_FAKE_CAMERA) has camera "a" only."""
+    if os.environ.get("STUDY_FAKE_CAMERA"):
+        return {"a": Camera("a")}
+    from visual_calibration.rig_config import RigConfig
+    return {c: Camera(c) for c in RigConfig.load().active_cameras}
+
+
+def view_file(stop: float, cam: str) -> str:
+    """v<stop>.jpg for camera "a" (as before two cameras), v<stop>_<cam>.jpg for the others."""
+    return f"v{int(round(stop)):03d}" + ("" if cam == "a" else f"_{cam}") + ".jpg"

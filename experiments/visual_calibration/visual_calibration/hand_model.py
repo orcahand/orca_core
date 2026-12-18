@@ -27,6 +27,14 @@ def description_root() -> Path | None:
     return root if (root / "v2" / "models" / "urdf").is_dir() else None
 
 
+def rig_side(rig=None) -> str:
+    """Which hand the rig carries: config.yaml reference.hand_side (this rig's local.yaml may set it)."""
+    if rig is None:
+        from visual_calibration.rig_config import RigConfig
+        rig = RigConfig.load()
+    return str((rig.raw.get("reference") or {}).get("hand_side") or "right")
+
+
 def read_stl(path: Path) -> np.ndarray:
     """Unique vertices of a binary STL, (n, 3), in the file's units."""
     data = path.read_bytes()
@@ -58,9 +66,16 @@ class Joint:
 
 @dataclass(frozen=True)
 class Visual:
+    """A link's meshes: `parts` (path, origin, scale) all of them (a distal link carries the joint
+    part and the fingertip with its skin); path/origin/scale are the first."""
     path: Path
     origin: Transform
     scale: np.ndarray
+    parts: tuple = ()
+
+    def __post_init__(self):
+        if not self.parts:
+            object.__setattr__(self, "parts", ((self.path, self.origin, self.scale),))
 
 
 class HandModel:
@@ -77,12 +92,15 @@ class HandModel:
 
         self.visuals: dict[str, Visual] = {}
         for link in root.findall("link"):
-            mesh = link.find("visual/geometry/mesh")
-            if mesh is not None:
-                rel = mesh.get("filename").split("orcahand_description/", 1)[1]
-                self.visuals[short(link.get("name"))] = Visual(
-                    package / rel, _origin(link.find("visual")),
-                    np.array([float(s) for s in mesh.get("scale", "1 1 1").split()]))
+            parts = []
+            for vis in link.findall("visual"):
+                mesh = vis.find("geometry/mesh")
+                if mesh is not None:
+                    rel = mesh.get("filename").split("orcahand_description/", 1)[1]
+                    parts.append((package / rel, _origin(vis),
+                                  np.array([float(s) for s in mesh.get("scale", "1 1 1").split()])))
+            if parts:
+                self.visuals[short(link.get("name"))] = Visual(*parts[0], parts=tuple(parts))
 
         self.joints: dict[str, Joint] = {}
         for j in root.findall("joint"):
@@ -98,7 +116,9 @@ class HandModel:
         self._order = self._topological()
 
     @classmethod
-    def load(cls, side: str = "right", root: Path | None = None) -> HandModel:
+    def load(cls, side: str | None = None, root: Path | None = None) -> HandModel:
+        """side: "left" / "right"; None: the hand on the rig (rig_side)."""
+        side = side or rig_side()
         root = root or description_root()
         if root is None:
             raise FileNotFoundError(f"orcahand_description not found; set {DESCRIPTION_ENV}")
@@ -134,7 +154,7 @@ class HandModel:
         """The link's visual mesh vertices in the link frame, metres."""
         if link not in self._meshes:
             v = self.visuals[link]
-            self._meshes[link] = v.origin.apply_to_points(read_stl(v.path) * v.scale)
+            self._meshes[link] = np.vstack([o.apply_to_points(read_stl(p) * s) for p, o, s in v.parts])
         return self._meshes[link]
 
     @cached_property

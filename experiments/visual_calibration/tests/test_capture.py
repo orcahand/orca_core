@@ -46,6 +46,7 @@ class FakeCap:
 def fake(monkeypatch):
     FakeCap.opened, FakeCap.released = [], []
     monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    monkeypatch.setattr(capture, "WARMUP_S", 0.02)
     yield
     for cam in list(capture.SharedCamera._cams.values()):
         cam.close()
@@ -63,6 +64,14 @@ def test_one_capture_newest_frame_and_release():
     assert FakeCap.released == FakeCap.opened and not cam._thread.is_alive()
     with pytest.raises(RuntimeError):
         cam.still(timeout=0.1)
+
+
+def test_no_still_from_the_first_frames_after_opening(monkeypatch):
+    """A camera's first frames after opening are soft and dark: a still waits them out."""
+    monkeypatch.setattr(capture, "WARMUP_S", 0.3)
+    t0 = time.monotonic()
+    capture.SharedCamera.get(2, (32, 24)).still()
+    assert time.monotonic() - t0 >= 0.3
 
 
 def test_reopens_after_read_failures(monkeypatch):

@@ -24,9 +24,10 @@ def synthetic(rng, noise_px=0.2, stops=tuple(15.0 * k for k in range(22)), yaw=0
     """Photos of the object turned `yaw` on the plate (0: the CAD seats, side 0 to the camera at 180°);
     direction -1: the plate turns the other way than the stop angles say; tilt/offset: the tower
     on the axis; lift: the tower sitting that much higher than the CAD."""
-    obj = CalibrationObject.from_config(RigConfig.load().raw["calibration_object"])
-    eye = np.array([240.02, 0.0, 259.41])                          # the CAD mount: 260 mm, 3.12° down
-    cam = look_at(eye, [0.0, 0.0, 246.33], up=(0.0, 1.0, 0.0))     # on its side: the tile column centred
+    rig = RigConfig.load()
+    obj = CalibrationObject.from_config(rig.raw["calibration_object"])
+    eye = np.array(rig.camera_nominal["position"])                 # cam A where its mount puts it
+    cam = look_at(eye, rig.camera_nominal["look_at"], up=(0.0, 1.0, 0.0))     # on its side
     true_tiles = {n: t.pose if n == obj.reference else
                   t.pose @ Transform.from_rotation_translation(_rot(rng.normal(0, 0.3, 3)), rng.normal(0, 0.3, 3))
                   for n, t in obj.tiles.items()}

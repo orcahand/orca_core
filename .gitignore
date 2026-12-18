@@ -162,3 +162,7 @@ last_tension.yaml
 tension_progress.yaml
 joint_usage.json
 local_config.yaml
+
+# A camera rig's own values (camera serials, tuned focus/exposure): written by its setup step
+orca_core/rigs/*/*/local.yaml
+experiments/visual_calibration/rigs/*/*/local.yaml

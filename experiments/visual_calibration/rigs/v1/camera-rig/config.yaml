@@ -10,20 +10,22 @@
 
 # One block per camera. Camera "a" is the camera this file always had (an old single `camera:`
 # block still loads as "a"); it holds the gauge: the solution is turned about the axis so it sits
-# at its CAD azimuth. The two-camera build moves cam A back to the 260 hole (lens ~268 out, 249 high).
+# at its CAD azimuth. The two-camera build (calibration_rig_330) has cam A at the 260 hole, 250 high, level.
+# This rig's own values (serials, tuned focus and exposure) live in local.yaml (not committed),
+# written by the setup step and laid over this file.
 cameras:
   a:
     resolution: [3840, 2160]
-    diagonal_fov_deg: 90.0     # the BRIO mode (Logi Tune: 65 / 78 / 90): the nominal lens until 1a has run (1a: fx 2272 px = 88°)
+    diagonal_fov_deg: 88.0     # the BRIO's 90° mode as measured (1a: fx 2272 px at 4K): the nominal lens until 1a has run
     autofocus: false
     stabilization: false
-    index: 0                 # OpenCV (AVFoundation) device index; two BRIOs: check once which is which (sweep --list-cameras)
+    index: auto              # OpenCV index from uvc.device (uvc.camera_index); a number pins it
     # The mount (calibration_rig, Shea 2026-11-06; lowered 30 mm, re-tilted). Set distance and height to the
     # holes the camera is bolted in; the CAD pose below follows from them.
     mount:
-      distance: 200.0          # lens slider on cam_rail: axis to camera, mm (rig330 2026-11-09: closest hole; PnP lens r 208 -> 200 + lens_offset)
-      height: 250.0            # camera_height on cam_mast, above the plate, mm (rig330 2026-11-09: PnP lens z 249)
-      tilt: 0.6                # down, deg; rig330: free on the 1/4" screw, set almost straight (PnP 0.6)
+      distance: 260.0          # lens slider on cam_rail: axis to camera, mm (calibration_rig_330 camera_distance)
+      height: 250.0            # camera_height on cam_mast, above the plate, mm (calibration_rig_330 camera_height)
+      tilt: 0.0                # down, deg, on the 1/4" hinge's scale (calibration_rig_330 camera_tilt)
       options:                 # what the holes allow (10 mm pitch, 11 positions each)
         distance: {min: 190.0, max: 290.0, step: 10.0}
         height: {min: 250.0, max: 350.0, step: 10.0}
@@ -39,9 +41,9 @@ cameras:
     # focus 60 balances the bottom row (A, D) with the upper tiles; the lens has some
     # hysteresis, the corners do not care within 55..70. In-camera sharpening hardly matters.
     uvc:
-      device: {vendor: 1133, product: 2142, serial: null}   # Logitech BRIO (046d:085e); with two BRIOs set each serial (sweep --list-cameras)
+      device: {vendor: 1133, product: 2142, serial: null}   # Logitech BRIO (046d:085e); this rig's serial goes to local.yaml (the setup step: python -m visual_calibration.setup)
       auto_focus: 0
-      absolute_focus: 70                      # 0 far .. 255 near (rig330 at 190 mm, 2026-11-09: 70 balances A/B/C; was 60 at 240 mm)
+      absolute_focus: 55                      # 0 far .. 255 near; sweep --tune-focus 2026-11-24 at the 90° stop (tiles G/K peak at 50, I at 60)
       auto_exposure_mode: 1
       absolute_exposure_time: 100             # 10 ms: a multiple of the 100 Hz light flicker
       auto_exposure_priority: 0               # fixed frame rate
@@ -60,12 +62,12 @@ cameras:
     # Cam B (2026-11-09 plan, Shea calibration_rig_330 "side rail module"): a second BRIO on a
     # side rail at the base's CAD -x face = rig +y (azimuth 90°), portrait, tilted 45° down,
     # aimed at z 250 on the axis. For every finger, not only the thumb: its views join the hand
-    # fit. Off until it is plugged in: then enabled: true, its serial below, and a 1a + 1b
-    # with both cameras (sweep grabs every enabled camera at every stop).
-    enabled: false
-    index: 1
+    # fit. A sweep grabs every enabled camera at every stop; 1a + 1b solve both together.
+    # enabled: false keeps it configured while it is unplugged.
+    enabled: true
+    index: auto
     resolution: [3840, 2160]
-    diagonal_fov_deg: 90.0
+    diagonal_fov_deg: 88.0
     autofocus: false
     stabilization: false
     mount:
@@ -73,14 +75,14 @@ cameras:
       distance: 220.0          # axis to lens, mm (side rail: lens r 200..240)
       height: 470.0            # lens above the plate, mm (side rail: z 430..500)
       tilt: 45.0               # down, deg (tilting holder: 7.5° index steps, 0..60)
-      lens_offset: [0.0, 0.0]  # distance/height are the lens itself until the side rail is built and measured
+      lens_offset: [4.1, 5.1]  # optical centre from the front face (cam A's 6.5 mm behind the glass, at 45°, portrait the other way up)
     nominal_pose: null
     uvc:
-      device: {vendor: 1133, product: 2142, serial: null}   # its own BRIO: set the serial (sweep --list-cameras)
+      device: {vendor: 1133, product: 2142, serial: null}   # its own BRIO: local.yaml, written by the setup step
       auto_focus: 0
-      absolute_focus: 60                      # ~310 mm to the hand: retune on the rig
+      absolute_focus: 22                      # sweep --tune-focus 2026-11-24 at the 90° stop: a narrow peak (20: soft, 26: no tile J)
       auto_exposure_mode: 1
-      absolute_exposure_time: 100
+      absolute_exposure_time: 200             # 20 ms: from above its tiles get less light; 10 ms left them at half cam A's brightness (2026-11-24)
       auto_exposure_priority: 0
       gain: 0
       auto_white_balance_temperature: 0
@@ -147,7 +149,7 @@ calibration_object:
 # Which tile seats the tower has: v1 = the calibration_object block above (8 tiles), or one
 # of towers: (its keys replace those of calibration_object). Same marker ids (the 12-seat
 # set), so the detector does not change; only the seats do.
-tower: v1
+tower: v2
 towers:
   # Two cameras (Shea calibration_rig_330, 2026-11-09, "12-tile tower proposal", tower12g()):
   # row 0 tilted 37.5° UP on all 4 sides (top edge on the wall at z 198, flares to r 93.5,
@@ -196,6 +198,10 @@ reference:
   hand_mount:
     translation: [10.37, 0.57, 57.95]
     rotation: [90.0, 0.0, 0.0]
+  # Which hand is on the plate (the URDF loaded). A left hand mirrors the right across the base
+  # frame's x = 0 plane, so its mount mirrors too: translation [-10.37, 0.57, 57.95], same
+  # rotation (checked against photos of a left hand). Set both in local.yaml for a left hand.
+  hand_side: right
 
 # How far the solver may move each value from its start, per direction
 # (bound), and how strongly it is held there (sigma, the prior).

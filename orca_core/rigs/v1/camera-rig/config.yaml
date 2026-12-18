@@ -1,81 +1,190 @@
-# Camera rig for visual calibration: one fixed camera, the hand turns on a
-# motor around a vertical axis. Design values and solver settings; what the
+# Camera rig for visual calibration: fixed cameras, the hand turns on a motor around a
+# vertical axis. Two steps: 1. a calibration tower instead of the hand (lens, cameras, axis,
+# stops); 2. the hand (its mount, then joints). Design values and solver settings; what the
 # solver finds goes to calibration.yaml. Plan: VISUAL_CALIBRATION.md.
-# Angles in degrees, lengths in mm. The rig frame: z up along the turntable
-# axis, origin on the plate's top face at the axis.
+# Angles in degrees, lengths in mm. The rig frame: z up along the turntable axis, origin on
+# the plate's top face at the axis, camera "a" on +x.
+# The turntable (board, motor, hard stop, travel, stops): turntable.yaml.
 
-turntable:
-  motor:
-    port: auto
-    id: auto
-    gear_ratio: 1.0          # motor turns per plate turn
+# One block per camera. Camera "a" holds the azimuth gauge: the solution is turned about the
+# axis so it sits at its CAD azimuth. Each camera is found by its USB serial
+# (uvc.device.serial; null matches the only camera of that model, so set it with two).
+cameras:
+  a:                           # level, on the rig's main rail, portrait
+    resolution: [3840, 2160]
+    diagonal_fov_deg: 90.0     # the nominal lens until step 1 has fitted it
+    autofocus: false
+    stabilization: false
+    index: auto                # OpenCV index from uvc.device; a number pins it
+    mount:                     # the holes the camera is bolted in; its CAD pose follows from them
+      distance: 260.0          # axis to the camera's front face, mm
+      height: 250.0            # above the plate, mm
+      tilt: 0.0                # down, deg
+      options:                 # what the holes allow
+        distance: {min: 190.0, max: 290.0, step: 10.0}
+        height: {min: 250.0, max: 350.0, step: 10.0}
+      lens_offset: [6.5, -0.75]  # optical centre from the mount point: +x away from the axis, z
+    nominal_pose: null         # null: from the mount; a value here overrides it
+    uvc:                       # UVC controls a sweep sets and reads back (uvcc names and units)
+      device: {vendor: 1133, product: 2142, serial: null}
+      auto_focus: 0
+      absolute_focus: 60       # 0 far .. 255 near
+      auto_exposure_mode: 1    # manual
+      absolute_exposure_time: 100   # 10 ms, a multiple of the 100 Hz light flicker
+      auto_exposure_priority: 0
+      gain: 0
+      auto_white_balance_temperature: 0
+      white_balance_temperature: 5000
+      power_line_frequency: 1  # 50 Hz
+      backlight_compensation: 1
+      brightness: 128
+      contrast: 122
+      saturation: 128
+      sharpness: 64
+      absolute_zoom: 100
+      absolute_pan_tilt: [0, 0]
+  b:                           # side rail at azimuth 90°, 45° down, portrait: sees every finger from above
+    enabled: true              # false: configured but unplugged (sweeps skip it)
+    resolution: [3840, 2160]
+    diagonal_fov_deg: 90.0
+    autofocus: false
+    stabilization: false
+    index: auto
+    mount:
+      azimuth: 90.0            # about the axis from camera a's +x
+      distance: 220.0          # axis to the camera's front face, mm
+      height: 470.0            # above the plate, mm
+      tilt: 45.0               # down, deg
+      lens_offset: [4.1, 5.1]  # optical centre from the front face at this tilt
+    nominal_pose: null
+    uvc:
+      device: {vendor: 1133, product: 2142, serial: null}
+      auto_focus: 0
+      absolute_focus: 60
+      auto_exposure_mode: 1
+      absolute_exposure_time: 100
+      auto_exposure_priority: 0
+      gain: 0
+      auto_white_balance_temperature: 0
+      white_balance_temperature: 5000
+      power_line_frequency: 1
+      backlight_compensation: 1
+      brightness: 128
+      contrast: 122
+      saturation: 128
+      sharpness: 64
+      absolute_zoom: 100
+      absolute_pan_tilt: [0, 0]
 
-  # One one-way hard stop. 0° = the fin pressed against the arm.
-  hard_stop:
-    arm:                     # fixed on the base: 125..145°
-      stop_center_angle: 135.0
-      stop_arm_half_angle: 10.0
-    fin:                     # turns with the plate
-      fin_angle: 20.0        # sector width
-      fin_contact_angle: 145.0
+# Step 1: the calibration tower stands on the hand's dowels and the motor turns the plate
+# through every stop: the lens and each tile's pose (1a), then the camera poses, the axis and
+# every stop's angle (1b).
+calibration_object:
+  sides: 4                     # counter-clockwise from above
+  side0_stop: 180.0            # the stop at which side 0 faces camera a with the seats below
+  mountings: [0.0, 90.0, 180.0, 270.0]   # how the tower may sit on the plate (deg about z); found from the photos
+  face_distance: 46.0          # axis to a vertical tile's front face
+  rows:                        # tile centre heights above the plate; lean > 0: the face tilts down
+    - {height: 150.0, lean: 0.0, sides: [0, 2]}
+    - {height: 239.0, lean: 0.0, sides: [0, 1, 2, 3]}
+    - {height: 320.0, lean: 25.0, sides: [0, 2]}
+  tile:
+    dictionary: DICT_4X4_250
+    squares: [5, 5]
+    square_size: 14.0
+    marker_size: 10.5
+    size: [78.0, 78.0, 5.0]
+    margin: 4.0                # pattern origin = tile top-left corner + (margin, margin)
+  first_id: 0                  # tile r<row> s<side> starts at first_id + (row * sides + side) * markers_per_tile
+  # Seats, plate frame: the front face's top-left corner [x, y, z] and the tile frame's
+  # [roll, pitch, yaw] (R = Rz Ry Rx; x right, y down, z into the tile).
+  tiles:
+    tile_r0_s0: {corner: [-46.00, 39.00, 189.00], rpy: [-90.0, 0.0, -90.0]}
+    tile_r1_s0: {corner: [-46.00, 39.00, 278.00], rpy: [-90.0, 0.0, -90.0]}
+    tile_r2_s0: {corner: [-81.45, 39.00, 355.35], rpy: [-65.0, 0.0, -90.0]}
+    tile_r0_s2: {corner: [46.00, -39.00, 189.00], rpy: [-90.0, 0.0, 90.0]}
+    tile_r1_s2: {corner: [46.00, -39.00, 278.00], rpy: [-90.0, 0.0, 90.0]}
+    tile_r2_s2: {corner: [81.45, -39.00, 355.35], rpy: [-65.0, 0.0, 90.0]}
+    tile_r1_s1: {corner: [-39.00, -46.00, 278.00], rpy: [-90.0, 0.0, 0.0]}
+    tile_r1_s3: {corner: [39.00, 46.00, 278.00], rpy: [-90.0, 0.0, 180.0]}
+  letters: {tile_r0_s0: A, tile_r1_s0: B, tile_r2_s0: C, tile_r0_s2: D, tile_r1_s2: E, tile_r2_s2: F,
+            tile_r1_s1: G, tile_r1_s3: H}
+  reference_tile: tile_r1_s0   # held at its CAD pose: it defines the object frame
 
-  # 360 - fin_angle - 2 * stop_arm_half_angle: every extra degree of fin or
-  # arm width costs one degree of travel. Checked against the hard stop.
-  travel: 320.0
+# The tower's tile seats: v1 = calibration_object above (8 tiles), or a towers: entry whose
+# keys replace those of calibration_object (same marker ids, other seats).
+tower: v2
+towers:
+  v2:                          # 12 tiles: row 0 tilted 37.5° up on all sides (for camera b), row 2 wedges on 0/2 and a gable roof on 1/3
+    tiles:
+      tile_r0_s0: {corner: [-46.00, 39.00, 198.00], rpy: [-127.5, 0.0, -90.0]}
+      tile_r0_s1: {corner: [-39.00, -46.00, 198.00], rpy: [-127.5, 0.0, 0.0]}
+      tile_r0_s2: {corner: [46.00, -39.00, 198.00], rpy: [-127.5, 0.0, 90.0]}
+      tile_r0_s3: {corner: [39.00, 46.00, 198.00], rpy: [-127.5, 0.0, 180.0]}
+      tile_r1_s0: {corner: [-46.00, 39.00, 278.00], rpy: [-90.0, 0.0, -90.0]}
+      tile_r1_s1: {corner: [-39.00, -46.00, 278.00], rpy: [-90.0, 0.0, 0.0]}
+      tile_r1_s2: {corner: [46.00, -39.00, 278.00], rpy: [-90.0, 0.0, 90.0]}
+      tile_r1_s3: {corner: [39.00, 46.00, 278.00], rpy: [-90.0, 0.0, 180.0]}
+      tile_r2_s0: {corner: [-81.45, 39.00, 355.35], rpy: [-65.0, 0.0, -90.0]}
+      tile_r2_s1: {corner: [-39.00, -4.04, 351.16], rpy: [-135.0, 0.0, 0.0]}
+      tile_r2_s2: {corner: [81.45, -39.00, 355.35], rpy: [-65.0, 0.0, 90.0]}
+      tile_r2_s3: {corner: [39.00, 4.04, 351.16], rpy: [-135.0, 0.0, 180.0]}
+    letters: {tile_r0_s0: A, tile_r1_s0: B, tile_r2_s0: C, tile_r0_s2: D, tile_r1_s2: E, tile_r2_s2: F,
+              tile_r1_s1: G, tile_r1_s3: H, tile_r0_s1: I, tile_r0_s3: J, tile_r2_s1: K, tile_r2_s3: L}
 
-  # The sweep: photos at start, start + step, ... (count stops), all within
-  # the travel. Always approached from the hard stop side.
-  stops:
-    start: 0.0
-    step: 15.0
-    count: 22                # 0..315°
-    settle_s: 0.5            # wait after each move before the photo
-    home_each_sweep: true    # drive into the hard stop before every sweep
-
-camera:
-  resolution: [3840, 2160]
-  autofocus: false
-  stabilization: false
-  # Rough start for the solver, from the CAD (null: from the tower fit alone).
-  nominal_pose:
-    translation: null        # [x, y, z] of the camera in the rig frame
-    rotation: null           # [roll, pitch, yaw]
-
-lens_calibration:            # a loose board, only for the lens
-  board: charuco
-  squares: [11, 8]
-  square_size: 20.0
-  marker_size: 15.0
-  dictionary: DICT_5X5_100
-  max_reprojection_px: 0.5   # on images left out of the fit
+lens_calibration:
+  source: calibration_object   # fitted in step 1a
+  fallback:                    # a loose board waved in front of a camera
+    board: charuco
+    squares: [11, 8]
+    square_size: 20.0
+    marker_size: 15.0
+    dictionary: DICT_5X5_100
+  model: [k1, k2, p1, p2, k3]
+  max_reprojection_px: 0.5     # on stops left out of the fit
 
 reference:
-  # The tower is the reference: printed fiducials at their CAD positions.
-  fiducials: []              # [{id, position: [x, y, z]}] in the hand frame
-  # The hand on the plate (dowel pins), from the CAD.
+  fiducials: []                # [{id, position: [x, y, z]}] in the hand frame
+  # The URDF base frame in the plate frame (mm, rpy deg): the CAD mount until step 2 fits it.
+  # Forearm up, palm toward +y. The connector also takes it turned 180°:
+  # translation [-10.37, -0.58, 57.95], rotation [90, 0, 180].
   hand_mount:
-    translation: [0.0, 0.0, 0.0]
-    rotation: [0.0, 0.0, 0.0]
+    translation: [10.37, 0.57, 57.95]
+    rotation: [90.0, 0.0, 0.0]
 
-# How far the solver may move each value from its start, per direction
-# (bound), and how strongly it is held there (sigma, the prior).
+# How far the solver may move each value from its start, per direction (bound), and how
+# strongly it is held there (sigma, the prior).
 solver:
   search:
     camera:
       translation: {bound: [20.0, 20.0, 20.0], sigma: [10.0, 10.0, 10.0]}
       rotation: {bound: [5.0, 5.0, 5.0], sigma: [2.0, 2.0, 2.0]}
-    axis:
-      tilt: {bound: [1.0, 1.0], sigma: [0.3, 0.3]}         # about x, y
-      offset: {bound: [2.0, 2.0], sigma: [0.5, 0.5]}       # in x, y
-    stop_angle: {bound: 0.5, sigma: 0.1}                   # per stop; 0° pinned
-    hand_mount:
-      translation: {bound: [0.5, 0.5, 0.5], sigma: [0.2, 0.2, 0.2]}
-      rotation: {bound: [0.5, 0.5, 0.5], sigma: [0.2, 0.2, 0.2]}
+    tower:                     # the tower on the turning axis; its height stays at the CAD (it trades with the camera height)
+      tilt: {bound: [5.0, 5.0], sigma: [2.0, 2.0]}
+      offset: {bound: [10.0, 10.0], sigma: [5.0, 5.0]}
+      yaw: {bound: 10.0, sigma: 1.0}
+    stop_angle: {bound: 2.5, sigma: 0.5}       # per photo, around the motor read-back; the stop nearest 0° pinned
+    tile:                                      # per tile on the object, but the reference tile
+      translation: {bound: [1.0, 1.0, 1.0], sigma: [0.3, 0.3, 0.3]}
+      rotation: {bound: [1.0, 1.0, 1.0], sigma: [0.3, 0.3, 0.3]}
+    hand_mount:                # one rigid offset of the hand against the cameras; z the most (unobservable height)
+      translation: {bound: [3.0, 3.0, 10.0], sigma: [1.0, 1.0, 5.0]}
+      rotation: {bound: [2.0, 2.0, 2.0], sigma: [1.0, 1.0, 1.0]}
     joints: {bound: 10.0, sigma: 5.0, grid_step: 1.0}      # around the motor angles
   loss: soft_l1
   loss_scale_px: 1.0
 
 checks:
-  max_fit_px: 1.0            # per photo
-  max_axis_wobble: 0.1       # circle residual of the tower
-  max_hold_px: 1.0           # first stop repeated at the end of a sweep
+  max_fit_px: 1.0              # 1b overall fit (RMS over all corners)
+  max_photo_median_px: 1.0
+  warn_photo_px: 2.0
+  max_held_out_px: 1.0         # 1a, photos left out of the fit
+  max_tower_tilt_deg: 0.5
+  max_tower_offset_mm: 1.0
+  max_camera_off_mm: 5.0       # a solved camera from its CAD pose
+  max_camera_off_deg: 2.0
+  max_stop_correction_deg: 1.0
+  min_tile_corners: 8
+  min_photo_corners: 24
+  max_axis_wobble: 0.1
+  max_hold_px: 1.0

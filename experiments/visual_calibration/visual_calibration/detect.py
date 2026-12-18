@@ -55,11 +55,28 @@ class TileDetector:
             mine = (ids >= t.first_marker) & (ids < t.first_marker + self.obj.spec.markers_per_tile)
             if mine.sum() < 2:
                 continue
+            mine &= _unique_near(ids, corners, mine)
             mc = tuple(c for c, m in zip(corners, mine) if m)
             cc, ci, _, _ = det.detectBoard(gray, markerCorners=mc, markerIds=ids[mine].reshape(-1, 1))
             if ci is not None and len(ci) >= self.min_corners:
                 found.append(TileDetection(name, ci.ravel().astype(int), cc.reshape(-1, 2).astype(float), int(mine.sum())))
         return found
+
+
+def _unique_near(ids: np.ndarray, corners, mine: np.ndarray) -> np.ndarray:
+    """One marker per id: a false detection of an id elsewhere in the frame makes the ChArUco
+    interpolation drop the whole tile, so of repeats keep the one nearest the tile's other markers."""
+    keep = np.ones(len(ids), bool)
+    centres = np.array([np.asarray(c).reshape(-1, 2).mean(0) for c in corners])
+    for i in np.unique(ids[mine]):
+        dup = np.flatnonzero(mine & (ids == i))
+        if len(dup) < 2:
+            continue
+        others = mine & (ids != i)
+        ref = np.median(centres[others], 0) if others.any() else centres[dup].mean(0)
+        best = dup[np.argmin(np.linalg.norm(centres[dup] - ref, axis=1))]
+        keep[dup[dup != best]] = False
+    return keep
 
 
 def read_image(data: bytes) -> np.ndarray:

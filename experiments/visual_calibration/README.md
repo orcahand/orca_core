@@ -85,6 +85,44 @@ session `sweep --quick` checks one frame per camera at the park stop: over 1 px,
 rotation session with the lens and tiles held (`Session.create(..., "rotation", hold=True)`).
 The hand fit (live_fit, hand_study) adds every calibrated camera's views (meta.json `camera`).
 
+**Built (2026-11-24)**: both BRIOs on the rig, tower v2 with 12 tiles; `tower: v2`, cam B
+`enabled: true`. Checked against Fusion (`calibration_rig_330`): every v2 tile seat matches the
+config within 0.01 mm (rig x = Fusion y, rig y = -Fusion x, z the same); cam A front face at
+260 / 250 / level, cam B at 220 / 470 / 45° down on azimuth 90°. `index: auto` resolves each
+camera's OpenCV index from its serial (`uvc.camera_index`: OpenCV numbers AVFoundation devices
+by their unique ids, sorted, so plug order does not matter); the hand study grabs every enabled
+camera (`hand_study.hw.cameras`, cam B's views `v<stop>_b.jpg`). A BRIO gives 4K only over
+USB 3: one behind a USB 2 hub (an AV adapter's USB-A) runs 1080p and a sweep fails its size
+check. `camera_reference.yaml` is from cam A at the 200 hole with tower v1: the first sweep
+needs `--save-reference`. Detection keeps a tile when a stray detection repeats one of its ids
+(`detect._unique_near`; before, one false marker dropped the whole tile).
+
+## Setup of a new rig (one time; the UI's "0 · Setup" step)
+
+`python -m visual_calibration.setup {usb|turntable|identify|place|exposure|focus|tour|all} [--save]`
+(`visual_calibration/setup.py`). What it finds goes to the rig's **`local.yaml`** (gitignored,
+laid over `config.yaml` by `RigConfig.load`, written by `RigConfig.save_local`): camera serials,
+exposure, focus, mount holes kept as found. `config.yaml` stays as committed (serials `null`).
+
+1. **usb**: each camera's link speed. A BRIO gives 4K only over USB 3; USB-C charging cables and
+   AV adapters' USB-A ports are USB 2 (480 Mb/s): an error, with the fix.
+2. **turntable**: the board and motor on USB, and whether `turntable_calibration.yaml` is that
+   motor's (a calibration of another board or motor is refused, so the plate homes or is calibrated).
+3. **identify**: which BRIO is a and which b, from one frame of the tower each: the single-view
+   pose (focal length held at the nominal 88°, k1 fitted) matched to the mounts (distance,
+   height, tilt). Two BRIOs report the same name; only the serial is identity.
+4. **place**: each camera against its mount: holes to move (or keep and record), tilt, aim;
+   within tolerance (5 mm, 1.5°, aim 3°): lock it, then check again.
+5. **exposure**: whole flicker periods (10 ms at 50 Hz), gain 0: the shortest that lights the
+   tiles without clipping (cam B looks down from above: 20 ms where cam A takes 10).
+6. **focus**: coarse (8) then fine (2) steps from below; the focus where every visible tile is
+   sharpest together (cam B's sharp range is ~4 units wide).
+7. **tour**: 8 plate stops: every tile seen by some camera.
+
+uvcc and two BRIOs: on separate ports both sit at USB address 1, so uvcc's address selection
+hits one camera for both; `Uvcc` passes a bus/port filter (`uvcc_bus.cjs`, preloaded into
+node) from the serial's location.
+
 ## Hand model (starting point)
 
 The source of truth is **`orcahand_description`** (`../orcahand_description`,
